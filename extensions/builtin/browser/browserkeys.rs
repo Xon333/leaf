@@ -1,9 +1,3 @@
-//! What `leaf browser` does from a key, and the keys it does it from until
-//! `[keys.browser]` in `config.toml` says otherwise. The browser's own `cmd`
-//! shortcuts work when the terminal passes `cmd` on; these are for the keys
-//! a terminal keeps for itself (Rex's `cmd+a`, `cmd+c`) and for terminals
-//! that don't report `cmd` at all. Every other key goes to the page.
-
 use crate::keymap::actions;
 
 actions! {
@@ -26,8 +20,6 @@ actions! {
 }
 
 impl BrowserAction {
-    /// The browser shortcut the action stands for, as the key and the
-    /// modifiers to send; `None` for what leaf does itself.
     pub fn shortcut(self) -> Option<(&'static str, &'static [&'static str])> {
         const CMD: &[&str] = &["cmd"];
         Some(match self {

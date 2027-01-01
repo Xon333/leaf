@@ -1,4 +1,3 @@
-// On macOS: xcrun swiftc src/pane.swift src/rex-layout.swift tests/simulator_session/main.swift -o /tmp/leaf-session && /tmp/leaf-session
 import AppKit
 
 final class TestPane: PaneController {

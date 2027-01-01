@@ -1,5 +1,3 @@
-//! Signed community listings. Only an explicit catalog request contacts the network.
-
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(any(unix, test))]
 use std::fs;

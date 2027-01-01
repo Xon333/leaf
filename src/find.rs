@@ -1,17 +1,9 @@
-//! Finding text: where a query occurs in a page's text.
-
-/// What the reader is looking for. Matching ignores case and the difference
-/// between typed and typeset punctuation, and a space in the query matches any
-/// run of whitespace, so a phrase is found across a line break.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     typed: String,
     folded: Vec<char>,
 }
 
-/// One character for each, so a match's range in the folded text is its range in the page.
-/// Curly quotes and Unicode hyphens fold to what a keyboard types: PDFs and
-/// articles set "don’t" and "state‐of‐the‐art", and readers search for "don't".
 fn fold(c: char) -> char {
     if c.is_ascii() {
         return c.to_ascii_lowercase();
@@ -25,7 +17,6 @@ fn fold(c: char) -> char {
 }
 
 impl Query {
-    /// `None` for a query of nothing but whitespace.
     pub fn new(typed: &str) -> Option<Query> {
         let words: Vec<String> = typed
             .split_whitespace()
@@ -40,13 +31,10 @@ impl Query {
         })
     }
 
-    /// The query as typed, trimmed.
     pub fn typed(&self) -> &str {
         &self.typed
     }
 
-    /// In plain ASCII code, every word must be present even before spaces,
-    /// tabs and line endings are normalized. Leave Unicode folding to `matches`.
     pub fn may_match(&self, text: &[u8]) -> bool {
         let Some(word) = self.typed.split_whitespace().max_by_key(|w| w.len()) else {
             return true;
@@ -63,7 +51,6 @@ impl Query {
             .any(|at| text[at..at + fragment.len()].eq_ignore_ascii_case(fragment))
     }
 
-    /// Where a match starting at `start` ends, if one does.
     fn match_at(&self, text: &[char], start: usize) -> Option<usize> {
         let space = |i: usize| text.get(i).is_some_and(|c| c.is_whitespace());
         let mut i = start;
@@ -84,10 +71,7 @@ impl Query {
         Some(i)
     }
 
-    /// Every place the query occurs in `text`, as character ranges, first to last, not overlapping.
     pub fn matches(&self, text: &[char]) -> Vec<(usize, usize)> {
-        // Rule out most starts 64 at a time, without folding: ASCII folds
-        // only to its own lowercase.
         let first = self.folded[0];
         let (lower, upper) = (first as u32, first.to_ascii_uppercase() as u32);
         let mut found = Vec::new();
@@ -113,7 +97,6 @@ impl Query {
     }
 }
 
-/// The characters outside ASCII that `fold` turns into ASCII.
 fn folds_to_ascii(c: char) -> bool {
     matches!(
         c,

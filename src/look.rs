@@ -1,7 +1,3 @@
-//! How a running leaf's screens look: the theme's colors, followed as the
-//! theme changes, and whether the dither UI is on, picked up when `leaf ui`
-//! or Rex's palette switches it in another process.
-
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -20,8 +16,6 @@ pub struct Look {
 }
 
 impl Look {
-    /// The theme and the saved UI. Asks the terminal, so call it once the
-    /// screen is in raw mode.
     pub fn detect() -> Self {
         let (scheme, colors) = Scheme::detect();
         let store = settings();
@@ -86,7 +80,6 @@ impl Look {
         self.store = Some(Rc::new(store));
     }
 
-    /// The dither's tints, or `None` when the classic UI is on.
     pub fn ink(&self) -> Option<Ink> {
         match self.ui {
             Ui::Dither => Some(Ink::of_colors(self.colors)),
@@ -94,15 +87,9 @@ impl Look {
         }
     }
 
-    /// Reads the UI setting and the theme again once `scheme::EVERY` has
-    /// passed. A terminal's theme is asked for only when `idle`: its reply
-    /// comes on stdin, which would swallow a key typed meanwhile; Rex's is
-    /// read from a file, so it's followed even while the mouse moves. True
-    /// when either changed, so the screen is drawn again.
     pub fn refresh(&mut self, idle: bool) -> bool {
         let mut changed = false;
         if !idle && self.scheme.asks_terminal() {
-            // Not now: wait a full turn, or `due` would stay at zero.
             if self.scheme.due() == Some(Duration::ZERO) {
                 self.scheme.defer();
             }
@@ -129,8 +116,6 @@ impl Look {
         changed
     }
 
-    /// How often the settings are read again. A reader follows its font
-    /// closely, so `leaf font --pick` previews a font while it's highlighted.
     fn every(&self) -> Duration {
         if self.reader_font.is_some() {
             scheme::REX_EVERY
@@ -139,7 +124,6 @@ impl Look {
         }
     }
 
-    /// How long an event loop may sleep before something here is due again.
     pub fn due(&self) -> Duration {
         let setting = self.every().saturating_sub(self.checked.elapsed());
         self.scheme
@@ -148,7 +132,6 @@ impl Look {
     }
 }
 
-/// The settings store, read-only in spirit; tests never touch the real one.
 #[cfg(not(test))]
 fn settings() -> Option<Store> {
     Store::open(&crate::progress::default_path()).ok()

@@ -1,14 +1,7 @@
-//! The commit graph for the history list. Leaf lays out the lanes itself
-//! from each commit's parents, rather than parsing `git log --graph`, so
-//! it can draw them as smooth curves with Kitty graphics, or as rounded
-//! box-drawing lanes in a terminal without them.
-
 use image::{Rgba, RgbaImage};
 
-/// Lanes past this many are still laid out but not drawn.
 pub const MAX_LANES: usize = 12;
 
-/// Lane colors for the image, chosen to read on dark and light backgrounds.
 const COLORS: [[u8; 3]; 7] = [
     [0x7a, 0xa2, 0xf7],
     [0xbb, 0x9a, 0xf7],
@@ -19,11 +12,8 @@ const COLORS: [[u8; 3]; 7] = [
     [0x73, 0xda, 0xca],
 ];
 
-/// Lane colors for the text graph, as terminal palette indexes.
 pub const INDEXED: [u8; 7] = [12, 13, 10, 11, 14, 9, 6];
 
-/// A line through one row, from the row's top or the commit's dot to its
-/// bottom or the dot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Edge {
     pub from: usize,
@@ -33,29 +23,22 @@ pub struct Edge {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Row {
-    /// The commit's lane.
     pub lane: usize,
     pub color: usize,
     pub merge: bool,
-    /// Lanes that end at this commit, from the row's top to its dot.
     pub incoming: Vec<Edge>,
-    /// Lanes that pass by this commit, top to bottom.
     pub through: Vec<Edge>,
-    /// One per parent, from the dot to the row's bottom.
     pub outgoing: Vec<Edge>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Graph {
     pub rows: Vec<Row>,
-    /// How many lanes the widest row uses, capped at `MAX_LANES`.
     pub lanes: usize,
 }
 
 impl Graph {
-    /// Lays out commits given newest first, each with its parent IDs.
     pub fn layout<'a>(commits: impl IntoIterator<Item = (&'a str, &'a [String])>) -> Self {
-        // Each slot holds the commit a lane is waiting for, and its color.
         let mut slots: Vec<Option<(String, usize)>> = Vec::new();
         let mut next_color = 0;
         let mut rows = Vec::new();
@@ -141,8 +124,6 @@ impl Graph {
         }
     }
 
-    /// One row as box-drawing text, two cells a lane, with each cell's lane
-    /// color. Used when the terminal can't draw images.
     pub fn text(&self, index: usize) -> Vec<(char, Option<usize>)> {
         let mut cells = vec![(' ', None); self.lanes * 2];
         let Some(row) = self.rows.get(index) else {
@@ -157,7 +138,6 @@ impl Graph {
         for edge in &row.through {
             put(&mut cells, edge.from * 2, '│', edge.color);
         }
-        // Lines that join or leave the dot sideways, then their corners.
         for (edge, side) in row
             .incoming
             .iter()
@@ -188,8 +168,6 @@ impl Graph {
         cells
     }
 
-    /// Draws `count` rows starting at `first` into an image of `cols` ×
-    /// `count` cells, each `cell` pixels. The background stays see-through.
     pub fn image(&self, first: usize, count: usize, cols: u16, cell: (u16, u16)) -> RgbaImage {
         let (cw, ch) = (f32::from(cell.0.max(1)), f32::from(cell.1.max(1)));
         let width = u32::from(cols) * u32::from(cell.0.max(1));
@@ -241,20 +219,16 @@ impl Graph {
         canvas.image
     }
 
-    /// Pixels between lanes: about one and a half cells, closer when the
-    /// lanes wouldn't fit.
     fn spacing(&self, cols: u16, cw: f32) -> f32 {
         let room = f32::from(cols) * cw - cw * 0.5;
         (cw * 1.6).min(room / self.lanes.max(1) as f32).max(4.0)
     }
 
-    /// Cells the image needs for its lanes.
     pub fn columns(&self) -> u16 {
         ((self.lanes.max(1) as f32 * 1.6).ceil() as u16) + 1
     }
 }
 
-/// Box-drawing pieces that meet in one cell.
 fn merge(old: char, new: char) -> char {
     match (old, new) {
         (' ', n) => n,
@@ -272,7 +246,6 @@ struct Canvas {
 }
 
 impl Canvas {
-    /// Paints coverage `alpha` of a lane color over what's there.
     fn blend(&mut self, x: i64, y: i64, alpha: f32, color: usize) {
         if x < 0 || y < 0 || alpha <= 0.0 {
             return;
@@ -304,7 +277,6 @@ impl Canvas {
         );
     }
 
-    /// Antialiased shape from a distance function over a bounding box.
     fn shape(
         &mut self,
         bounds: (f32, f32, f32, f32),
@@ -344,7 +316,6 @@ impl Canvas {
         self.polyline(&[a, b], width, color);
     }
 
-    /// A curve that leaves `a` and arrives at `b` going straight down.
     fn curve(&mut self, a: (f32, f32), b: (f32, f32), width: f32, color: usize) {
         if (a.0 - b.0).abs() < 0.5 {
             return self.line(a, b, width, color);
@@ -379,7 +350,6 @@ impl Canvas {
     }
 
     fn ring(&mut self, c: (f32, f32), r: f32, width: f32, color: usize) {
-        // Clear the line under the ring's hole, so a merge reads as hollow.
         let hole = r - width;
         for y in ((c.1 - hole).floor() as i64)..=((c.1 + hole).ceil() as i64) {
             for x in ((c.0 - hole).floor() as i64)..=((c.0 + hole).ceil() as i64) {
@@ -441,7 +411,6 @@ mod tests {
 
     #[test]
     fn a_merge_opens_a_lane_that_closes_at_the_fork() {
-        // m merges side branch s into main; both come from base.
         let g = graph(&[
             ("m", &["main", "s"]),
             ("main", &["base"]),
@@ -452,8 +421,6 @@ mod tests {
         assert!(g.rows[0].merge);
         assert_eq!(g.rows[0].outgoing.len(), 2);
         assert_eq!(g.rows[2].lane, 1);
-        // The side lane folds back into the main lane at its own row, so
-        // base, their shared parent, has one line coming in.
         assert_eq!(g.rows[2].outgoing[0].to, 0);
         assert_eq!(g.rows[3].incoming.len(), 1);
         assert_eq!(g.text(0).iter().map(|c| c.0).collect::<String>(), "◉─╮ ");

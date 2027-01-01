@@ -1,5 +1,3 @@
-//! Android Emulator discovery, boot ownership and ADB input for `leaf sim`.
-
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
@@ -191,8 +189,6 @@ fn output(command: &mut Command) -> Result<Vec<u8>, String> {
     finish(&program, out)
 }
 
-/// Like `output`, but stops and reaps the command if it is still running at
-/// `deadline`, so a hung ADB can't hold up a caller with its own timeout.
 fn output_by(command: &mut Command, deadline: Instant) -> Result<Vec<u8>, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
@@ -262,9 +258,6 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
-/// How long device discovery waits for ADB or the emulator to answer. A hung
-/// ADB then can't block `leaf sim list` or the iOS devices beside it. The
-/// first call can start the ADB server, which takes a few seconds.
 const DISCOVERY: Duration = Duration::from_secs(10);
 
 fn online_serials(adb: &Path, deadline: Instant) -> Result<Vec<String>, String> {
@@ -343,8 +336,6 @@ fn valid_serial(serial: &str) -> bool {
         .is_some_and(|port| port.parse::<u16>().is_ok())
 }
 
-/// Include AVDs (booted or powered off) and any connected non-emulator ADB
-/// devices (USB or TCP/IP).
 pub fn devices() -> Result<Vec<AndroidDevice>, String> {
     let live = tool("platform-tools/adb")
         .map(|adb| {
@@ -445,8 +436,6 @@ impl Target {
         )
     }
 
-    // adb shell concatenates arguments into one command line. Quote every
-    // argument for the device's shell before sending it across.
     fn shell(&self, args: &[&str]) -> Result<String, String> {
         let command = args
             .iter()
@@ -467,9 +456,6 @@ impl Target {
     }
 
     fn snapshot(&self) -> Result<Value, String> {
-        // UI Automator waits for accessibility events to go idle before
-        // dumping. Capture a fresh hierarchy each time, including after input.
-        // Use a unique file so concurrent commands can't read each other's XML.
         let file = format!("/data/local/tmp/leaf-window-{}.xml", std::process::id());
         let read = || {
             let reply = self.shell(&["uiautomator", "dump", &file])?;
@@ -749,7 +735,6 @@ fn text_commands(value: &str) -> Result<Vec<Vec<String>>, String> {
                 }
             }
             ' ' => chunk.push_str("%s"),
-            // Android interprets %s as a space. Split a literal %s across calls.
             '%' if chars.peek() == Some(&'s') => {
                 chunk.push(ch);
                 flush(&mut commands, &mut chunk);
@@ -822,7 +807,6 @@ fn hierarchy(xml: &str, width: i64, height: i64) -> Result<Value, String> {
         let [left, top, right, bottom] = bounds.as_slice() else {
             continue;
         };
-        // A password node's text is the secret itself, whatever its class.
         let password = attr("password") == "true";
         let text = if password { "" } else { attr("text") };
         let description = attr("content-desc");
@@ -842,8 +826,6 @@ fn hierarchy(xml: &str, width: i64, height: i64) -> Result<Value, String> {
             "TextField" => description,
             _ if !description.is_empty() => description,
             "Button" | "RadioButton" | "CheckBox" if text.is_empty() => {
-                // Android often makes the row clickable and puts its title
-                // on a separate TextView. Keep the title in snapshot -i.
                 node.descendants()
                     .skip(1)
                     .filter(|child| child.has_tag_name("node"))
@@ -877,11 +859,8 @@ fn hierarchy(xml: &str, width: i64, height: i64) -> Result<Value, String> {
     Ok(json!({ "width": width, "height": height, "elements": elements }))
 }
 
-/// The gRPC port sits this far above the console port: 5554 gets 8554, the
-/// emulator's own default.
 const GRPC_OFFSET: u16 = 3000;
 
-/// The emulator's log also contains boot properties and connection details.
 fn boot_error(log_path: &Path) -> Option<String> {
     const TAIL: u64 = 8 * 1024;
     let mut log = std::fs::File::open(log_path).ok()?;
@@ -901,7 +880,6 @@ fn boot_error(log_path: &Path) -> Option<String> {
     })
 }
 
-/// Only a process started by this invocation is stopped when the pane closes.
 pub struct Boot {
     pub target: Target,
     emulator_name: Option<String>,
@@ -939,8 +917,6 @@ impl Boot {
     }
 
     fn open_emulator(adb: PathBuf, name: &str, lock_dir: &Path) -> Result<Self, String> {
-        // Serialize open for this AVD, even before the pane binds its socket.
-        // The fd is released if leaf is killed.
         let lock = boot_lock(lock_dir, name)?
             .ok_or_else(|| format!("{name} is already opening or open in a Leaf pane."))?;
         if let Some(serial) = running_emulators(&adb, Instant::now() + DISCOVERY)?.remove(name) {
@@ -952,8 +928,6 @@ impl Boot {
             });
         }
         let emulator = tool("emulator/emulator").ok_or(SETUP)?;
-        // Reserve distinct ports for concurrent Leaf boots until the child
-        // exits. Android Emulator also checks the OS ports at startup.
         let (port, port_lock) = (5554..=5584)
             .step_by(2)
             .find_map(|port| {
@@ -977,9 +951,6 @@ impl Boot {
         let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
         let err = log.try_clone().map_err(|e| e.to_string())?;
         let child = Command::new(emulator)
-            // `-grpc` turns on the local service the pane streams frames
-            // from (androidgrpc.rs). Without a port, an emulator that loads a
-            // snapshot doesn't start it. The token keeps other users out.
             .args(["-avd", name, "-port", &port.to_string(), "-no-window"])
             .args([
                 "-grpc",
@@ -1039,9 +1010,6 @@ impl Boot {
 }
 
 impl Boot {
-    /// Starts `leaf sim --android-guard` in its own session, out of reach of
-    /// the pane's hangup, to shut the emulator down once `helper` exits.
-    /// Non-emulator ADB devices are never killed when the pane closes.
     pub fn guard(&self, helper: u32) -> Result<(), String> {
         let Some(name) = self.emulator_name.clone() else {
             return Ok(());
@@ -1056,7 +1024,6 @@ impl Boot {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // SAFETY: setsid is async-signal-safe and touches no Rust state.
         #[cfg(unix)]
         unsafe {
             use std::os::unix::process::CommandExt;
@@ -1071,8 +1038,6 @@ impl Boot {
     }
 }
 
-/// Takes the lock `Boot::open` holds for `name`. `None` means another
-/// process holds it.
 fn boot_lock(lock_dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
     boot_lock_for_key(lock_dir, &format!("{PREFIX}{name}"))
 }
@@ -1087,8 +1052,6 @@ fn boot_lock_for_key(lock_dir: &Path, key: &str) -> Result<Option<std::fs::File>
     Ok(lock_now(&lock).then_some(lock))
 }
 
-/// Takes an exclusive lock on `file` without waiting; false when another
-/// process holds it. The lock goes with the file handle.
 #[cfg(unix)]
 fn lock_now(file: &std::fs::File) -> bool {
     use std::os::fd::AsRawFd;
@@ -1100,13 +1063,6 @@ fn lock_now(file: &std::fs::File) -> bool {
     file.try_lock().is_ok()
 }
 
-/// Waits for the pane's helper to exit, then stops the emulator, as long as
-/// `serial` still belongs to `name`. A serial can be reused by another
-/// emulator after this one stops.
-///
-/// The check and the kill run under the AVD's boot lock, so a pane that
-/// reopens the AVD meanwhile keeps it. ADB can report the emulator offline
-/// for a moment, so a missing entry is retried for a few seconds.
 pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
     while crate::remote::alive(helper) {
         std::thread::sleep(Duration::from_millis(250));
@@ -1116,8 +1072,6 @@ pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
-        // The pane's own leaf holds the lock until it exits, just after the
-        // helper. A lock still held at the deadline belongs to a new pane.
         if let Ok(Some(_lock)) = boot_lock(lock_dir, name) {
             match running_emulators(&adb, deadline).map(|mut running| running.remove(name)) {
                 Ok(Some(live)) if live == serial => {
@@ -1127,7 +1081,6 @@ pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
                     );
                     return;
                 }
-                // Another emulator now owns the name.
                 Ok(Some(_)) => return,
                 Ok(None) | Err(_) => {}
             }
@@ -1139,10 +1092,7 @@ pub fn guard(name: &str, serial: &str, helper: i32, lock_dir: &Path) {
 impl Drop for Boot {
     fn drop(&mut self) {
         if let Some(child) = &mut self.child {
-            // Signal the owned emulator PID directly. A recycled ADB serial
-            // may already refer to a different emulator.
             if matches!(child.try_wait(), Ok(None)) {
-                // Windows has no SIGTERM; the kill below stops it there.
                 #[cfg(unix)]
                 unsafe {
                     libc::kill(child.id() as libc::pid_t, libc::SIGTERM)
@@ -1160,7 +1110,6 @@ impl Drop for Boot {
     }
 }
 
-/// Entry point invoked by the pane, which already knows the ADB serial.
 pub fn pane_drive(id: &str) -> Result<Value, String> {
     let mut input = String::new();
     std::io::stdin()

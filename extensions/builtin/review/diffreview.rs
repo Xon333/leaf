@@ -1,7 +1,3 @@
-//! Margin's notes on a diff beyond its line comments: one note per file, a
-//! global note, and which files have been looked at. Builds the one review
-//! that goes back to the agent.
-
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
@@ -10,33 +6,21 @@ use crate::diff::Diff;
 use crate::progress::SavedComment;
 use crate::review::{CodeNote, CodeTarget, Notes, Review};
 
-/// Hears the file and global notes and viewed marks, as JSON, each time they
-/// change; `None` once the review is sent.
 pub type SaveNotes = Box<dyn FnMut(Option<&str>)>;
 
-/// The draft and saver for another diff key, for when the screen switches to
-/// a different diff (`o` to the paired view): its notes are its own.
 pub type Reopen = Box<dyn FnMut(&str) -> (Option<String>, SaveNotes)>;
 
-/// Where `S` sends the review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sends {
-    /// Into the agent pane now, staying in the diff (`leaf diff`).
     Agent,
-    /// Back to the caller, closing the screen (`leaf review`).
     Return,
 }
 
-/// How a diff screen keeps and sends its review.
 pub struct Margin {
-    /// Notes left last time and not sent, as `save` wrote them.
     pub draft: Option<String>,
     pub save: SaveNotes,
     pub sends: Sends,
-    /// Open on the overview of every file rather than the first file.
     pub overview_first: bool,
-    /// Loads another key's notes; without it, notes stay with the first key's
-    /// draft for the whole run.
     pub reopen: Option<Reopen>,
 }
 
@@ -52,13 +36,10 @@ impl Default for Margin {
     }
 }
 
-/// The notes on a diff that aren't line comments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileNotes {
     pub global: Option<String>,
-    /// One note per file, by path.
     pub files: BTreeMap<String, String>,
-    /// Files marked viewed, with the fingerprint of what was viewed.
     pub viewed: HashMap<String, u64>,
 }
 
@@ -67,9 +48,6 @@ impl FileNotes {
         self.files.len() + usize::from(self.global.is_some())
     }
 
-    /// Moves a note kept under a renamed file's old path to its new one, so
-    /// editing and deleting it by the shown path reach it. `true` when any
-    /// moved.
     pub fn follow_renames(&mut self, diff: &Diff) -> bool {
         let mut moved = false;
         for file in diff.files() {
@@ -110,7 +88,6 @@ impl FileNotes {
             .is_some_and(|&saved| saved == fingerprint(diff, file))
     }
 
-    /// Marks or unmarks file `file` as viewed; returns whether it now is.
     pub fn toggle_viewed(&mut self, diff: &Diff, file: usize) -> bool {
         let Some(path) = diff.file(file).map(|f| f.path().to_owned()) else {
             return false;
@@ -124,7 +101,6 @@ impl FileNotes {
         }
     }
 
-    /// Clears what the review sent: the notes, not the viewed marks.
     pub fn sent(&mut self) {
         self.global = None;
         self.files.clear();
@@ -149,9 +125,6 @@ impl FileNotes {
         )
     }
 
-    /// Notes saved earlier. Notes on files no longer in the diff stay, so a
-    /// reload that drops a file and brings it back keeps them; viewed marks
-    /// stay too, and only count while the file is unchanged.
     pub fn from_json(text: &str) -> Self {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
             return FileNotes::default();
@@ -188,9 +161,6 @@ impl FileNotes {
     }
 }
 
-/// FNV-1a as a `Hasher`. Fingerprints are saved with viewed marks, so they
-/// must come out the same after a rebuild, which `DefaultHasher` doesn't
-/// promise.
 struct Fnv(u64);
 
 impl Hasher for Fnv {
@@ -203,14 +173,11 @@ impl Hasher for Fnv {
     }
 }
 
-/// Stands for file `file`'s changes: it differs once any of them does.
 pub fn fingerprint(diff: &Diff, file: usize) -> u64 {
     let mut hasher = Fnv(crate::plugin::fnv1a_bytes(&[]));
     let Some(info) = diff.file(file) else {
         return 0;
     };
-    // Both paths and the change's metadata, so a rename, mode change or
-    // binary switch lapses an earlier viewed mark even with the same rows.
     info.old_path.hash(&mut hasher);
     info.new_path.hash(&mut hasher);
     info.binary.hash(&mut hasher);
@@ -241,12 +208,8 @@ pub fn keeps_comments(old: &Diff, new: &Diff, comments: &[SavedComment]) -> bool
     })
 }
 
-/// How many lines around a commented range the agent sees.
 const HUNK_PAD: usize = 8;
 
-/// The review of `diff`: the draft line comments, the file notes and the
-/// global note, in diff order. Line comments whose lines left the diff are
-/// still sent, without their hunk.
 pub fn build(diff: &Diff, subject: &str, notes: &FileNotes, comments: &[SavedComment]) -> Review {
     let order = |path: &str| {
         diff.files()
@@ -325,8 +288,6 @@ diff --git a/src/z.rs b/src/z.rs
 
     #[test]
     fn fingerprints_are_pinned_so_saved_viewed_marks_survive_a_rebuild() {
-        // Saved with viewed marks: a change here clears everyone's marks, so
-        // it should be on purpose.
         let diff = Diff::parse(PATCH.to_owned());
         assert_eq!(fingerprint(&diff, 0), 3_140_891_063_064_969_379);
     }

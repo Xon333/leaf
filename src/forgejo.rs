@@ -1,5 +1,3 @@
-//! Forgejo PR and issue reads through `/api/v1`, with an optional `fj` for patches.
-
 use std::process::{Command, Output, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -35,7 +33,6 @@ static CONFIGURED: LazyLock<Option<Instance>> =
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
     use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
-    // Self-hosted instances can use a CA installed on the local system.
     let native = rustls_native_certs::load_native_certs().certs;
     let tls = if native.is_empty() {
         TlsConfig::default()
@@ -56,7 +53,6 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
-/// An HTTPS authority, including the port when it isn't the default.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Instance(String);
 
@@ -105,7 +101,6 @@ impl Instance {
     }
 
     fn accepts_token(&self, configured: Option<&Self>, host_is_set: bool) -> bool {
-        // A misspelled setting must not send a self-hosted token to Codeberg.
         if host_is_set {
             configured == Some(self)
         } else {
@@ -162,8 +157,6 @@ fn link(input: &str, configured: Option<&Instance>) -> Option<(PrRef, Kind)> {
     ))
 }
 
-/// Git uses its own SSH port. Use the configured web origin for SSH remotes
-/// on that hostname; an HTTPS remote must match the actual web origin.
 pub(crate) fn remote(input: &str) -> Option<(Instance, String)> {
     remote_on(input, CONFIGURED.as_ref())
 }
@@ -354,7 +347,6 @@ impl Api {
                 hint,
             });
         }
-        // Use the pagination relation, never a URL supplied by the server.
         let headers = response.headers();
         let next = headers
             .get_all("link")
@@ -413,11 +405,7 @@ impl Api {
             } else {
                 match pagination {
                     Pagination::Links => false,
-                    // Forgejo can filter timeline rows after paging, including
-                    // every row on a page. Older servers count only that page.
                     Pagination::Timeline => true,
-                    // Older servers can omit other users' pending reviews
-                    // after paging, leaving an empty page before visible reviews.
                     Pagination::Reviews => headers.total.is_none_or(|total| items.len() < total),
                 }
             };
@@ -474,7 +462,6 @@ pub(crate) fn fetch_patch(
 
 fn fj() -> Command {
     let mut command = Command::new("fj");
-    // The API token is for leaf's requests. The CLI uses its own login.
     command.env_remove("FORGEJO_TOKEN").stdin(Stdio::null());
     command
 }
@@ -505,8 +492,6 @@ fn run_cli(command: Command, timeout: Duration, limit: u64) -> Result<Output, St
             .map_err(|e| e.to_string())?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        // Drain both pipes while waiting. Dropping the timed-out future also
-        // drops its pipes, even if a wrapper left them open in a subprocess.
         let done = async {
             let read = try_join(
                 read_cli(stdout, limit, "stdout"),
@@ -603,8 +588,6 @@ fn search_at(
         (Kind::Issue, Status::Open) => "type=issues&state=open&sort=recentupdate&",
         (Kind::Issue, Status::Done) => "type=issues&state=closed&sort=recentupdate&",
     };
-    // The open lists poll while visible. Ask only for the first page;
-    // the merged list needs more room because it filters out unmerged PRs.
     let pages = if status == Status::Open { 1 } else { MAX_PAGES };
     let scanned = api.pages(&path, query, pages, Pagination::Links)?;
     let entries = scanned
@@ -893,7 +876,6 @@ fn date(value: &Value, key: &str) -> String {
 }
 
 fn utc(stamp: &str) -> String {
-    // The viewer reads UTC dates. Forgejo can send the server's local offset.
     let Some(instant) = stamp.get(19..).and_then(|zone| {
         let zone = zone.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
         let [sign @ (b'+' | b'-'), _, _, b':', _, _] = zone.as_bytes() else {
@@ -910,7 +892,6 @@ fn utc(stamp: &str) -> String {
     }) else {
         return stamp.to_owned();
     };
-    // Invert the viewer's civil date calculation after applying the offset.
     let days = instant.div_euclid(86_400) + 719_468;
     let era = days.div_euclid(146_097);
     let doe = days.rem_euclid(146_097);

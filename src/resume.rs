@@ -1,20 +1,3 @@
-//! Program Resume (OSC 7577): leaf tells the terminal the command that opens
-//! the same view again, so a terminal such as Rex can start it after the
-//! terminal restarts. The specification is at
-//! https://www.superlogical.com/rex/docs/build/program-resume.
-//!
-//! `launch` reports every command it runs in a terminal by default, and the
-//! report is cleared when the command returns. A hangup or kill never returns,
-//! so the record stays for the restart that needs it. A feature opts a command
-//! out in `Feature::resumes`. A view that learns more than its command line
-//! says, such as the file the home screen picked, reports again with
-//! [`refine`].
-//!
-//! The terminal hands the token in `OSC7577_TOKEN`. [`init`] moves it out of
-//! the environment, so programs leaf starts can't report in its name. Only a
-//! built-in extension that leaf starts in its place gets it back, with the pid
-//! that owns the report (see [`pass_to`]).
-
 use std::ffi::OsStr;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -28,18 +11,13 @@ use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 
 const TOKEN: &str = "OSC7577_TOKEN";
-/// The pid that owns the report, for a built-in extension leaf starts.
 const OWNER: &str = "LEAF_RESUME_OWNER";
-/// What every terminal must accept: the whole sequence, and `argv` elements.
 const MOST_BYTES: usize = 2048;
 const MOST_ARGS: usize = 64;
 
 static STATE: OnceLock<(Option<String>, u32)> = OnceLock::new();
-/// The pid whose report is live, or 0.
 static LIVE: AtomicU32 = AtomicU32::new(0);
 
-/// Takes the token, and the owner a host leaf passed, out of the environment.
-/// Call it before leaf starts any threads.
 pub(crate) fn init() {
     let token = std::env::var(TOKEN)
         .ok()
@@ -48,7 +26,6 @@ pub(crate) fn init() {
         .ok()
         .and_then(|pid| pid.parse().ok())
         .unwrap_or(0);
-    // SAFETY: `crate::init` runs this before leaf starts its threads.
     unsafe {
         std::env::remove_var(TOKEN);
         std::env::remove_var(OWNER);
@@ -63,7 +40,6 @@ fn token_here() -> Option<&'static str> {
     STATE.get().and_then(|(token, _)| token.as_deref())
 }
 
-/// Clears the live report when it drops, which is when the command returns.
 #[must_use]
 pub(crate) struct Session(());
 
@@ -76,9 +52,6 @@ impl Drop for Session {
     }
 }
 
-/// Reports `leaf <args>` when `resumes` and this is an interactive terminal
-/// that gave a token. A built-in extension started by a host leaf keeps the
-/// host's report instead. Either way the report clears when the session drops.
 pub(crate) fn start(args: &[String], resumes: bool) -> Session {
     if LIVE.load(Ordering::SeqCst) == 0 && resumes {
         report(std::process::id(), args);
@@ -86,8 +59,6 @@ pub(crate) fn start(args: &[String], resumes: bool) -> Session {
     Session(())
 }
 
-/// Replaces the live report with `leaf <args>`, or clears it when the command
-/// shouldn't resume. Does nothing when no report is live.
 pub(crate) fn refine(args: &[String], resumes: bool) {
     let owner = LIVE.load(Ordering::SeqCst);
     if owner == 0 {
@@ -101,14 +72,10 @@ pub(crate) fn refine(args: &[String], resumes: bool) {
     }
 }
 
-/// Whether the terminal holds a live report for this command. A program
-/// that replaced leaf's process would leave it behind when it quits.
 pub(crate) fn live() -> bool {
     LIVE.load(Ordering::SeqCst) != 0
 }
 
-/// Gives a built-in extension that runs in leaf's place the token and the
-/// live report's owner, so it can refine and clear that report.
 pub(crate) fn pass_to(command: &mut Command) {
     let owner = LIVE.load(Ordering::SeqCst);
     if owner != 0
@@ -118,9 +85,6 @@ pub(crate) fn pass_to(command: &mut Command) {
     }
 }
 
-/// Reports `leaf <args>`. A command that can't be reported, such as one with
-/// a secret in it, clears a live report instead, so the terminal doesn't
-/// resume the earlier, less specific command in its place.
 fn report(owner: u32, args: &[String]) {
     if !interactive() {
         return;
@@ -147,10 +111,6 @@ fn report(owner: u32, args: &[String]) {
     }
 }
 
-/// The arguments with the file in `leaf <file>`, `leaf open|git|board
-/// <file>` and `leaf [open] --browser|--reader <file>` spelled from the
-/// root, the shapes the trust rules cover. Other arguments, such as a docs
-/// query, stay as typed.
 fn rooted(args: &[String], cwd: Option<&Path>) -> Vec<String> {
     let viewer = |arg: &String| matches!(arg.as_str(), "--browser" | "--reader");
     let file = match args {
@@ -171,10 +131,6 @@ fn rooted(args: &[String], cwd: Option<&Path>) -> Vec<String> {
         .collect()
 }
 
-/// Spells a `./` or `../` path that exists from the root, so the terminal's
-/// trust rules, which take bare names and absolute paths, can match it. It
-/// keeps symlinks, since the reader follows relative links from the path as
-/// given. Anything else, including `./name` that doesn't exist, stays as typed.
 fn absolute(arg: &str, cwd: &Path) -> String {
     if !["./", "../"].iter().any(|prefix| arg.starts_with(prefix)) {
         return arg.to_owned();
@@ -201,15 +157,10 @@ fn interactive() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
-/// A command with a database password in it is never stored by the terminal.
 fn secret(arg: &str) -> bool {
     arg == "--database-url" || crate::pg::recognizes(arg)
 }
 
-/// Writes the report to the terminal. A command that can't be reported, too
-/// long or with a control character in it, clears the record instead, so an
-/// older command isn't resumed in its place. Returns whether a command was
-/// reported.
 fn send(owner: u32, report: &Report) -> bool {
     let Some(token) = token_here() else {
         return false;
@@ -239,7 +190,6 @@ enum Report<'a> {
     Clear,
 }
 
-/// The whole OSC 7577 sequence, or `None` when the report breaks a rule.
 fn sequence(pid: u32, time: u64, report: &Report, token: &str) -> Option<String> {
     if pid == 0 || time == 0 {
         return None;
@@ -271,9 +221,6 @@ fn sequence(pid: u32, time: u64, report: &Report, token: &str) -> Option<String>
     (sequence.len() <= MOST_BYTES).then_some(sequence)
 }
 
-/// How the report names leaf: its bare name when the first match on PATH is
-/// this same file, so an update that moves it still resumes, else its
-/// absolute path. A different leaf earlier on PATH would win the bare name.
 fn program(exe: &Path, path: Option<&OsStr>) -> Option<String> {
     let name = exe.file_name()?;
     let first = path
@@ -289,7 +236,6 @@ fn program(exe: &Path, path: Option<&OsStr>) -> Option<String> {
     exe.to_str().map(str::to_owned)
 }
 
-/// Whether a shell would run this file when looking it up on PATH.
 fn executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;

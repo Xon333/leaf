@@ -44,8 +44,6 @@
   #stage { position: fixed; inset: 0; overflow: hidden; }
   #stage.panning, #stage.panning * { cursor: grabbing !important; }
   #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
-  /* No background here: a document rule would beat the design's own
-     `:host` background inside the shadow root. */
   .board { position: absolute; left: 0; top: 0; box-shadow: 0 1px 3px #00000026, 0 0 0 1px #0000000d; }
   #overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
   .box { position: absolute; border: 1px solid var(--accent); }
@@ -77,7 +75,6 @@
     color: var(--text); background: transparent; }
   #zoom { right: 10px; bottom: 10px; font: 11px var(--mono); color: var(--text-2); }
 
-  /* The inspect card: the selected layer, small enough to sit beside a terminal. */
   #card { position: absolute; left: 10px; bottom: 10px; width: min(300px, calc(100% - 80px)); max-height: calc(100% - 64px);
     background: var(--card); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid var(--line);
     border-radius: 10px; box-shadow: var(--shadow); display: none; flex-direction: column; overflow: hidden; }
@@ -129,13 +126,9 @@
   #help .k span:first-child { color: var(--text-2); }
   #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3); padding: 24px; text-align: center; }
 
-  /* In a leaf pane the terminal draws the panels, in its own font and colors. */
   body.tui .chip, body.tui #card, body.tui #banner, body.tui #toast, body.tui #composer, body.tui #help,
   body.tui .tag { display: none !important; }
   body.tui .label { font-family: var(--mono); }
-  /* In a leaf pane the terminal's own background shows through. Not quite
-     clear: a fully clear picture is how the window server says it drew
-     nothing, and at 1/255 the terminal's color looks the same. */
   html:has(body.tui), body.tui { background: rgb(0 0 0 / 0.5%); }
 
   body.shot #overlay, body.shot .chip, body.shot #card, body.shot #toast, body.shot #banner { display: none !important; }
@@ -181,7 +174,6 @@
 </main>
 <script>
 "use strict";
-// A fault in the canvas is said plainly rather than leaving a still pane.
 window.addEventListener("error", (e) => {
   const text = `the canvas hit an error: ${e.message} (line ${e.lineno})`;
   const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.leafDesign;
@@ -194,35 +186,31 @@ window.addEventListener("error", (e) => {
   const stage = $("stage"), world = $("world"), overlay = $("overlay"), card = $("card");
   const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.leafDesign;
   const post = (message) => { if (native) native.postMessage(message); };
-  // The longest note leaf keeps, in characters. Matches NOTE_LIMIT in designnotes.rs.
   const NOTE_LIMIT = 4000;
   const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
 
-  // ---- State -------------------------------------------------------------
   const state = {
     path: "", title: "", stamp: null, agent: null,
-    boards: [],           // { id, name, group, width, height, at, x, y, w, h, host, root }
+    boards: [],
     groups: [],
-    tokens: [],           // { name, value }
+    tokens: [],
     comments: [],
-    selected: null,       // { board, el }  el null: the whole artboard
+    selected: null,
     hovered: null,
     camera: { x: 0, y: 0, z: 1 },
     fitted: false,
-    touched: false,       // the person moved the camera; don't fit for them
-    css: false,           // the card shows the layer's CSS
-    editing: null,        // { id } or { new: { board, path } }
+    touched: false,
+    css: false,
+    editing: null,
     page: 0,
     seq: 0,
-    sending: false,       // a send is on its way; another waits for it
-    // What the terminal's panels show, in a leaf pane.
+    sending: false,
     cardUi: null,
     toastUi: null,
     composeUi: null,
   };
   const boardById = (id) => state.boards.find((b) => b.id === id);
 
-  // ---- Messages with leaf -----------------------------------------------
   window.__leafDesignReceive = (message) => {
     const d = message && message.design;
     if (!d) return;
@@ -230,11 +218,8 @@ window.addEventListener("error", (e) => {
     else if (d.same) { live(true); poll(); }
     else if (d.missing) { live(false, "file missing"); banner(d.missing.message, false); setTimeout(poll, 600); }
     else if (d.sent) sent(d.sent);
-    // The canvas keeps its own comments on a failure: they may be newer
-    // than the ones the failed request carried.
     else if (d.failed) { state.sending = false; toast(d.failed.message, true); }
     else if (d.gone) { state.sending = false; live(false, "leaf stopped"); }
-    // The terminal's comment box saved or closed.
     else if (d.note) {
       if (d.note.cancel) closeComposer();
       else if (state.editing) { noteEl.value = String(d.note.text || ""); saveComposer(); }
@@ -242,9 +227,6 @@ window.addEventListener("error", (e) => {
     else if (d.theme) theme(d.theme);
   };
 
-  // ---- The terminal's panels ---------------------------------------------
-  // In a leaf pane, leaf draws the title, zoom, card, messages and comment
-  // box as terminal text. The page sends what they say whenever it changes.
   const tui = !!native && !window.__leafDesignShot;
   if (tui) document.body.classList.add("tui");
   let uiFrame = 0, uiSent = "", toastId = 0, composeId = 0;
@@ -268,7 +250,6 @@ window.addEventListener("error", (e) => {
     const text = JSON.stringify(ui);
     if (text !== uiSent) { uiSent = text; post({ ui }); }
   }
-  /** The canvas behind the designs in the terminal's own colors. */
   function theme(t) {
     const rgb = (hex) => [1, 3, 5].map((i) => parseInt(String(hex).slice(i, i + 2), 16));
     const bg = rgb(t.background), fg = rgb(t.foreground);
@@ -290,15 +271,12 @@ window.addEventListener("error", (e) => {
     pushUi();
   }
 
-  // ---- Loading a design ---------------------------------------------------
   function loaded(doc) {
     const first = state.stamp === null;
     state.stamp = doc.stamp;
     state.path = doc.path || state.path;
     if (doc.agent !== undefined) state.agent = doc.agent;
     if (Array.isArray(doc.comments)) state.comments = doc.comments;
-    // Each load of this page is a new page to leaf. Its saves count from
-    // zero, and leaf refuses saves the last page left queued.
     if (typeof doc.page === "number" && doc.page >= state.page) {
       state.page = doc.page;
       state.seq = typeof doc.seq === "number" ? doc.seq : 0;
@@ -314,7 +292,6 @@ window.addEventListener("error", (e) => {
     const b = keep && boardById(keep.board);
     select(b ? { board: b.id, el: keep.path ? safeQuery(b.root, keep.path) : null } : null);
     if (!state.fitted) {
-      // Fonts and pictures change sizes; fit again once they've had a moment.
       fitAll(false);
       state.fitted = true;
       setTimeout(() => { layoutBoards(); if (!state.touched) fitAll(false); }, 120);
@@ -331,12 +308,9 @@ window.addEventListener("error", (e) => {
     pushUi();
   }
 
-  // ---- Rendering artboards -----------------------------------------------
   const dropTags = "script,iframe,frame,frameset,object,embed,base,meta,noscript,template,portal";
   const fontFaces = new Set();
 
-  /** The design's CSS with `:root`, `html` and `body` made `:host`, so a
-   *  design written as a page styles its artboard. */
   function scoped(css) {
     const sheet = new CSSStyleSheet();
     try { sheet.replaceSync(css.replace(/@import[^;]+;/g, "")); } catch (_) { return css; }
@@ -347,7 +321,6 @@ window.addEventListener("error", (e) => {
           rule.selectorText = rule.selectorText.split(",").map((part) => part.trim()
             .replace(/(^|[\s>+~(])(?::root|html|body)(?=$|[\s>+~.:#\[)])/g, "$1:host")
             .replace(/:host\s+:host/g, ":host")
-            // `:host.dark` means the host with that class.
             .replace(/^:host([.#\[][^\s>+~]*)/, ":host($1)")).join(", ");
           sink.push(rule.cssText);
         } else if (rule instanceof CSSFontFaceRule) {
@@ -365,8 +338,6 @@ window.addEventListener("error", (e) => {
     return out.join("\n");
   }
 
-  /** Takes out what could act: scripts, frames, event handlers and
-   *  `javascript:` links. Designs are HTML and CSS only. */
   function clean(node) {
     node.querySelectorAll(dropTags).forEach((el) => el.remove());
     for (const el of node.querySelectorAll("*")) {
@@ -398,7 +369,6 @@ window.addEventListener("error", (e) => {
       `font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif}`;
     const common = [base, scoped(tokenCss), scoped(shared)].join("\n");
 
-    // Font CSS loads once for the page, so every artboard can use it.
     document.querySelectorAll("[data-design-font]").forEach((el) => el.remove());
     for (const href of links.filter((h) => /font/i.test(h))) {
       const link = document.createElement("link");
@@ -462,7 +432,6 @@ window.addEventListener("error", (e) => {
     return out;
   }
 
-  /** Places artboards: where the file says, else in rows, one per group. */
   function layoutBoards() {
     const gap = 80, rowGap = 120;
     for (const b of state.boards) { b.w = b.host.offsetWidth || b.width; b.h = b.host.offsetHeight || b.height || 0; }
@@ -485,15 +454,12 @@ window.addEventListener("error", (e) => {
   }
   const resizes = new ResizeObserver(() => layoutBoards());
 
-  // ---- Camera --------------------------------------------------------------
   function applyCamera() {
     const c = state.camera;
     world.style.transform = `translate(${c.x}px, ${c.y}px) scale(${c.z})`;
     $("zoom").textContent = Math.round(c.z * 100) + "%";
     dirty();
   }
-  // The floor for zooming by hand. A fit can go below it to show a wide
-  // design whole, and zooming out from there stays where it is.
   const clampZoom = (z, floor = 0.02) => Math.min(8, Math.max(floor, z));
   function zoomAt(factor, sx, sy) {
     const c = state.camera;
@@ -507,7 +473,6 @@ window.addEventListener("error", (e) => {
     const w = stage.clientWidth, h = stage.clientHeight;
     if (!r || r.w <= 0 || w <= 0) return;
     const pad = Math.min(48, w / 12);
-    // Room for the title chip, which a leaf pane draws as terminal text instead.
     const chip = tui ? 0 : 40;
     const z = clampZoom(Math.min((w - pad * 2) / r.w, (h - pad * 2 - chip) / Math.max(1, r.h), maxZoom), 1e-4);
     move({ z, x: (w - r.w * z) / 2 - r.x * z, y: (h - r.h * z) / 2 - r.y * z + (tui ? 0 : 16) }, animate);
@@ -540,7 +505,6 @@ window.addEventListener("error", (e) => {
     const r = worldRect(s);
     if (r) fitRect(r, animate, s.el ? 4 : 1);
   }
-  /** Brings the selection into view when it's off screen, keeping the zoom. */
   function reveal(sel) {
     const r = screenRect(sel);
     if (!r) return;
@@ -550,8 +514,6 @@ window.addEventListener("error", (e) => {
     move({ z: c.z, x: c.x + (w / 2 - (r.x + r.w / 2)), y: c.y + (h / 2 - (r.y + r.h / 2)) }, true);
   }
 
-  // ---- Geometry ------------------------------------------------------------
-  /** Where a selection sits on screen. */
   function screenRect(sel) {
     const b = sel && boardById(sel.board);
     if (!b) return null;
@@ -569,7 +531,6 @@ window.addEventListener("error", (e) => {
     const c = state.camera;
     return { x: (r.x - c.x) / c.z, y: (r.y - c.y) / c.z, w: r.w / c.z, h: r.h / c.z };
   }
-  /** The layer under a point: the deepest element in an artboard. */
   function layerAt(x, y) {
     const hit = document.elementFromPoint(x, y);
     const host = hit && hit.closest && hit.closest(".board");
@@ -581,7 +542,6 @@ window.addEventListener("error", (e) => {
     return { board: b.id, el: el && el !== b.host ? el : null };
   }
 
-  // ---- Layer names ----------------------------------------------------------
   const tagOf = (el) => el.tagName.toLowerCase();
   function selectorPart(el) {
     let s = tagOf(el);
@@ -595,8 +555,6 @@ window.addEventListener("error", (e) => {
     }
     return s;
   }
-  /** A selector for the layer from the artboard's root, as the agent finds
-   *  it in the file. */
   function pathOf(el) {
     const parts = [];
     for (let at = el; at && at.nodeType === 1; at = at.parentElement) {
@@ -605,9 +563,6 @@ window.addEventListener("error", (e) => {
     }
     return parts.join(" > ");
   }
-  /** The layer a path names, from the artboard's root down. A path such as
-   *  `div.card` also matches a nested `div.card`, so the match whose own path
-   *  is this one wins. The first match stands in once the file has changed. */
   function safeQuery(root, path) {
     let found;
     try { found = [...root.querySelectorAll(path)]; } catch (_) { return null; }
@@ -622,7 +577,6 @@ window.addEventListener("error", (e) => {
   const layerChildren = (el) => [...el.children].filter((c) => !/^(style|link)$/i.test(c.tagName));
   const rootChildren = (b) => [...b.root.children].filter((c) => !/^(style|link)$/i.test(c.tagName));
 
-  // ---- Selection -----------------------------------------------------------
   function select(sel, opts = {}) {
     if (sel && sel.el instanceof SVGElement && !(sel.el instanceof SVGSVGElement)) sel.el = sel.el.ownerSVGElement;
     state.selected = sel;
@@ -650,7 +604,6 @@ window.addEventListener("error", (e) => {
     return kids.length ? { board: sel.board, el: kids[(i + step + kids.length) % kids.length] } : null;
   }
 
-  // ---- Overlay: labels, boxes and pins ----------------------------------
   let frame = 0;
   function dirty() { if (!frame) frame = requestAnimationFrame(draw); }
   function draw() {
@@ -677,9 +630,6 @@ window.addEventListener("error", (e) => {
     const h = state.hovered, s = state.selected;
     if (h && !(s && h.board === s.board && h.el === s.el)) box(h, "hover");
     if (s) box(s, "sel");
-    // Pins on the same spot sit side by side, so each can be clicked. Placed
-    // pins go in a grid of 18px cells, and each spot remembers where its
-    // next pin goes, so many pins on one spot don't rescan each other.
     const grid = new Map(), next = new Map();
     const cellOf = (x, y) => `${Math.floor(x / 18)},${Math.floor(y / 18)}`;
     const taken = (x, y) => {
@@ -712,7 +662,6 @@ window.addEventListener("error", (e) => {
     pushUi();
   }
 
-  /** Comments in order, with their numbers and where their layers are now. */
   function numbered() {
     return state.comments.map((comment, i) => {
       const board = boardById(comment.artboard);
@@ -721,13 +670,9 @@ window.addEventListener("error", (e) => {
     });
   }
 
-  // ---- The inspect card ----------------------------------------------------
   const px = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? String(Math.round(n * 10) / 10) : v; };
   const isColor = (v) => /^(#|rgb|hsl|oklch|oklab|lab|lch|color\()/.test(v) && v !== "rgba(0, 0, 0, 0)";
 
-  /** A rule's declarations as written, shorthands kept whole. Reading
-   *  property by property would split `padding: var(--x)` into longhands
-   *  with no values. */
   function declarations(style) {
     const out = [];
     for (const part of style.cssText.split(/;(?![^(]*\))/)) {
@@ -742,10 +687,6 @@ window.addEventListener("error", (e) => {
     return out;
   }
 
-  /** A selector's specificity as [ids, classes, types]. Close to the
-   *  standard's: `:where()` counts nothing, and `:is()`, `:not()` and
-   *  `:has()` count what they hold, here all of it rather than the most
-   *  specific argument. */
   function specificity(selector) {
     let s = selector;
     for (let at; (at = s.indexOf(":where(")) >= 0;) {
@@ -763,7 +704,6 @@ window.addEventListener("error", (e) => {
     const types = (s.replace(/[.#:]+[\w-]+/g, "").match(/(^|[\s>+~(])[a-zA-Z][\w-]*/g) || []).length;
     return [ids, classes, types + elements];
   }
-  /** The specificity a rule applies to `el` with: its highest matching part. */
   function ruleSpecificity(el, selectorText) {
     let best = [0, 0, 0];
     for (const part of selectorText.split(/,(?![^(]*\))/)) {
@@ -775,10 +715,6 @@ window.addEventListener("error", (e) => {
     return best;
   }
 
-  /** The artboard's rules that apply to `el`, in source order, each
-   *  declaration marked when another one wins the cascade for its
-   *  property: by `!important`, then inline style, then specificity, then
-   *  source order. */
   function matchedRules(b, el) {
     const out = [];
     const visit = (rules) => {
@@ -803,7 +739,6 @@ window.addEventListener("error", (e) => {
       const decls = declarations(el.style);
       if (decls.length) out.push({ selector: "style", decls, inline: true, rank: [0, 0, 0] });
     }
-    // Each property's winner; ties go to the later declaration.
     const beats = (a, b) => {
       if (a.d.important !== b.d.important) return a.d.important;
       if (!!a.rule.inline !== !!b.rule.inline) return !!a.rule.inline;
@@ -823,7 +758,6 @@ window.addEventListener("error", (e) => {
     return out;
   }
 
-  /** The token behind a property, when the winning declaration uses one. */
   function tokenFor(rules, props) {
     for (let i = rules.length - 1; i >= 0; i--) {
       for (const d of rules[i].decls) {
@@ -840,7 +774,6 @@ window.addEventListener("error", (e) => {
     const b = s && boardById(s.board);
     if (!b) { card.style.display = "none"; state.cardUi = null; pushUi(); return; }
     const rows = [], data = [];
-    // The same card as data, for the terminal to draw.
     let cssUi = null;
     const row = (k, v, token, color) => {
       if (!v) return;
@@ -921,7 +854,6 @@ window.addEventListener("error", (e) => {
   card.addEventListener("mousedown", (e) => e.stopPropagation());
   card.addEventListener("wheel", (e) => e.stopPropagation());
 
-  // ---- Comments ------------------------------------------------------------
   const composer = $("composer"), noteEl = $("note");
 
   function refreshNotes() {
@@ -941,7 +873,6 @@ window.addEventListener("error", (e) => {
     for (const p of ["display", "padding", "margin", "gap", "font-family", "font-size", "font-weight", "line-height", "letter-spacing", "color", "background-color", "border", "border-radius", "box-shadow"]) {
       const v = cs.getPropertyValue(p);
       if (!v || ["none", "normal", "0px", "rgba(0, 0, 0, 0)"].includes(v) || (p === "border" && /^0px/.test(v))) continue;
-      // Computed lengths carry float noise, such as 18.200001px.
       lines.push(`${p}: ${v.replace(/\d+\.\d+(?=px)/g, (n) => String(Math.round(parseFloat(n) * 100) / 100))}`);
     }
     return { html, styles: lines.join("\n") };
@@ -950,7 +881,6 @@ window.addEventListener("error", (e) => {
     const s = state.selected;
     if (!s) { toast("Click a layer first, then press c"); return; }
     const b = boardById(s.board);
-    // By path, not element: the file can reload while the comment is written.
     state.editing = { new: { board: s.board, path: s.el ? pathOf(s.el) : "" } };
     noteEl.value = "";
     $("note-del").hidden = true;
@@ -972,7 +902,6 @@ window.addEventListener("error", (e) => {
   }
   function showComposer() {
     if (tui) {
-      // The terminal runs the box and sends back what was typed.
       state.composeUi = { id: ++composeId, on: $("on-what").textContent, text: noteEl.value, existing: !$("note-del").hidden };
       dirty();
       return;
@@ -1000,8 +929,6 @@ window.addEventListener("error", (e) => {
     dirty();
   }
   function saveComposer() {
-    // leaf keeps 4000 characters of a note, so the canvas keeps the same, and
-    // a delivered note still matches the one here when the reply comes back.
     const text = Array.from(noteEl.value.trim()).slice(0, NOTE_LIMIT).join(""), editing = state.editing;
     if (!editing) return;
     if (editing.id) {
@@ -1052,8 +979,6 @@ window.addEventListener("error", (e) => {
   }
   function sent(d) {
     state.sending = false;
-    // Only what was delivered, unchanged since: a comment written or edited
-    // while sending stays unsent.
     const delivered = Array.isArray(d.delivered) ? d.delivered : [];
     for (const c of state.comments) {
       if (delivered.some((m) => m.id === c.id && m.note === c.note)) c.sent = true;
@@ -1086,7 +1011,6 @@ window.addEventListener("error", (e) => {
     toast(selector ? "Copied the selector" : "Copied the HTML");
   }
 
-  // ---- Toasts -------------------------------------------------------------
   let toastTimer = 0;
   function toast(text, bad) {
     const el = $("toast");
@@ -1098,7 +1022,6 @@ window.addEventListener("error", (e) => {
     pushUi();
   }
 
-  // ---- Pointer -------------------------------------------------------------
   let press = null;
   stage.addEventListener("mousedown", (e) => {
     e.preventDefault();
@@ -1136,7 +1059,6 @@ window.addEventListener("error", (e) => {
     if (p.label) return select({ board: p.label, el: null });
     const hit = layerAt(e.clientX, e.clientY);
     if (!hit) return select(null);
-    // Shift-click picks the parent of what's under the pointer.
     select(p.shift && hit.el ? parentOf(hit) : hit);
   });
   stage.addEventListener("click", (e) => { if (!e.target.closest("#composer")) e.preventDefault(); }, true);
@@ -1149,11 +1071,7 @@ window.addEventListener("error", (e) => {
     if (e.target.closest("#composer")) return;
     e.preventDefault();
     state.touched = true;
-    // Scrolling up and down zooms at the pointer; dragging pans. A sideways
-    // scroll still pans sideways.
     cancelAnimationFrame(flight);
-    // A terminal reports each step of the wheel or trackpad as one large
-    // scroll, so one step zooms by about 10% at most.
     const dy = e.deltaY * (e.deltaMode === 1 ? 20 : 1);
     if (dy) zoomAt(Math.exp(-Math.sign(dy) * Math.min(Math.abs(dy), 40) * 0.0025), e.clientX, e.clientY);
     if (e.deltaX) {
@@ -1162,13 +1080,9 @@ window.addEventListener("error", (e) => {
     }
   }, { passive: false });
   document.addEventListener("contextmenu", (e) => e.preventDefault());
-  // Links, forms and fields in a design never act.
   document.addEventListener("submit", (e) => e.preventDefault(), true);
-  // Until the person pans or zooms, the designs stay fitted to the pane,
-  // which settles its size after the page has loaded.
   window.addEventListener("resize", () => { if (!state.touched && state.boards.length) fitAll(false); dirty(); });
 
-  // ---- Keys ----------------------------------------------------------------
   function toggleHelp(show) {
     const help = $("help");
     help.style.display = (show === undefined ? help.style.display !== "grid" : show) ? "grid" : "none";
@@ -1224,12 +1138,8 @@ window.addEventListener("error", (e) => {
     if (handled) e.preventDefault();
   });
 
-  // ---- Start ---------------------------------------------------------------
-  /** `leaf design shot`: one artboard alone at actual size, or the whole
-   *  canvas, then tell the helper what size to save. */
   async function shoot(shot) {
     try { await document.fonts.ready; } catch (_) {}
-    // Only the boards in the picture: a lazy image elsewhere may never load.
     const shown = shot.artboard ? [boardById(shot.artboard)].filter(Boolean) : state.boards;
     await Promise.all(shown.flatMap((b) => [...b.root.querySelectorAll("img")])
       .filter((img) => !img.complete).map((img) => new Promise((r) => { img.onload = img.onerror = r; })));
@@ -1245,10 +1155,6 @@ window.addEventListener("error", (e) => {
       state.touched = true;
       select(null);
       move({ x: -b.x, y: -b.y, z: 1 }, false);
-      // The helper calls this after resizing to the artboard: artboards
-      // sized by the viewport above it may have moved it.
-      // It also returns the artboard's size then, since one sized by the
-      // viewport has grown with it.
       window.__leafDesignAnchor = () => {
         layoutBoards();
         move({ x: -b.x, y: -b.y, z: 1 }, false);
@@ -1269,7 +1175,6 @@ window.addEventListener("error", (e) => {
     loaded(window.__leafDesignInitial);
     setTimeout(() => shoot(window.__leafDesignShot), 60);
   } else if (window.__leafDesignInitial) {
-    // A copy of the design built into the page, for trying the canvas in a browser.
     loaded(window.__leafDesignInitial);
   } else if (native) {
     poll();

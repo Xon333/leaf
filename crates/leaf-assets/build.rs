@@ -1,13 +1,3 @@
-//! Packs bundled scripts on every target, and compiles Leaf's
-//! native pane helpers on macOS so they can be embedded in
-//! the leaf binary: the WebKit browser (src/browser.swift and its entry
-//! point, src/browser/main.swift), the iOS Simulator (src/simulator.swift)
-//! and 3D model viewer (with the pane code in src/pane.swift), the audio player's captions
-//! (src/captions.swift), and the app that opens Markdown clicked in Rex
-//! (src/links.swift). Elsewhere, or without Apple's Swift toolchain, an
-//! empty helper is embedded and `leaf browser`, `leaf sim open` or the
-//! player says so.
-
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,14 +5,10 @@ use std::process::Command;
 
 use flate2::{Compression, write::GzEncoder};
 
-/// A helper Leaf embeds.
 struct Helper {
-    /// Its file name in OUT_DIR.
     name: &'static str,
     sources: &'static [&'static str],
-    /// True when no source is a main.swift, so the entry point is `@main`.
     library: bool,
-    /// What a warning calls it.
     what: &'static str,
 }
 
@@ -86,9 +72,6 @@ fn main() {
         env::var("TARGET").expect("Cargo sets TARGET")
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    // The scripts and the native helpers don't depend on each other, so
-    // they're built at once: one after another, the Swift helpers alone
-    // keep a release build waiting for minutes on macOS.
     std::thread::scope(|scope| {
         for (name, source) in [
             ("pele.js.gz", "../../vendor/pele/pele.global.js"),
@@ -122,7 +105,6 @@ fn pack(source: &Path, target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Compresses the helper `name` in `out` for embedding, as `name.gz`.
 fn pack_helper(out: &Path, name: &str) {
     pack(&out.join(name), &out.join(format!("{name}.gz"))).expect("pack a native helper");
 }
@@ -145,9 +127,7 @@ fn native_helpers(out: &Path) {
         return;
     };
     let arch = if arch == "aarch64" { "arm64" } else { arch };
-    // The helpers use macOS 13 API, whatever Leaf itself targets.
     let triple = format!("{arch}-apple-macos13.0");
-    // Each helper is its own compiler run, so they all run at once.
     let any_failed = std::thread::scope(|scope| {
         let hinge = scope.spawn(|| {
             let output = out.join(DUO_HINGE);
@@ -173,7 +153,6 @@ fn native_helpers(out: &Path) {
                 })
             })
             .collect();
-        // A panic (a helper that must build and didn't) carries on to the build.
         let join = |handle: std::thread::ScopedJoinHandle<'_, bool>| {
             handle
                 .join()
@@ -186,8 +165,6 @@ fn native_helpers(out: &Path) {
         !built
     });
     if any_failed {
-        // Without a helper, try again once a toolchain appears: Cargo reruns
-        // this script while a watched path is missing or has changed.
         println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
         for swiftc in [
             "/Library/Developer/CommandLineTools/usr/bin/swiftc",
@@ -195,22 +172,15 @@ fn native_helpers(out: &Path) {
         ] {
             println!("cargo:rerun-if-changed={swiftc}");
         }
-        // And the iOS Simulator SDK, which the Duo's hinge helper needs.
         println!(
             "cargo:rerun-if-changed=/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk"
         );
     }
 }
 
-/// The iPhone Duo's hinge helper: an iOS Simulator program the simulator pane
-/// runs inside the device (`simctl spawn`), so it's built for the simulator
-/// SDK, not for macOS.
 const DUO_HINGE: &str = "leaf-duo-hinge";
 const DUO_HINGE_SOURCE: &str = "../../src/duo-hinge.m";
 
-/// Compiles the hinge helper for the simulator on this Mac's architecture;
-/// false (after a warning) when it couldn't be built. The pane then still
-/// shows the Duo, but its iOS stays on the cover screen.
 fn compile_duo_hinge(arch: &str, output: &Path) -> bool {
     let opt = if is_release() { "-O2" } else { "-O0" };
     let result = Command::new("xcrun")
@@ -235,7 +205,6 @@ fn compile_duo_hinge(arch: &str, output: &Path) -> bool {
         .env_remove("MACOSX_DEPLOYMENT_TARGET")
         .env_remove("IPHONEOS_DEPLOYMENT_TARGET")
         .status();
-    // A release must never ship a Duo that can't unfold, as with the helpers.
     let failed = !matches!(&result, Ok(status) if status.success());
     if failed && env::var_os("CI").is_some() {
         panic!("could not compile {DUO_HINGE_SOURCE} for the iOS Simulator: {result:?}");
@@ -257,7 +226,6 @@ fn compile_duo_hinge(arch: &str, output: &Path) -> bool {
     }
 }
 
-/// Compiles one helper; false (after a warning) when it couldn't be built.
 fn compile(triple: &str, helper: &Helper, output: &Path) -> bool {
     let what = helper.what;
     let opt = if is_release() { "-O" } else { "-Onone" };
@@ -276,7 +244,6 @@ fn compile(triple: &str, helper: &Helper, output: &Path) -> bool {
         Ok(status) => !status.success(),
         Err(_) => true,
     };
-    // A release must never ship without its helpers.
     if failed && env::var_os("CI").is_some() {
         panic!(
             "could not compile {} for {triple}: {result:?}",

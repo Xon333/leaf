@@ -1,7 +1,3 @@
-//! A persistent PostgreSQL session for the database viewer. Browse requests
-//! fetch a bounded batch, and custom SQL uses a cursor inside a read-only
-//! transaction so the server only sends the rows Leaf can show.
-
 use std::ffi::OsString;
 use std::pin::pin;
 use std::time::{Duration, Instant};
@@ -167,8 +163,6 @@ impl Session {
                 self.client = Some(client);
                 self.relations.clear();
             }
-            // The cached catalog keeps page changes and table navigation to
-            // one request. Refresh and reconnect also reload the table list.
             let client = self.client.as_ref().ok_or(Failed::PostgresConnection)?;
             if refresh || self.relations.is_empty() {
                 self.relations = catalog(client).await.map_err(query_error)?;
@@ -292,7 +286,6 @@ async fn fetch_transaction(
     offset: usize,
     limit: usize,
 ) -> Result<ResultGrid, Failed> {
-    // Generated SQL has quoted identifiers and numeric arguments only.
     let result = fetch(client, &format!("{BEGIN} {sql}; ROLLBACK;"), offset, limit).await;
     if result.is_err() {
         let _ = client.batch_execute("ROLLBACK;").await;
@@ -306,8 +299,6 @@ async fn custom(client: &Client, sql: &str) -> Result<ResultGrid, Failed> {
     }
     let start = Instant::now();
     client.batch_execute(BEGIN).await.map_err(query_error)?;
-    // The extended protocol accepts a single statement. The cursor requires
-    // a row-producing SELECT and keeps even unbounded queries off the wire.
     let declared = client
         .execute_typed(
             &format!("DECLARE leaf_rows NO SCROLL CURSOR FOR {sql}"),

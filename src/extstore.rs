@@ -1,5 +1,3 @@
-//! Installed packages and activation state. A single atomic record selects immutable executables.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};

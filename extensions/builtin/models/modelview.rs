@@ -1,6 +1,3 @@
-//! Displays offscreen model frames through Kitty graphics and turns
-//! terminal input into camera updates. The helper owns the scene and camera.
-
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -98,8 +95,6 @@ impl TerminalView {
             Ok(true) => return Err("The viewer sent an invalid startup message.".into()),
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
                 let status = helper.0.wait().map_err(|e| e.to_string())?;
-                // A close key pressed as the helper gave up ends the run
-                // rather than reaching the fallback importer.
                 if !events.drain(self.cell).map_err(|e| e.to_string())? {
                     return Ok(Outcome::Closed);
                 }
@@ -155,13 +150,9 @@ impl TerminalView {
                 if events.size == (cols, rows) {
                     self.kitty.upload(&pixels, rect.width, rect.height, 1)
                 } else {
-                    // A resize arrived during rendering. The next frame
-                    // will use the new size, so skip the stale placement.
                     continue;
                 }
             } else {
-                // Keep camera input for when the pane is large enough to
-                // render, and wait for the next event instead of looping.
                 events.update.changed = false;
                 None
             };
@@ -225,19 +216,13 @@ impl Drop for TerminalView {
     }
 }
 
-/// How a viewer run ended.
 pub enum Outcome {
-    /// The person closed the viewer.
     Closed,
-    /// The helper rejected the file before showing it, with its reason if it
-    /// gave one. The caller can try another importer or report the reason.
     Rejected(String),
 }
 
 struct Helper(Child);
 
-// Reads the helper's diagnostics to the end, so a chatty helper never blocks
-// on a full pipe, and keeps the last line, which carries the reason.
 fn last_line(mut stderr: impl Read) -> String {
     let mut bytes = Vec::new();
     let _ = stderr.read_to_end(&mut bytes);
@@ -257,8 +242,6 @@ impl Drop for Helper {
     }
 }
 
-// The pipe may stall during scene loading or rendering. Read only
-// when it has data, and service terminal input even between partial reads.
 fn read_interruptibly(
     reader: &mut (impl Read + AsRawFd),
     mut bytes: &mut [u8],
@@ -312,7 +295,6 @@ impl ViewerInput {
     }
 
     fn drain(&mut self, cell: (u16, u16)) -> io::Result<bool> {
-        // Batch motion without letting a stream of input starve the renderer.
         for _ in 0..32 {
             if !event::poll(Duration::ZERO)? {
                 break;

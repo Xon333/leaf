@@ -1,6 +1,3 @@
-//! An outline: a tree of the places a document can be gone to, the panel over it, and
-//! the way between its entries.
-
 use std::collections::HashMap;
 
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
@@ -11,14 +8,10 @@ use crate::keymap::{Keymap, actions};
 use crate::render;
 use crate::textbox::TextBox;
 
-/// Where an entry goes, as an index only the view can resolve into a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Locator {
-    /// The heading the renderer numbered `n`, on the page being read.
     Text(usize),
-    /// A file's index in a diff's files.
     Diff(usize),
-    /// The page a document's own bookmark goes to, 0-based.
     Page(usize),
 }
 
@@ -26,18 +19,14 @@ pub enum Locator {
 pub struct OutlineNode {
     pub label: String,
     pub depth: usize,
-    /// `None` for a group, which holds no place of its own.
     pub locator: Option<Locator>,
-    /// The words a filter finds the entry by: a diff file's path, any other entry's label.
     pub found_by: String,
 }
 
-/// Which entry the text is under is not kept here: it comes from the text.
 #[derive(Debug, Clone, Default)]
 pub struct Outline {
     pub nodes: Vec<OutlineNode>,
     folded: Vec<bool>,
-    /// Typed only while the panel is typing.
     pub filter: TextBox,
 }
 
@@ -50,8 +39,6 @@ impl Outline {
         }
     }
 
-    /// Brings in `nodes` as the tree, keeping what's typed. `renewed` says the text
-    /// moved to another page even though the entries read the same.
     fn retarget(&mut self, nodes: Vec<OutlineNode>, renewed: bool) -> bool {
         if !renewed && nodes == self.nodes {
             return false;
@@ -73,12 +60,10 @@ impl Outline {
             .is_some_and(|below| below.depth > self.nodes[at].depth)
     }
 
-    /// A fold holds nothing back while a filter is typed, and takes hold again after it.
     pub fn folded(&self, at: usize) -> bool {
         self.filter.is_empty() && self.folded.get(at).copied().unwrap_or(false)
     }
 
-    /// An entry with nothing under it stays as it is.
     pub fn fold(&mut self, at: usize, folded: bool) {
         let open = folded && self.has_children(at);
         if let Some(slot) = self.folded.get_mut(at) {
@@ -86,9 +71,6 @@ impl Outline {
         }
     }
 
-    /// Folds or unfolds the entry the panel marks for `at`, so one hidden by a group opens
-    /// that group first; on a leaf it is the group the leaf hangs under, and a second press
-    /// climbs to the next ancestor.
     pub fn fold_from(&mut self, at: usize, folded: bool) {
         let mut at = self.shown(Some(at));
         while let Some(node) = at {
@@ -100,13 +82,10 @@ impl Outline {
         }
     }
 
-    /// The entries a panel shows, top to bottom: what the filter matches and the
-    /// entries above them, less what a fold hides.
     pub fn visible(&self) -> Vec<usize> {
         self.listed().0
     }
 
-    /// The entries a panel shows, with how many of them the filter matches.
     fn listed(&self) -> (Vec<usize>, usize) {
         let (mut rows, mut matched) = (Vec::new(), 0);
         self.walk(|at, is| {
@@ -116,11 +95,8 @@ impl Outline {
         (rows, matched)
     }
 
-    /// Visits the entries a panel shows in order, saying of each whether the filter
-    /// matches it.
     fn walk(&self, mut visit: impl FnMut(usize, bool)) {
         let typed = self.typed();
-        // Per entry: whether the filter matches it, and whether a panel lists it.
         let mut state: Vec<(bool, bool)> = self
             .nodes
             .iter()
@@ -132,7 +108,6 @@ impl Outline {
                 )
             })
             .collect();
-        // The entries above the one at hand, outermost first; a match shows them.
         let mut above: Vec<(usize, usize)> = Vec::new();
         for (at, node) in self.nodes.iter().enumerate() {
             while above.last().is_some_and(|&(depth, _)| depth >= node.depth) {
@@ -144,7 +119,6 @@ impl Outline {
             state[at].1 |= state[at].0;
             above.push((node.depth, at));
         }
-        // The depth of a folded entry, while what is under it is passed over.
         let mut folded: Option<usize> = None;
         for (at, node) in self.nodes.iter().enumerate() {
             if folded.is_some_and(|depth| node.depth > depth) {
@@ -161,7 +135,6 @@ impl Outline {
         }
     }
 
-    /// The filter as it is matched, lowercased.
     fn typed(&self) -> Vec<char> {
         self.filter
             .text()
@@ -170,7 +143,6 @@ impl Outline {
             .collect()
     }
 
-    /// The matches, top to bottom.
     fn stops(&self) -> Vec<usize> {
         let mut stops = Vec::new();
         self.walk(|at, matched| {
@@ -181,8 +153,6 @@ impl Outline {
         stops
     }
 
-    /// The match to pick first: the one the typed characters lie closest together in,
-    /// then the one where they start a word rather than the middle of one, then the earliest.
     pub fn best(&self) -> Option<usize> {
         let typed = self.typed();
         let mut best: Option<((usize, bool, usize), usize)> = None;
@@ -200,9 +170,6 @@ impl Outline {
         best.map(|(_, at)| at)
     }
 
-    /// The entry `delta` places along the stops from `from`, which need not be one
-    /// of them, and none when no stop lies that way. From none, the first, or the
-    /// last when stepping up.
     pub fn step(&self, from: Option<usize>, delta: isize) -> Option<usize> {
         let stops = self.stops();
         if stops.is_empty() {
@@ -226,8 +193,6 @@ impl Outline {
         }
     }
 
-    /// The entry a panel marks for the one the text is under: itself while it is shown,
-    /// else the nearest shown one above it.
     pub fn shown(&self, at: Option<usize>) -> Option<usize> {
         self.shown_in(&self.visible(), at)
     }
@@ -255,7 +220,6 @@ impl Outline {
             .min(visible.len().saturating_sub(rows))
     }
 
-    /// Shows `at`: unfolds what hides it.
     pub fn reveal(&mut self, at: usize) {
         let mut above = self.parent(at);
         while let Some(up) = above {
@@ -271,15 +235,11 @@ impl Outline {
     }
 }
 
-/// How well `typed`, lowercased, names a label by its characters in order, whatever lies
-/// between them: the spread of the match, whether it starts a word, and where it starts.
-/// The less of each the better. None when the characters don't all come.
 fn rank(label: &str, typed: &[char]) -> Option<(usize, bool, usize)> {
     if typed.is_empty() {
         return Some((0, false, 0));
     }
     let lower = || label.chars().flat_map(char::to_lowercase);
-    // Each candidate start reads on from where the last one was, not the label over.
     let mut chars = lower().enumerate();
     let mut best: Option<(usize, bool, usize)> = None;
     let mut previous = None;
@@ -323,22 +283,12 @@ pub enum OutlineForm {
 
 pub struct OpenOutline {
     pub tree: Outline,
-    /// The entry the text was last under; typing a filter isn't a move.
     pub followed: Option<usize>,
-    /// Whether keys go to the filter; while it is on, every letter is typed.
     pub typing: bool,
-    /// While a filter is typed, the match `Enter` goes to.
     pub picked: Option<usize>,
-    /// The reader's alone: the entry the panel last jumped to, and where the text landed.
-    /// The end of the document can pull a jump back mid-screen, so the highlight follows
-    /// this until the text moves.
     pub pinned: Option<Pinned>,
-    /// The reader's alone: the page whose headings the tree holds, `None` for the document's
-    /// own bookmarks.
     pub page: Option<usize>,
-    /// Whether the mouse holds the sidebar's right edge, between a press on it and the release.
     pub dragging: bool,
-    /// The keys it answers to, as `[keys.outline]` sets them.
     keys: Keymap<OutlineAction>,
 }
 
@@ -351,24 +301,18 @@ pub struct Pinned {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ask {
     Close,
-    /// Show the outline in this form, switching to it if it shows in the other.
     Show(OutlineForm),
-    /// The entry to go to, if the tree has one to move to.
     Go(Option<usize>),
-    /// Make the sidebar wider, or narrower.
     Resize {
         wider: bool,
     },
 }
 
-/// The sidebar's width when it first opens.
 pub const SIDEBAR_COLUMNS: u16 = 32;
-/// The narrowest and widest `<` and `>` take the sidebar; the screen may hold it narrower still.
 pub const SIDEBAR_MIN: u16 = 20;
 pub const SIDEBAR_MAX: u16 = 80;
 const SIDEBAR_STEP: u16 = 4;
 
-/// The sidebar's width one step wider or narrower than `columns`.
 pub fn resized(columns: u16, wider: bool) -> u16 {
     let next = if wider {
         columns.saturating_add(SIDEBAR_STEP)
@@ -378,12 +322,10 @@ pub fn resized(columns: u16, wider: bool) -> u16 {
     next.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
 }
 
-/// The columns the sidebar takes on a screen `width` wide that must leave `text` for the text.
 pub fn sidebar(columns: u16, width: u16, text: u16) -> u16 {
     columns.min(width.saturating_sub(text))
 }
 
-/// The sidebar's right edge, a column of `│` a mouse can take hold of.
 pub fn edge(height: u16) -> Vec<Line<'static>> {
     (0..height)
         .map(|_| Line::from(Span::styled("│", dim())))
@@ -391,8 +333,6 @@ pub fn edge(height: u16) -> Vec<Line<'static>> {
 }
 
 actions! {
-    /// While the outline is open. A filter being typed takes every key but
-    /// `enter`, `esc`, `tab` and the arrows, so these don't apply to it.
     pub enum OutlineAction in "outline", "The outline, in the reader and the diff" {
         Filter = "filter" ["/"] "filter the entries by typed characters",
         Close = "close" ["esc", "q"] "close the outline",
@@ -425,17 +365,10 @@ impl OpenOutline {
         }
     }
 
-    /// The outline answering to `keys` rather than the default keys.
     pub fn with_keys(self, keys: Keymap<OutlineAction>) -> Self {
         OpenOutline { keys, ..self }
     }
 
-    /// Brings `nodes` as the tree, keeping what's typed. `renewed` says the text moved to
-    /// another page even though the entries read the same. What was followed, picked or
-    /// pinned belongs to the tree before.
-    /// A mouse event at `column` while the sidebar takes `beside` columns: a press on its right
-    /// edge takes hold of it, a drag moves it, a release lets go. Says whether the event was
-    /// the edge's, and the width a drag asks for.
     pub fn edge_mouse(
         &mut self,
         kind: MouseEventKind,
@@ -471,7 +404,6 @@ impl OpenOutline {
         true
     }
 
-    /// `window`: whether the outline's own dialog is open.
     pub fn form(&self, window: bool) -> OutlineForm {
         if window {
             OutlineForm::Window
@@ -480,7 +412,6 @@ impl OpenOutline {
         }
     }
 
-    /// When the text moves under another entry, what hides it unfolds.
     pub fn follows(&mut self, here: Option<usize>) {
         if self.followed == here {
             return;
@@ -491,8 +422,6 @@ impl OpenOutline {
         }
     }
 
-    /// A key over the open outline: whether it is taken, and what it asks of the view.
-    /// `rows` is how many entries the panel holds, for the half-screen steps.
     pub fn key(&mut self, key: &KeyEvent, rows: u16) -> (bool, Option<Ask>) {
         if self.typing {
             return self.type_key(key);
@@ -534,7 +463,6 @@ impl OpenOutline {
         (true, ask)
     }
 
-    /// The keys of a filter being typed; every key is the outline's, letters among them.
     fn type_key(&mut self, key: &KeyEvent) -> (bool, Option<Ask>) {
         match key.code {
             KeyCode::Enter => {
@@ -555,7 +483,6 @@ impl OpenOutline {
     }
 
     fn pick(&mut self, delta: isize) {
-        // Past the last match, or before the first, the pick stays.
         if let Some(next) = self.tree.step(self.picked, delta) {
             self.picked = Some(next);
         }
@@ -567,10 +494,6 @@ impl OpenOutline {
         self.picked = None;
     }
 
-    /// The navigable entry `delta` entries from `from` among the listed ones, clamped at
-    /// the ends. Nothing selected counts as just before the first; a hidden `from` starts
-    /// from the ancestor shown for it. Entries with nowhere to go, the diff's directories,
-    /// are passed over in the same direction.
     fn walk(&self, from: Option<usize>, delta: isize) -> Option<usize> {
         let (visible, _) = self.tree.listed();
         if visible.is_empty() {
@@ -593,10 +516,6 @@ impl OpenOutline {
         Some(visible[target as usize])
     }
 
-    /// A mouse event inside the panel: `row` is the terminal row under the panel's top,
-    /// and `rows` the entry capacity `lines` draws. A left press picks the entry on that
-    /// row, and a scroll moves the selection one entry. Says whether the panel took the
-    /// event, and which entry to go to.
     pub fn panel_mouse(
         &mut self,
         kind: MouseEventKind,
@@ -628,8 +547,6 @@ impl OpenOutline {
         (true, at)
     }
 
-    /// The panel over the outline: its head, the entries `rows` hold, the keys. `row`
-    /// writes what follows an entry's fold; `empty` stands in when there are none.
     pub fn lines(
         &self,
         here: Option<usize>,
@@ -638,8 +555,6 @@ impl OpenOutline {
         row: impl Fn(&OutlineNode, Style, bool) -> Vec<Span<'static>>,
     ) -> Vec<Line<'static>> {
         let rows = rows.max(1);
-        // While a filter is typed, the match picked is marked; with nothing typed yet, the
-        // entry under the text still is.
         let (visible, matched) = self.tree.listed();
         let here = match self.picked {
             Some(picked) if self.typing => Some(picked),
@@ -686,8 +601,6 @@ impl OpenOutline {
         lines
     }
 
-    /// The query and how many entries it matches, of those listed; the count of entries
-    /// when nothing is typed.
     fn head(&self, shown: usize, matched: usize) -> Line<'static> {
         let typed = &self.tree.filter;
         if typed.is_empty() {
@@ -704,15 +617,12 @@ impl OpenOutline {
     }
 }
 
-/// Whether a heading has an entry: one with no words has none.
 fn titled(heading: &render::Heading) -> bool {
     !heading.title.is_empty()
 }
 
-/// A heading that skips a level hangs under the nearest shallower one.
 pub fn from_headings(headings: &[render::Heading]) -> Vec<OutlineNode> {
     let mut nodes = Vec::with_capacity(headings.len());
-    // The levels of the entries the next heading hangs under.
     let mut open: Vec<u8> = Vec::new();
     for heading in headings.iter().filter(|heading| titled(heading)) {
         while open.last().is_some_and(|&level| level >= heading.level) {
@@ -729,7 +639,6 @@ pub fn from_headings(headings: &[render::Heading]) -> Vec<OutlineNode> {
     nodes
 }
 
-/// One entry per bookmark, in order: the index `page_at` answers with.
 pub fn from_bookmarks(bookmarks: &[crate::doc::Bookmark]) -> Vec<OutlineNode> {
     bookmarks
         .iter()
@@ -742,8 +651,6 @@ pub fn from_bookmarks(bookmarks: &[crate::doc::Bookmark]) -> Vec<OutlineNode> {
         .collect()
 }
 
-/// The diff's files as a tree of directories. A directory is told by where it
-/// hangs and its name; an absolute path hangs from a root with no name.
 pub fn from_diff_files(files: &[crate::diff::File]) -> Vec<OutlineNode> {
     struct Branch {
         label: String,
@@ -753,7 +660,6 @@ pub fn from_diff_files(files: &[crate::diff::File]) -> Vec<OutlineNode> {
     }
     let mut branches: Vec<Branch> = Vec::new();
     let mut roots: Vec<usize> = Vec::new();
-    // Where each directory met so far is, by the entry it hangs under.
     let mut dirs: HashMap<(Option<usize>, &str), usize> = HashMap::new();
     for (index, file) in files.iter().enumerate() {
         let path = file.path();
@@ -815,8 +721,6 @@ pub fn from_diff_files(files: &[crate::diff::File]) -> Vec<OutlineNode> {
     nodes
 }
 
-/// The last heading starting at or above `row`, or the first when the row is above
-/// them all.
 pub fn heading_at(headings: &[render::Heading], row: usize) -> Option<usize> {
     let reached = |heading: &render::Heading| titled(heading) && heading.row <= row;
     headings
@@ -826,8 +730,6 @@ pub fn heading_at(headings: &[render::Heading], row: usize) -> Option<usize> {
         .map(|at| headings[at].index)
 }
 
-/// The bookmark at or before `page` that goes furthest; a page two share belongs to the
-/// earlier one.
 pub fn page_at(bookmarks: &[crate::doc::Bookmark], page: usize) -> Option<usize> {
     bookmarks
         .iter()
@@ -844,7 +746,6 @@ mod tests {
     use crate::diff;
     use crossterm::event::KeyModifiers;
 
-    /// Entries from (depth, label) pairs, numbered in order.
     fn entries(pairs: &[(usize, &str)]) -> Vec<OutlineNode> {
         pairs
             .iter()
@@ -875,7 +776,6 @@ mod tests {
             (0, "Seven"),
         ]));
         let ctrl = |code: KeyCode| KeyEvent::new(code, KeyModifiers::CONTROL);
-        // Six rows hold three entries to a half screen.
         assert_eq!(
             open.key(&ctrl(KeyCode::Char('d')), 6),
             (true, Some(Ask::Go(Some(2))))
@@ -886,7 +786,6 @@ mod tests {
             (true, Some(Ask::Go(Some(5))))
         );
         open.follows(Some(5));
-        // The last entry clamps the step.
         assert_eq!(
             open.key(&ctrl(KeyCode::Char('d')), 6),
             (true, Some(Ask::Go(Some(7))))
@@ -915,11 +814,9 @@ mod tests {
             open.panel_mouse(MouseEventKind::Down(MouseButton::Left), row, 6)
                 .1
         };
-        // The head line takes row 0; the first entry sits on row 1.
         assert_eq!(click(&mut open, 0), None);
         assert_eq!(click(&mut open, 1), Some(0));
         assert_eq!(click(&mut open, 3), Some(2));
-        // Past the listed entries and on the keys line, the panel takes the press but goes nowhere.
         assert_eq!(click(&mut open, 9), None);
         assert_eq!(click(&mut open, 7), None);
     }
@@ -934,7 +831,6 @@ mod tests {
         assert_eq!(ask, Some(1));
         let (_, ask) = open.panel_mouse(MouseEventKind::ScrollUp, 1, 6);
         assert_eq!(ask, Some(0));
-        // A drag belongs to whatever the press began, not the panel.
         let (taken, ask) = open.panel_mouse(MouseEventKind::Drag(MouseButton::Left), 1, 6);
         assert_eq!((taken, ask), (false, None));
     }
@@ -944,7 +840,6 @@ mod tests {
         let mut open = OpenOutline::new(tree(&[(0, "Zero"), (0, "One")]));
         let release = open.panel_mouse(MouseEventKind::Up(MouseButton::Left), 0, 6);
         assert_eq!(release, (false, None));
-        // The head row takes a scroll too, not only the entry rows.
         let (_, ask) = open.panel_mouse(MouseEventKind::ScrollDown, 0, 6);
         assert_eq!(ask, Some(0));
     }
@@ -963,7 +858,6 @@ mod tests {
             (0, "Eight"),
         ]));
         open.follows(Some(1));
-        // Folding the root hides One; paging starts from the root instead.
         open.tree.fold_from(0, true);
         assert_eq!(
             open.key(&KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL), 6),
@@ -995,7 +889,6 @@ mod tests {
         let (_, ask) = open.panel_mouse(MouseEventKind::ScrollDown, 1, 6);
         assert_eq!(ask, Some(1));
         open.follows(ask);
-        // The docs directory has no destination; the scroll lands on its file.
         let (_, ask) = open.panel_mouse(MouseEventKind::ScrollDown, 1, 6);
         assert_eq!(ask, Some(3));
     }
@@ -1045,7 +938,6 @@ mod tests {
         open.key(&KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE), 6);
         open.key(&KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE), 6);
         assert_eq!(open.picked, Some(1));
-        // Two matches listed: Beta sits on row 1, Bravo on row 2, the keys line on row 3.
         let (_, ask) = open.panel_mouse(MouseEventKind::Down(MouseButton::Left), 2, 6);
         assert_eq!(ask, Some(2));
         assert_eq!(open.picked, Some(2));
@@ -1080,7 +972,6 @@ mod tests {
         assert_eq!(outline.visible(), vec![0, 1, 2, 3]);
         outline.fold(0, true);
         assert_eq!(labels(&outline, &outline.visible()), ["A", "D"]);
-        // An entry with nothing under it has nothing to fold.
         outline.fold(3, true);
         assert!(!outline.folded(3));
         outline.fold(0, false);
@@ -1096,7 +987,6 @@ mod tests {
             ["Intro", "Setup", "Notes", "End"]
         );
         outline.filter.insert("o");
-        // What hangs under a match, or lies beside one, is no match itself.
         assert_eq!(
             labels(&outline, &outline.visible()),
             ["Intro", "Setup", "Notes"]
@@ -1114,16 +1004,12 @@ mod tests {
     fn a_fold_and_a_filter_narrow_what_steps_go_through() {
         let mut outline = tree(&[(0, "A"), (1, "B"), (1, "C"), (0, "D")]);
         outline.fold(0, true);
-        // Stepping down from the fold goes on past what it hides.
         assert_eq!(outline.step(Some(0), 1), Some(3));
-        // Past the last stop, or before the first, a step goes nowhere.
         assert_eq!(outline.step(Some(3), 1), None);
         assert_eq!(outline.step(Some(0), -1), None);
-        // From nowhere in what's shown, a step down starts at the top.
         assert_eq!(outline.step(None, 1), Some(0));
         assert_eq!(outline.step(None, -1), Some(3));
         outline.fold(0, false);
-        // "C" keeps the entry above it, which a move passes over.
         outline.filter.insert("c");
         assert_eq!(outline.step(None, 1), Some(2));
         assert_eq!(outline.step(Some(0), 1), Some(2));
@@ -1154,7 +1040,6 @@ mod tests {
             }
             (labels(outline, &outline.visible()), outline.best())
         };
-        // A close match is picked over an earlier one whose characters lie scattered.
         let both: Vec<String> = [
             "Pull requests and issues",
             "Margin: review your agen",
@@ -1217,7 +1102,6 @@ mod tests {
             }
             labels(outline, &outline.visible())
         };
-        // The files under a directory are its matches; the directory only places them.
         assert_eq!(
             find(&mut outline, "src"),
             ["src", "core", "a.rs", "main.rs"]
@@ -1250,14 +1134,12 @@ mod tests {
         assert_eq!(keys(&open), quiet);
         assert_eq!(head(&open), "2 entries");
         open.key(&key(KeyCode::Char('/')), 6);
-        // Being typed: the word says so, and so does the query.
         assert_eq!(keys(&open), ("j/k · h/l fold · / filter".to_owned(), None));
         open.key(&key(KeyCode::Char('p')), 6);
         assert_eq!(head(&open), "“p▏” · 1 of 2");
         open.key(&key(KeyCode::Enter), 6);
         assert_eq!(keys(&open), quiet);
         assert_eq!(head(&open), "2 entries");
-        // A slash and a q are letters of the query here, not keys.
         open.key(&key(KeyCode::Char('/')), 6);
         open.key(&key(KeyCode::Char('r')), 6);
         open.key(&key(KeyCode::Char('/')), 6);
@@ -1346,7 +1228,6 @@ mod tests {
         });
         assert!(open.retarget(entries(&[(0, "A"), (0, "B")]), false));
         assert_eq!((open.followed, open.pinned.is_none()), (None, true));
-        // Typing across a new tree picks that tree's best match.
         open.key(&key(KeyCode::Char('/')), 6);
         open.key(&key(KeyCode::Char('b')), 6);
         assert_eq!(open.picked, Some(1));
@@ -1410,8 +1291,6 @@ mod tests {
         let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
         let mut open = OpenOutline::new(tree(&[(0, "A"), (1, "B"), (0, "C")]));
         assert_eq!(open.key(&key(KeyCode::Char('/')), 6), (true, None));
-        // While the filter is typed every key is the outline's, letters among
-        // them: a navigation key is a character to find.
         assert_eq!(open.key(&key(KeyCode::Char('c')), 6), (true, None));
         assert_eq!(open.tree.visible(), vec![2]);
         assert_eq!(open.key(&key(KeyCode::Backspace), 6), (true, None));
@@ -1458,7 +1337,6 @@ mod tests {
         open.key(&key(KeyCode::Char('e'), KeyModifiers::CONTROL), 6);
         open.key(&key(KeyCode::Char('u'), KeyModifiers::CONTROL), 6);
         assert_eq!(open.tree.filter.text(), "");
-        // Up, down and tab still pick among the matches.
         open.key(&key(KeyCode::Char('r'), KeyModifiers::NONE), 6);
         open.key(&key(KeyCode::Left, KeyModifiers::NONE), 6);
         open.key(&key(KeyCode::Up, KeyModifiers::NONE), 6);
@@ -1480,7 +1358,6 @@ mod tests {
         for c in "pla".chars() {
             open.key(&key(KeyCode::Char(c)), 6);
         }
-        // A close match is picked over an earlier, scattered one.
         assert_eq!(open.picked, Some(1));
         assert_eq!(
             open.key(&key(KeyCode::Enter), 6),
@@ -1488,7 +1365,6 @@ mod tests {
         );
         assert!(!open.typing);
         assert_eq!(open.tree.filter.text(), "");
-        // Escape ends the search and goes nowhere.
         for code in ['/', 'r', 'e', 'x'] {
             open.key(&key(KeyCode::Char(code)), 6);
         }
@@ -1496,7 +1372,6 @@ mod tests {
         assert_eq!(open.key(&key(KeyCode::Esc), 6), (true, None));
         assert_eq!(open.tree.filter.text(), "");
         assert_eq!(open.picked, None);
-        // With no match, Enter has nowhere to go.
         open.key(&key(KeyCode::Char('/')), 6);
         open.key(&key(KeyCode::Char('z')), 6);
         assert_eq!(
@@ -1512,18 +1387,15 @@ mod tests {
         let mut open = OpenOutline::new(tree(&[(0, "One"), (1, "Two"), (0, "Three")]));
         open.key(&key(KeyCode::Char('/'), KeyModifiers::NONE), 6);
         open.key(&key(KeyCode::Char('t'), KeyModifiers::NONE), 6);
-        // Of two equally close matches, the earlier is picked.
         assert_eq!(open.picked, Some(1));
         open.key(&key(KeyCode::Tab, KeyModifiers::NONE), 6);
         assert_eq!(open.picked, Some(2));
-        // Past the last match the pick stays put.
         open.key(&key(KeyCode::Down, KeyModifiers::NONE), 6);
         assert_eq!(open.picked, Some(2));
         open.key(&key(KeyCode::BackTab, KeyModifiers::SHIFT), 6);
         assert_eq!(open.picked, Some(1));
         open.key(&key(KeyCode::Up, KeyModifiers::NONE), 6);
         assert_eq!(open.picked, Some(1));
-        // A change to the query picks the best match afresh.
         open.key(&key(KeyCode::Backspace, KeyModifiers::NONE), 6);
         assert_eq!(open.picked, Some(0));
     }
@@ -1534,7 +1406,6 @@ mod tests {
         open.tree.fold(0, true);
         open.follows(Some(0));
         assert_eq!(open.tree.visible(), vec![0, 2]);
-        // On to what the fold hid: it comes back.
         open.follows(Some(1));
         assert_eq!(open.tree.visible(), vec![0, 1, 2]);
     }
@@ -1546,7 +1417,6 @@ mod tests {
         assert_eq!(outline.shown(Some(0)), Some(0));
         assert_eq!(outline.shown(Some(2)), Some(0));
         assert_eq!(outline.shown(Some(3)), Some(3));
-        // A filter keeps what it matches, and the entries above them.
         outline.fold(0, false);
         outline.filter.insert("c");
         assert_eq!(outline.shown(Some(2)), Some(2));
@@ -1589,7 +1459,6 @@ mod tests {
                 ("One", 0, Some(Locator::Text(0))),
                 ("Two", 1, Some(Locator::Text(1))),
                 ("Three", 2, Some(Locator::Text(2))),
-                // Back up to the shallower heading, not the one just above.
                 ("Four", 1, Some(Locator::Text(3))),
                 ("Five", 0, Some(Locator::Text(4))),
             ]
@@ -1629,7 +1498,6 @@ mod tests {
     #[test]
     fn a_page_belongs_to_the_last_bookmark_at_or_before_it() {
         let bookmarks = [bookmark("One", 0, 2), bookmark("Two", 0, 5)];
-        // Pages before the first bookmark belong to it.
         assert_eq!(page_at(&bookmarks, 0), Some(0));
         assert_eq!(page_at(&bookmarks, 2), Some(0));
         assert_eq!(page_at(&bookmarks, 4), Some(0));
@@ -1640,16 +1508,12 @@ mod tests {
 
     #[test]
     fn a_page_belongs_to_the_bookmark_at_or_before_it_that_goes_furthest() {
-        // Bookmarks need not come in page order, so the nearest one is not the
-        // last one listed.
         let bookmarks = [bookmark("Late", 0, 5), bookmark("Early", 0, 2)];
-        // A page before them all belongs to the first entry, as ever.
         assert_eq!(page_at(&bookmarks, 1), Some(0));
         assert_eq!(page_at(&bookmarks, 2), Some(1));
         assert_eq!(page_at(&bookmarks, 4), Some(1));
         assert_eq!(page_at(&bookmarks, 5), Some(0));
         assert_eq!(page_at(&bookmarks, 9), Some(0));
-        // Two on one page: the earlier of them holds it.
         let shared = [bookmark("One", 0, 3), bookmark("Two", 0, 3)];
         assert_eq!(page_at(&shared, 3), Some(0));
     }
@@ -1664,7 +1528,6 @@ mod tests {
         let nodes = from_headings(&told);
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].locator, Some(Locator::Text(1)));
-        // The text under an untitled heading belongs to the titled one before.
         assert_eq!(heading_at(&told, 0), Some(1));
         assert_eq!(heading_at(&told, 4), Some(1));
         assert_eq!(heading_at(&told, 9), Some(1));
@@ -1691,7 +1554,6 @@ mod tests {
             .map(|path| file(Some(path), Some(path)))
             .collect()
     }
-    /// (label, depth, locator), as the panel lists them.
     fn shape(files: &[diff::File]) -> Vec<(String, usize, Option<Locator>)> {
         from_diff_files(files)
             .into_iter()
@@ -1709,12 +1571,9 @@ mod tests {
                 ("core".to_owned(), 1, None),
                 ("a.rs".to_owned(), 2, Some(Locator::Diff(0))),
                 ("b.rs".to_owned(), 2, Some(Locator::Diff(1))),
-                // The next file goes back up to the shallower directory.
                 ("main.rs".to_owned(), 1, Some(Locator::Diff(2))),
             ]
         );
-        // A directory met again is the entry it was, and an absolute path hangs from
-        // a root with no name.
         let files = changed(&["src/a.rs", "docs/b.rs", "src/c.rs", "/src/d.rs"]);
         let nodes = from_diff_files(&files);
         let got: Vec<(&str, usize)> = nodes

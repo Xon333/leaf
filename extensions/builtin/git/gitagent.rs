@@ -1,6 +1,3 @@
-//! Optional, local exchanges with an agent. Store handoff metadata and
-//! proposed hunk IDs only. No stored value is a command or grants a write.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -21,7 +18,6 @@ pub struct Handoff {
     pub pane: Option<String>,
     pub checks: Option<String>,
     pub head: Option<String>,
-    /// A suggested commit message. Leaf fills the commit box with it.
     #[serde(default)]
     pub message: Option<String>,
 }
@@ -229,9 +225,6 @@ impl Catalog {
         let paths: Vec<_> = eligible.keys().copied().collect();
         for batch in paths.chunks(32) {
             let bytes = repo.diff(&["--no-renames"], batch)?;
-            // Git prefixes every content line, so an unprefixed diff header
-            // always begins a file. Decode each separately so one non-UTF-8
-            // change doesn't hide its neighbours.
             let mut start = 0;
             for end in bytes
                 .iter()

@@ -1,6 +1,3 @@
-//! Offers the upstream Terminal Browser installer after Leaf is installed.
-//! Package managers that don't run Leaf get the same offer on first browser use.
-
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -10,8 +7,6 @@ pub fn executable() -> Option<PathBuf> {
     let mut dirs: Vec<_> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
-    // The upstream installer may put its launcher in a directory the
-    // currently running shell hasn't put on PATH yet.
     if let Some(bin) = std::env::var_os("XDG_BIN_HOME").filter(|bin| !bin.is_empty()) {
         dirs.push(PathBuf::from(bin));
     } else if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
@@ -35,8 +30,6 @@ pub fn offer(explicit: bool) -> bool {
         }
         return !explicit;
     }
-    // The curl installer reads its script from stdin, and older Leaf
-    // upgraders pass /dev/null. Read the answer from the terminal itself.
     let tty = io::stderr()
         .is_terminal()
         .then(|| OpenOptions::new().read(true).write(true).open("/dev/tty"));
@@ -64,7 +57,6 @@ pub fn post_install() {
         return;
     }
     offer(false);
-    // The installer is a bash script, so there is nothing to set up on Windows.
     if cfg!(windows) && executable().is_none() {
         eprintln!("Put `terminal-browser` on `PATH` to try Terminal Browser.");
         return;

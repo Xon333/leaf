@@ -1,7 +1,3 @@
-# Completions for leaf. Install: add this line to your $PROFILE:
-#   . /path/to/completions/leaf.ps1
-# When nothing here matches, PowerShell completes file names.
-
 Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
 
@@ -84,13 +80,11 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         'en-GB-SoniaNeural', 'en-GB-RyanNeural', 'en-AU-NatashaNeural', 'en-IN-NeerjaNeural'
     )
 
-    # The words before the one being completed.
     $words = @($commandAst.CommandElements |
         Where-Object { $_.Extent.EndOffset -lt $cursorPosition -or ($_.Extent.EndOffset -eq $cursorPosition -and $wordToComplete -eq '') } |
         ForEach-Object { $_.ToString() })
     $sub = if ($words.Count -gt 1) { $words[1] } else { $null }
     $prev = $words[-1]
-    # The words after the subcommand, so `leaf agent setup` sees `setup`.
     $rest = @($words | Select-Object -Skip 2)
 
     $result = { param($text, $tip) [System.Management.Automation.CompletionResult]::new($text, $text, 'ParameterValue', $tip) }
@@ -164,7 +158,6 @@ Register-ArgumentCompleter -Native -CommandName leaf -ScriptBlock {
         return
     }
 
-    # Values for the flag just typed.
     switch ($prev) {
         '--type' { & $matching @('md', 'rst', 'html', 'txt') | ForEach-Object { & $result $_ 'Format' }; return }
         '--base' {

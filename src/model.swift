@@ -1,4 +1,3 @@
-// Shared SceneKit loading and camera controls for the model viewer.
 import AppKit
 import ModelIO
 import SceneKit
@@ -26,8 +25,6 @@ struct ModelBounds {
         scene.rootNode.enumerateHierarchy { node, _ in
             guard let geometry = node.geometry, geometry.elementCount > 0, node.isVisibleInModel else { return }
             let (min, max) = geometry.boundingBox
-            // Transform all eight corners. A rotated mesh's world extremes
-            // can come from any of its corners.
             for x in [min.x, max.x] {
                 for y in [min.y, max.y] {
                     for z in [min.z, max.z] {
@@ -57,8 +54,6 @@ enum ModelScene {
         ]
         let scene: SCNScene?
         if url.pathExtension.lowercased() == "dae" {
-            // SceneKit's URL-based Collada loader uses an XPC service. The
-            // data initializer also works for files in Rex and temp folders.
             let data = try? Data(contentsOf: url, options: .mappedIfSafe)
             scene = data.flatMap {
                 let gltf = ProcessInfo.processInfo.environment["LEAF_MODEL_GLTF"] == "1"
@@ -81,9 +76,6 @@ enum ModelScene {
     }
 
     private static func resolveTextures(in data: Data, converted: URL, original: URL, gltf: Bool) -> Data {
-        // The Collada data loader can resolve relative URLs against the
-        // wrong directory. Assimp writes embedded textures next to the
-        // converted scene and keeps external references relative to the model.
         let opening = Data("<library_images>".utf8)
         let closing = Data("</library_images>".utf8)
         guard let start = data.range(of: opening)?.upperBound,
@@ -100,12 +92,7 @@ enum ModelScene {
             let name = source.substring(with: range)
             guard let path = name.removingPercentEncoding else { continue }
             let sidecar = URL(fileURLWithPath: path, relativeTo: converted).standardizedFileURL
-            // Only Assimp writes into the private export folder, so a file
-            // there is an embedded texture, even if the model's own folder
-            // holds a file with the same name.
             let embedded = sidecar.path.hasPrefix(exportFolder) && files.fileExists(atPath: sidecar.path)
-            // Assimp adds its own escaping to glTF URIs. Only paths from
-            // other formats should use that once-decoded string literally.
             let external = gltf ? URL(string: path, relativeTo: original)?.absoluteURL
                 : URL(fileURLWithPath: path, relativeTo: original).absoluteURL
             let candidate = embedded ? sidecar : external.flatMap {

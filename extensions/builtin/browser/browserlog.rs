@@ -1,22 +1,11 @@
-//! The debug log for `leaf browser`, on when `LEAF_BROWSER_LOG` names a file.
-//!
-//! A blank pane gives the person nothing to report, so this records what
-//! leaf found out about the terminal, what it sent the WebKit helper, and
-//! which frames came back and were drawn. The helper writes its own lines
-//! (the ops it gets, how it captured each frame) to its stderr, which
-//! `browserview` points at the same file. Lines are appended, so one file
-//! can collect several runs.
-
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// The environment variable that names the log file.
 pub const VARIABLE: &str = "LEAF_BROWSER_LOG";
 
-/// A handle to the log, cheap to clone into threads. Off, it does nothing.
 #[derive(Clone, Default)]
 pub struct BrowserLog {
     inner: Option<Arc<Inner>>,
@@ -29,9 +18,6 @@ struct Inner {
 }
 
 impl BrowserLog {
-    /// Opens the file `LEAF_BROWSER_LOG` names, or stays off when it's
-    /// unset or empty. A file that can't be opened is said once on stderr,
-    /// and the browser opens without the log.
     pub fn from_env() -> Self {
         Self::from_variable(VARIABLE)
     }
@@ -53,7 +39,6 @@ impl BrowserLog {
         }
     }
 
-    /// Opens `path` for appending and writes the first line.
     pub fn open(path: PathBuf) -> std::io::Result<Self> {
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         let log = Self {
@@ -71,7 +56,6 @@ impl BrowserLog {
         Ok(log)
     }
 
-    /// Appends one line, stamped with the seconds since the log opened.
     pub fn line(&self, text: &str) {
         let Some(inner) = &self.inner else {
             return;
@@ -82,16 +66,12 @@ impl BrowserLog {
         }
     }
 
-    /// The log file, for the helper's stderr. `None` when the log is off
-    /// or the file can't be opened a second time.
     pub fn helper_stderr(&self) -> Option<File> {
         let inner = self.inner.as_ref()?;
         OpenOptions::new().append(true).open(&inner.path).ok()
     }
 }
 
-/// Whether the `n`th event of a kind (counting from 1) is worth a line:
-/// the first few, then every hundredth, so a long session stays readable.
 pub fn worth_logging(n: u64) -> bool {
     n <= 3 || n.is_multiple_of(100)
 }

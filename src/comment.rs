@@ -1,7 +1,3 @@
-//! A review comment and where it sits in a diff.
-
-/// The side of a diff a comment is anchored to. Removed lines only exist on
-/// the old side; added and context lines exist on the new side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Old,
@@ -25,14 +21,10 @@ impl Side {
     }
 }
 
-/// What happened to a comment after it was written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    /// Saved but not delivered anywhere yet.
     Draft,
-    /// Sent to an agent.
     Agent,
-    /// Posted as a GitHub pull request review comment.
     Github,
 }
 
@@ -63,8 +55,6 @@ impl State {
     }
 }
 
-/// A range of lines that GitHub can attach a review comment to. GitHub needs
-/// both ends on the same side and in the same hunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Anchor {
     pub file: String,
@@ -87,7 +77,6 @@ impl Anchor {
     }
 }
 
-/// A comment on a range of lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comment {
     pub anchor: Anchor,

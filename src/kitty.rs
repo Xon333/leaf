@@ -1,9 +1,3 @@
-//! Kitty graphics drawn as direct placements.
-//!
-//! ratatui-image draws kitty images through unicode placeholders, which some
-//! terminals (Den among them) show as glyphs around and through the image.
-//! Placing images at the cursor needs nothing written into the cells.
-
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -11,24 +5,17 @@ use base64::Engine;
 use image::RgbaImage;
 use ratatui::layout::Rect;
 
-/// Bytes of base64 per escape sequence, as the protocol allows.
 const CHUNK: usize = 4096;
 
-/// An image the terminal holds, and the cells it's drawn over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Image {
     pub id: u32,
     pub cols: u16,
     pub rows: u16,
-    /// Images with a higher layer are drawn over those below.
     pub layer: i32,
-    /// The part of the image shown, in its pixels, or all of it. The
-    /// terminal scales that part to the cells, so a zoom or pan only moves
-    /// the placement and sends no pixels.
     pub crop: Option<Crop>,
 }
 
-/// A rectangle of an uploaded image's pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Crop {
     pub x: u32,
@@ -40,37 +27,23 @@ pub struct Crop {
 #[derive(Default)]
 pub struct Kitty {
     next_id: u32,
-    /// Uploads and deletions waiting for the next flush.
     pending: Vec<u8>,
     placed: Vec<(u32, Rect, Option<Crop>)>,
-    /// Images to drop once what replaces them is on screen.
     freed: Vec<u32>,
-    /// Images replaced on screen, left under their successor until it has
-    /// had time to show, and since when the successor has been placed.
     retired: Vec<(u32, Option<Instant>)>,
 }
 
-/// How long a replaced image stays under its successor. A terminal may draw
-/// nothing for a new image until it has turned it into a texture, so taking
-/// the old one away at once shows a blink on every frame of a drag.
 const LINGER: Duration = Duration::from_millis(250);
 
-/// Pixels compressed and encoded for upload, made apart from `Kitty` so the
-/// work can happen on another thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Encoded {
     width: u32,
     height: u32,
-    /// 32 for RGBA, 24 for RGB.
     format: u8,
     base64: String,
 }
 
 impl Encoded {
-    // Raw pixels, zlib-compressed, rather than PNG: about as small for a
-    // board, cheaper to make, and several times quicker for the terminal
-    // to take in (Rex: under 1ms against 3-4ms a frame), which matters
-    // as the board is redrawn on every step of a drag or zoom.
     fn new(width: u32, height: u32, format: u8, raw: &[u8]) -> Option<Encoded> {
         let compressed = compress(raw)?;
         Some(Encoded {
@@ -86,8 +59,6 @@ impl Encoded {
         Encoded::new(width, height, 32, pixels.as_raw())
     }
 
-    /// Opaque BGRA pixels, as macOS keeps them, sent as RGB: a quarter
-    /// fewer bytes to compress.
     pub fn bgra(width: u32, height: u32, bgra: &[u8]) -> Option<Encoded> {
         let pixels = u64::from(width) * u64::from(height);
         if width == 0 || height == 0 || bgra.len() % 4 != 0 || bgra.len() as u64 / 4 != pixels {
@@ -101,9 +72,6 @@ impl Encoded {
         )
     }
 
-    /// Premultiplied BGRA pixels that may be see-through, as the window
-    /// server keeps a clear window. Sent as RGB when every pixel is opaque,
-    /// else as straight RGBA, so the terminal's background shows through.
     pub fn bgra_see_through(width: u32, height: u32, bgra: &[u8]) -> Option<Encoded> {
         if bgra.as_chunks::<4>().0.iter().all(|p| p[3] == u8::MAX) {
             return Encoded::bgra(width, height, bgra);
@@ -138,9 +106,6 @@ fn to_straight_rgba(bgra: &[u8], _: usize, _: usize) -> Option<Vec<u8>> {
     Some(rgba)
 }
 
-/// Two passes of vImage over the strip: undo the premultiplying, then put
-/// the channels in RGBA order. Both work in place on one copy. The RGBA
-/// unpremultiply serves BGRA too: it only needs alpha last.
 #[cfg(target_os = "macos")]
 fn to_straight_rgba(bgra: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
     use std::ffi::c_void;
@@ -176,11 +141,7 @@ fn to_straight_rgba(bgra: &[u8], width: usize, height: usize) -> Option<Vec<u8>>
         width,
         row_bytes: width * 4,
     };
-    // B, G, R, A to R, G, B, A.
     let order = [2u8, 1, 0, 3];
-    // SAFETY: `buffer` covers exactly the initialized bytes of `rgba`, which
-    // Encoded::bgra_see_through sized to width × height pixels. Both calls
-    // may work in place.
     unsafe {
         if vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, DO_NOT_TILE) != 0
             || vImagePermuteChannels_ARGB8888(&buffer, &buffer, order.as_ptr(), DO_NOT_TILE) != 0
@@ -221,8 +182,6 @@ fn to_rgb(bgra: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
         ) -> isize;
     }
 
-    // Rayon distributes rows already. vImage only needs to convert this
-    // strip, which fits in two tightly packed, non-overlapping buffers.
     const DO_NOT_TILE: u32 = 16;
     let length = bgra.len() / 4 * 3;
     let mut rgb = Vec::<u8>::with_capacity(length);
@@ -238,8 +197,6 @@ fn to_rgb(bgra: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
         width,
         row_bytes: width * 3,
     };
-    // SAFETY: `source` is read-only. The source length was checked by
-    // Encoded::bgra. On success all length bytes of `rgb` are initialized.
     unsafe {
         if vImageConvert_BGRA8888toRGB888(&source, &destination, DO_NOT_TILE) != 0 {
             return None;
@@ -256,8 +213,6 @@ fn compress(raw: &[u8]) -> Option<Vec<u8>> {
     zlib.finish().ok()
 }
 
-// macOS ships an optimized libz. Live panes encode dozens of independent row
-// images per frame, so the cost of each small compression matters.
 #[cfg(target_os = "macos")]
 fn compress(raw: &[u8]) -> Option<Vec<u8>> {
     use libc::{c_int, c_ulong};
@@ -275,11 +230,8 @@ fn compress(raw: &[u8]) -> Option<Vec<u8>> {
     }
 
     let raw_len = c_ulong::try_from(raw.len()).ok()?;
-    // SAFETY: compressBound takes a length and does not access any memory.
     let mut len = unsafe { compressBound(raw_len) };
     let mut bytes = Vec::with_capacity(usize::try_from(len).ok()?);
-    // SAFETY: Both buffers are valid for the lengths passed, and libz
-    // initializes the first len bytes on success.
     unsafe {
         if compress2(bytes.as_mut_ptr(), &mut len, raw.as_ptr(), raw_len, 1) != 0 {
             return None;
@@ -290,7 +242,6 @@ fn compress(raw: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl Kitty {
-    /// Queues `pixels` for upload, to be drawn over `cols` × `rows` cells in `layer`.
     pub fn upload(
         &mut self,
         pixels: &RgbaImage,
@@ -301,7 +252,6 @@ impl Kitty {
         Some(self.upload_encoded(&Encoded::rgba(pixels)?, cols, rows, layer))
     }
 
-    /// Queues pixels already encoded, to be drawn over `cols` × `rows` cells in `layer`.
     pub fn upload_encoded(&mut self, encoded: &Encoded, cols: u16, rows: u16, layer: i32) -> Image {
         let Encoded {
             width,
@@ -335,21 +285,14 @@ impl Kitty {
         }
     }
 
-    /// Frees an uploaded image and its placements at the next flush, after
-    /// whatever replaces it is placed, so the screen never shows a gap.
     pub fn free(&mut self, image: Image) {
         self.freed.push(image.id);
     }
 
-    /// Frees an image a successor replaces on screen, leaving it in place
-    /// beneath for a moment. The successor must sit in a higher layer.
     pub fn retire(&mut self, image: Image) {
-        // The wait starts once the successor is placed, not now: uploading
-        // it can take longer than the wait itself.
         self.retired.push((image.id, None));
     }
 
-    /// Forgets what's on screen, so the next flush places everything again.
     pub fn reset(&mut self) {
         self.placed.clear();
         self.pending.extend_from_slice(b"\x1b_Ga=d,d=a,q=2\x1b\\");
@@ -358,8 +301,6 @@ impl Kitty {
         }
     }
 
-    /// Sends queued uploads, then makes `wanted` the images on screen.
-    /// Called with nothing new, it drops replaced images whose time is up.
     pub fn flush(&mut self, out: &mut impl Write, wanted: &[(Image, Rect)]) -> io::Result<()> {
         self.flush_at(out, wanted, Instant::now())
     }
@@ -375,11 +316,6 @@ impl Kitty {
             .map(|(image, rect)| (image.id, *rect, image.crop))
             .collect();
         if ids != self.placed {
-            // New placements go up before old ones come down; deleting first
-            // leaves the screen empty while a large upload is still arriving,
-            // which shows as a flicker. Each showing of an image keeps its
-            // placement id, so re-placing one moves it rather than drawing it
-            // twice, while a second showing of the same image stays its own.
             self.pending.extend_from_slice(b"\x1b7");
             for (n, (image, rect)) in wanted.iter().enumerate() {
                 let placement = 1 + wanted[..n]
@@ -413,13 +349,10 @@ impl Kitty {
                     continue;
                 }
                 if kept == 0 {
-                    // One deletion takes every placement of the image.
                     if placement == 1 {
                         let _ = write!(self.pending, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\");
                     }
                 } else if placement > kept {
-                    // Shown fewer times than before: the extra placements,
-                    // numbered as they were placed, come down.
                     let _ = write!(self.pending, "\x1b_Ga=d,d=i,i={id},p={placement},q=2\x1b\\");
                 }
             }
@@ -428,7 +361,6 @@ impl Kitty {
         for id in self.freed.drain(..) {
             let _ = write!(self.pending, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
         }
-        // With nothing left to cover them, replaced images go at once.
         let everything = wanted.is_empty();
         let pending = &mut self.pending;
         self.retired.retain_mut(|(id, at)| {
@@ -507,16 +439,13 @@ mod tests {
                 .unwrap();
             raw
         };
-        // Opaque blue, half-clear red (premultiplied), and clear.
         let clear =
             Encoded::bgra_see_through(3, 1, &[200, 0, 0, 255, 0, 0, 64, 128, 0, 0, 0, 0]).unwrap();
         assert_eq!(clear.format, 32);
         let raw = decode(&clear);
         assert_eq!(raw[..4], [0, 0, 200, 255]);
-        // 64 of 128 is half: 127 or 128, depending on rounding.
         assert!((127..=128).contains(&raw[4]), "{raw:?}");
         assert_eq!(raw[5..], [0, 0, 128, 0, 0, 0, 0]);
-        // A row with nothing clear in it stays the smaller RGB.
         let opaque = Encoded::bgra_see_through(1, 1, &[1, 2, 3, 255]).unwrap();
         assert_eq!(opaque.format, 24);
         assert_eq!(decode(&opaque), [3, 2, 1]);
@@ -600,7 +529,6 @@ mod tests {
         flushed(&mut kitty, &[(old, rect)]);
         kitty.retire(old);
         let new = kitty.upload(&RgbaImage::new(8, 8), 4, 4, 1).unwrap();
-        // A slow upload: the successor is placed well after the retirement.
         let placed = Instant::now() + LINGER * 4;
         let mut out = Vec::new();
         kitty.flush_at(&mut out, &[(new, rect)], placed).unwrap();

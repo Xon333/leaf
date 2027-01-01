@@ -1,21 +1,9 @@
-//! The live spectrum the audio player draws: the latest sound windowed and
-//! run through an FFT, its energy gathered into bands spaced evenly by
-//! pitch (as ears hear them) from low bass to the top of the treble. Bars
-//! jump up at once and fall back slowly, so the picture moves with the beat
-//! without flickering.
-
-/// Samples looked at each time: about 46 ms at 44.1 kHz.
 pub const SIZE: usize = 2048;
-/// The lowest and highest pitches shown, in Hz.
 const LOWEST: f32 = 35.0;
 const HIGHEST: f32 = 16_000.0;
-/// Levels at or below `FLOOR` dB under full scale are drawn as nothing,
-/// and at or above `CEILING` as a full bar.
 const FLOOR: f32 = -72.0;
 const CEILING: f32 = -16.0;
-/// How fast a bar falls back, in its height per second.
 const FALL: f32 = 1.6;
-/// How fast a bar's peak marker falls back, after holding a moment.
 const PEAK_FALL: f32 = 1.0;
 const PEAK_HOLD: f32 = 0.35;
 
@@ -27,7 +15,6 @@ pub struct Spectrum {
 
 impl Default for Spectrum {
     fn default() -> Self {
-        // A Hann window keeps a loud bass note from smearing over the treble.
         let window = (0..SIZE)
             .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / SIZE as f32).cos())
             .collect();
@@ -40,8 +27,6 @@ impl Default for Spectrum {
 }
 
 impl Spectrum {
-    /// Takes in the latest `samples` (mono, at `rate`; the last `SIZE` are
-    /// used) as `bands` bands, `elapsed` seconds after the last update.
     pub fn update(&mut self, samples: &[f32], rate: u32, bands: usize, elapsed: f32) {
         if self.levels.len() != bands {
             self.levels = vec![0.0; bands];
@@ -60,18 +45,15 @@ impl Spectrum {
         }
     }
 
-    /// Each band's height, 0 to 1, lowest pitch first.
     pub fn levels(&self) -> &[f32] {
         &self.levels
     }
 
-    /// Where each band's peak marker is, 0 to 1.
     pub fn peaks(&self) -> impl Iterator<Item = f32> + '_ {
         self.peaks.iter().map(|p| p.0)
     }
 }
 
-/// The heights of `bands` bands of the newest `SIZE` samples, 0 to 1.
 fn measure(window: &[f32], samples: &[f32], rate: u32, bands: usize) -> Vec<f32> {
     let mut re = vec![0.0f32; SIZE];
     let mut im = vec![0.0f32; SIZE];
@@ -81,7 +63,6 @@ fn measure(window: &[f32], samples: &[f32], rate: u32, bands: usize) -> Vec<f32>
         re[offset + i] = sample * window[offset + i];
     }
     fft(&mut re, &mut im);
-    // A full-scale sine under a Hann window peaks at SIZE / 4.
     let scale = 4.0 / SIZE as f32;
     let magnitude = |bin: usize| (re[bin] * re[bin] + im[bin] * im[bin]).sqrt() * scale;
     let rate = rate.max(1) as f32;
@@ -95,21 +76,16 @@ fn measure(window: &[f32], samples: &[f32], rate: u32, bands: usize) -> Vec<f32>
                 (low / hz_per_bin).ceil() as usize,
                 (high / hz_per_bin).floor() as usize,
             );
-            // Averaged, not the loudest bin, so the wide treble bands
-            // don't outshine the narrow bass ones.
             let amplitude = if last >= first {
                 let bins = first..=last.min(SIZE / 2 - 1);
                 let count = bins.clone().count().max(1) as f32;
                 (bins.map(|b| magnitude(b).powi(2)).sum::<f32>() / count).sqrt()
             } else {
-                // Narrower than one bin: read between the two nearest.
                 let at = (low + high) / 2.0 / hz_per_bin;
                 let below = (at.floor() as usize).min(SIZE / 2 - 2);
                 let t = at - below as f32;
                 magnitude(below) * (1.0 - t) + magnitude(below + 1) * t
             };
-            // Music has less energy up high; tilt by 3 dB an octave so the
-            // treble shows as the ear hears it.
             let tilt = 3.0 * ((low + high) / 2.0 / 1000.0).log2();
             20.0 * amplitude.max(1e-9).log10() + tilt
         })
@@ -117,7 +93,6 @@ fn measure(window: &[f32], samples: &[f32], rate: u32, bands: usize) -> Vec<f32>
         .collect()
 }
 
-/// An in-place radix-2 FFT; `re` and `im` are a power of two long.
 fn fft(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     let mut j = 0;

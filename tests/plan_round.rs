@@ -349,11 +349,10 @@ fn open_dispatches_the_heading_and_optional_format_to_the_reader() {
     );
     fs::write(fixture.root.join("a#b.md"), &text).unwrap();
     fs::write(fixture.root.join("NOTES"), &text).unwrap();
-    // OSC 7577 encodes each argument in base64. Only the initial open should jump.
     for (args, resume_args) in [
         (
             &["open", "--heading", "transcript-links", "a#b.md"][..],
-            "b3Blbg==,YSNiLm1k", // open a#b.md
+            "b3Blbg==,YSNiLm1k",
         ),
         (
             &[
@@ -363,7 +362,7 @@ fn open_dispatches_the_heading_and_optional_format_to_the_reader() {
                 "--heading=transcript-links",
                 "NOTES",
             ][..],
-            "b3Blbg==,LS10eXBl,bWQ=,Tk9URVM=", // open --type md NOTES
+            "b3Blbg==,LS10eXBl,bWQ=,Tk9URVM=",
         ),
     ] {
         let mut reader = Review::start(&fixture, args, &[("OSC7577_TOKEN", "test-token".into())]);

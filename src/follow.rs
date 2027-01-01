@@ -1,27 +1,16 @@
-//! Where a clicked link leads: a web page for the browser, or a file for
-//! leaf to open in place of the one being read.
-
 use std::path::{Path, PathBuf};
 
 use crate::render::Link;
 
-/// What following a link does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {
-    /// Opens in the system's browser (or mail app, for `mailto:`).
     Web(String),
-    /// Opens in leaf.
     Open(PathBuf),
 }
 
-/// How many entries a vault search looks at before giving up.
 const SEARCH_LIMIT: usize = 20_000;
 
-/// Where `link` leads from the document at `doc` (`None` for one read from a URL).
-/// The error says why it leads nowhere, for the footer.
 pub fn resolve(link: &Link, doc: Option<&Path>) -> Result<Follow, String> {
-    // `leaf notes.md` passes a path relative to the working directory, whose
-    // folder is empty: links are followed from where the file really is.
     let doc = doc.and_then(|doc| std::path::absolute(doc).ok());
     let dir = doc.as_deref().and_then(Path::parent);
     match link {
@@ -59,7 +48,6 @@ fn url_target(url: &str, dir: Option<&Path>) -> Result<Follow, String> {
     }
 }
 
-/// Whether `url` starts with a scheme such as `ftp:` or `javascript:`.
 fn has_scheme(url: &str) -> bool {
     url.split_once(':').is_some_and(|(scheme, _)| {
         scheme.len() > 1
@@ -70,17 +58,12 @@ fn has_scheme(url: &str) -> bool {
     })
 }
 
-/// A relative link from a file in `dir`, decoded, without its `#fragment` or `?query`.
 fn relative(link: &str, dir: &Path) -> Option<PathBuf> {
     let base = url::Url::from_directory_path(dir).ok()?;
     base.join(link).ok()?.to_file_path().ok()
 }
 
-/// The note a wikilink names: beside the file first, then anywhere in its
-/// Obsidian vault (the nearest folder above holding `.obsidian`), or below
-/// its folder when it isn't in one. The nearest match wins.
 fn note(target: &str, dir: &Path) -> Result<PathBuf, String> {
-    // `[[note#heading]]` and `[[note#^block]]` lead to the note.
     let name = target.split('#').next().unwrap_or_default().trim();
     if name.is_empty() {
         return Err("that wikilink points within this note".into());
@@ -99,7 +82,6 @@ fn note(target: &str, dir: &Path) -> Result<PathBuf, String> {
     found.ok_or_else(|| format!("no note named {name} in {}", root.display()))
 }
 
-/// `name` as a file name: notes without an extension are markdown.
 fn with_extension(name: &str) -> String {
     let file = name.rsplit('/').next().unwrap_or(name);
     if Path::new(file).extension().is_some() {
@@ -114,8 +96,6 @@ fn vault(dir: &Path) -> Option<&Path> {
         .find(|ancestor| ancestor.join(".obsidian").is_dir())
 }
 
-/// Looks under `dir` for a file whose path ends with `suffix`, keeping the
-/// one fewest folders down.
 fn search(dir: &Path, suffix: &[&str], found: &mut Option<PathBuf>, seen: &mut usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -192,7 +172,6 @@ mod tests {
         for link in ["https://x.dev/a?b#c", "HTTP://x.dev", "mailto:me@x.dev"] {
             assert_eq!(resolve(&url(link), Some(doc)), Ok(Follow::Web(link.into())));
         }
-        // An article read from the web still opens its links.
         assert_eq!(
             resolve(&url("https://x.dev"), None),
             Ok(Follow::Web("https://x.dev".into()))
@@ -215,7 +194,6 @@ mod tests {
 
     #[test]
     fn links_resolve_when_the_file_was_opened_by_a_relative_path() {
-        // As `leaf notes.md` would pass it: relative to the working directory.
         let folder = format!(".leaf-follow-{}-cwd", std::process::id());
         let cwd = std::env::current_dir().expect("working directory");
         let _ = std::fs::remove_dir_all(cwd.join(&folder));
@@ -265,7 +243,6 @@ mod tests {
             open("standup"),
             Ok(Follow::Open(vault.join("daily/standup.md")))
         );
-        // The nearest of two notes with the same name.
         assert_eq!(
             open("plan#Steps"),
             Ok(Follow::Open(vault.join("projects/plan.md")))

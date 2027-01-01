@@ -1,5 +1,3 @@
-//! Standalone model viewer for leaf installations without the built-in renderer.
-
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;

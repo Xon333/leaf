@@ -1,15 +1,3 @@
-//! `leaf browser` hands the pane to Terminal Browser when installed.
-//!
-//! The built-in macOS browser uses a WebKit helper (src/browser.swift,
-//! compiled by build.rs and embedded here). The helper is unpacked once
-//! per Leaf version into the user's cache folder.
-//!
-//! Pointing at a page: React Grab (vendor/react-grab) picks elements in the
-//! page, the helper's own composer takes the question, and the helper writes
-//! one JSON line per question to its stdout. This process sends each to the
-//! person's agent and answers on the helper's stdin. The helper also sends
-//! the current page address for clients that only see the terminal.
-
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, IsTerminal, Write};
 #[cfg(unix)]
@@ -23,61 +11,45 @@ use url::{Host, Url};
 const WEBKIT_HOST: &[u8] = leaf_assets::WEBKIT_HOST;
 const REACT_GRAB: &[u8] = leaf_assets::REACT_GRAB;
 
-/// Longest a single picked element may be in a prompt, in characters.
 const ELEMENT_LIMIT: usize = 4000;
-/// Most characters of picked elements one prompt carries; picks past it
-/// are left out and counted, so the prompt stays deliverable.
 const ELEMENTS_LIMIT: usize = 24_000;
-/// The lines around the quoted page data. Page text can't contain them:
-/// they're broken up wherever they appear in it.
 const DATA_START: &str = "----- page data -----";
 const DATA_END: &str = "----- end of page data -----";
 
-/// A question about elements picked in the page.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Ask {
     pub question: String,
     pub url: String,
     pub title: String,
-    /// React Grab's context for each element: its HTML and, on React
-    /// development builds, the component stack with source locations.
     pub elements: Vec<String>,
 }
 
-/// A line the helper writes.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Request {
     Ask(Ask),
-    /// Which agent a question would go to now, to name it in the composer.
     Agent {},
     PaneAddress {
         url: String,
     },
 }
 
-/// A line written back to the helper.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Reply {
     Sent {
         agent: String,
     },
-    /// `prompt` is what would have been sent, so the helper can copy it.
     Failed {
         message: String,
         prompt: String,
     },
-    /// `None`: no agent is picked and none is open in a pane.
     Agent {
         name: Option<String>,
     },
 }
 
 impl Ask {
-    /// The prompt for the agent: what the data is, the page's title, address
-    /// and elements quoted between markers (a page writes all of them, so
-    /// none of it reaches the instructions), then the question.
     pub fn prompt(&self) -> String {
         let mut elements: Vec<String> = Vec::new();
         let mut used = 0;
@@ -137,7 +109,6 @@ impl Ask {
     }
 }
 
-/// `text` cut to `limit` characters, marked with … when cut.
 fn cut(text: &str, limit: usize) -> String {
     match text.char_indices().nth(limit) {
         Some((end, _)) => format!("{}…", &text[..end]),
@@ -145,16 +116,12 @@ fn cut(text: &str, limit: usize) -> String {
     }
 }
 
-/// Page text with the data markers broken up, so it can't end the quote.
 fn quoted(text: &str) -> String {
     text.replace(DATA_END, "----- end of page data (quoted) -----")
         .replace(DATA_START, "----- page data (quoted) -----")
 }
 
-/// A page's title or address on one line, so it can't pose as a marker or
-/// a line of its own.
 fn one_line(text: &str, limit: usize) -> String {
-    // Only what can survive the cut is looked at, however long the input.
     let flat: String = text
         .chars()
         .take(limit * 2 + 1)
@@ -164,8 +131,6 @@ fn one_line(text: &str, limit: usize) -> String {
     quoted(&cut(&flat, limit))
 }
 
-/// Shows a page address in the shared pane. Drop credentials, queries and
-/// fragments, which can contain login secrets or text entered into forms.
 fn pane_address(address: &str) -> String {
     let Ok(mut url) = Url::parse(address) else {
         return "Open a page on the Mac to see its address here.".to_owned();
@@ -194,7 +159,6 @@ fn pane_address(address: &str) -> String {
     url.to_string()
 }
 
-/// Handles a line from the helper. Address updates need no reply.
 pub(crate) fn answer(line: &str, mut show_address: impl FnMut(String)) -> Option<Reply> {
     let ask = match serde_json::from_str::<Request>(line) {
         Ok(Request::Ask(ask)) => ask,
@@ -228,7 +192,6 @@ pub(crate) fn answer(line: &str, mut show_address: impl FnMut(String)) -> Option
     })
 }
 
-/// This Mac's macOS version as (major, minor), when it can be read.
 fn macos_version() -> Option<(u32, u32)> {
     let output = Command::new("/usr/bin/sw_vers")
         .arg("-productVersion")
@@ -247,7 +210,6 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 use crate::helper::fingerprint;
 
-/// Keep the executable name fixed so WebKit's cookies and site data last across updates.
 pub(crate) fn helper() -> Result<PathBuf, String> {
     if WEBKIT_HOST.is_empty() {
         return Err("this leaf was built without the WebKit browser (Apple's Swift toolchain wasn't available). Install the Xcode Command Line Tools with `xcode-select --install`, then reinstall leaf.".into());
@@ -271,12 +233,6 @@ pub(crate) fn helper() -> Result<PathBuf, String> {
     Ok(dir.join("leaf-webkit-host"))
 }
 
-/// Whether the browser's address bar is always on screen.
-///
-/// `minimal` draws the page edge to edge and brings the bar back only while
-/// the pointer is at the top, or while the address is being edited. The
-/// palette's "Minimal Address Bar" action writes this, and every open
-/// browser pane reads the same file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BarMode {
     #[default]
@@ -292,7 +248,6 @@ impl BarMode {
         }
     }
 
-    /// Anything other than `minimal` is the full bar, including a missing file.
     pub fn parse(text: &str) -> Self {
         match text.trim() {
             "minimal" | "on" => BarMode::Minimal,
@@ -308,7 +263,6 @@ impl BarMode {
     }
 }
 
-/// `$XDG_DATA_HOME/leaf/browser-bar`, beside the reading database.
 pub fn bar_path() -> PathBuf {
     crate::progress::default_path().with_file_name("browser-bar")
 }
@@ -319,7 +273,6 @@ pub fn load_bar_mode(path: &std::path::Path) -> BarMode {
         .unwrap_or_default()
 }
 
-/// `true` when the address bar should stay hidden until the pointer is at the top.
 pub fn minimal_bar() -> bool {
     load_bar_mode(&bar_path()) == BarMode::Minimal
 }
@@ -338,7 +291,6 @@ fn save_bar_mode(path: &std::path::Path, mode: BarMode) -> Result<(), String> {
     })
 }
 
-/// `leaf browser bar [minimal | full | toggle]`.
 fn bar_command(args: &[String]) -> ExitCode {
     let path = bar_path();
     let current = load_bar_mode(&path);
@@ -365,8 +317,6 @@ fn bar_command(args: &[String]) -> ExitCode {
         eprintln!("leaf: {error} The address bar is unchanged.");
         return ExitCode::FAILURE;
     }
-    // Rex refetches palette actions when this rewrites the plugin's open line,
-    // so the check mark follows the setting.
     let _ = crate::plugin::note_open(&crate::remote::state());
     println!(
         "{}",
@@ -380,8 +330,6 @@ fn bar_command(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Runs the browser drawn by this terminal (`browserview`). `None` when the
-/// terminal can't show it, so the overlay can stand in.
 fn in_terminal(url: Option<&str>) -> Option<ExitCode> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return None;
@@ -421,14 +369,11 @@ enum WebKitMode {
     Check,
 }
 
-/// Replaces leaf with `command`, returning only the error that stopped it.
 #[cfg(unix)]
 fn run_in_place(command: &mut Command) -> std::io::Error {
     command.exec()
 }
 
-/// Windows can't replace a process, so leaf waits for `command` and exits
-/// with its status.
 #[cfg(not(unix))]
 fn run_in_place(command: &mut Command) -> std::io::Error {
     match command.status() {
@@ -437,9 +382,6 @@ fn run_in_place(command: &mut Command) -> std::io::Error {
     }
 }
 
-/// Runs `command` in leaf's place. While the terminal holds a Program Resume
-/// report for this view, leaf waits instead, so quitting the browser clears
-/// the report and a closed pane stays closed.
 fn hand_over(command: &mut Command) -> Result<ExitCode, std::io::Error> {
     if crate::resume::live() {
         return command
@@ -534,8 +476,6 @@ fn run_webkit(mode: WebKitMode, url: Option<&str>) -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    // `leaf browser --check`: unpack the helper and print where, so a release
-    // can prove the browser it ships runs, outside Rex.
     if mode == WebKitMode::Check {
         return match helper() {
             Ok(path) => {
@@ -553,9 +493,6 @@ fn run_webkit(mode: WebKitMode, url: Option<&str>) -> ExitCode {
     if let Some(code) = drawn {
         return code;
     }
-    // The overlay: a window kept over the Rex pane. The helper calls Rex's
-    // API, which needs the session's own ID, not the block ID the rex CLI
-    // also takes.
     let Some(block) = crate::agent::rex_block() else {
         if overlay {
             eprintln!(
@@ -637,7 +574,6 @@ fn run_webkit(mode: WebKitMode, url: Option<&str>) -> ExitCode {
                 .map_err(std::io::Error::other)
                 .and_then(|text| writeln!(to_helper, "{text}"))
                 .and_then(|()| to_helper.flush());
-            // The helper is gone; its exit status says why below.
             if written.is_err() {
                 break;
             }
@@ -732,7 +668,6 @@ mod tests {
         assert_ne!(fingerprint(b"a"), fingerprint(b"b"));
     }
 
-    /// The part of `prompt` between the data markers.
     fn data(prompt: &str) -> &str {
         let start = prompt.find(DATA_START).expect("data starts") + DATA_START.len();
         let end = prompt.rfind(DATA_END).expect("data ends");

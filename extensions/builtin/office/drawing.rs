@@ -1,8 +1,3 @@
-//! DrawingML, the shapes, pictures and text boxes inside office files,
-//! drawn as SVG: fills and gradients, outlines and arrowheads, preset and
-//! custom geometry, and text with its inherited paragraph and run styles.
-//! All lengths are points.
-
 use std::f32::consts::PI;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -11,7 +6,6 @@ use crate::ooxml::{Color, Local, Package, Rel, Theme, data_uri, emu, rel_by_id, 
 use crate::typeset::{self, Run, Style};
 use roxmltree::Node;
 
-/// An SVG being drawn.
 #[derive(Default)]
 pub struct Canvas {
     pub body: String,
@@ -37,14 +31,12 @@ impl Canvas {
     }
 }
 
-/// A part of the package, for resolving the pictures it links to.
 pub struct Part<'p> {
     pub package: &'p Package,
     pub rels: Vec<Rel>,
 }
 
 impl Part<'_> {
-    /// A picture the part links to by relationship id, as a data URI.
     pub fn picture(&self, id: &str) -> Option<String> {
         let rel = rel_by_id(&self.rels, id).filter(|r| !r.external)?;
         data_uri(&self.package.bytes(&rel.target)?)
@@ -59,22 +51,18 @@ pub struct Rect {
     pub h: f32,
 }
 
-/// How an area is filled.
 #[derive(Debug, Clone)]
 pub enum Paint {
     Solid(Color),
     Gradient {
         stops: Vec<(f32, Color)>,
-        /// Degrees clockwise from left-to-right.
         angle: f32,
         radial: bool,
     },
-    /// A picture stretched over the area.
     Picture(String),
 }
 
 impl Paint {
-    /// A representative color, for places that take only one.
     pub fn color(&self) -> Option<Color> {
         match self {
             Paint::Solid(c) => Some(*c),
@@ -93,14 +81,12 @@ const FILLS: [&str; 6] = [
     "grpFill",
 ];
 
-/// The fill element among a shape's properties, if it names one.
 pub fn fill_node<'a, 'i>(props: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
     props
         .children()
         .find(|n| n.is_element() && FILLS.contains(&n.local()))
 }
 
-/// The paint a fill element describes: `Some(None)` for no fill.
 pub fn paint(
     fill: Node,
     theme: &Theme,
@@ -150,12 +136,10 @@ pub fn paint(
                 .and_then(|c| theme.color(c, placeholder))
                 .map(Paint::Solid),
         ),
-        // A group's fill: not followed, so drawn as nothing.
         _ => Some(None),
     }
 }
 
-/// The relationship id of a blip's picture, preferring an SVG version.
 pub fn blip<'a>(fill: Node<'a, '_>) -> Option<&'a str> {
     let blip = fill.child("blip")?;
     let svg = blip
@@ -165,8 +149,6 @@ pub fn blip<'a>(fill: Node<'a, '_>) -> Option<&'a str> {
     svg.or_else(|| blip.attr("embed"))
 }
 
-/// The `fill` and `fill-opacity` attributes for a paint, adding any
-/// gradient it needs to the canvas.
 pub fn fill_attrs(canvas: &mut Canvas, paint: Option<&Paint>) -> String {
     match paint {
         None => r#" fill="none""#.into(),
@@ -209,7 +191,6 @@ fn color_attrs(attr: &str, c: Color) -> String {
     }
 }
 
-/// An outline.
 #[derive(Debug, Clone)]
 pub struct Stroke {
     pub color: Color,
@@ -219,7 +200,6 @@ pub struct Stroke {
     pub tail: bool,
 }
 
-/// The outline a line element (`a:ln`) describes; `None` for no line.
 pub fn stroke(ln: Node, theme: &Theme, placeholder: Option<Color>) -> Option<Stroke> {
     let fill = fill_node(ln);
     let color = match fill {
@@ -281,7 +261,6 @@ pub fn stroke_attrs(canvas: &mut Canvas, stroke: Option<&Stroke>) -> String {
     out
 }
 
-/// An adjust value from a preset shape's `avLst`, as a share of 100,000.
 fn adjust(geom: Node, name: &str, default: f32) -> f32 {
     geom.child("avLst")
         .and_then(|l| {
@@ -295,8 +274,6 @@ fn adjust(geom: Node, name: &str, default: f32) -> f32 {
         / 100_000.0
 }
 
-/// The outline of a shape, as SVG path data in its own box from (0, 0).
-/// Unknown preset shapes are drawn as rectangles.
 pub fn geometry(props: Option<Node>, w: f32, h: f32) -> String {
     let rect = format!("M0 0 H{w:.2} V{h:.2} H0 Z");
     let Some(props) = props else { return rect };
@@ -336,8 +313,6 @@ pub fn geometry(props: Option<Node>, w: f32, h: f32) -> String {
             let (rx, ry) = (w / 2.0, h / 2.0);
             let ring = (ss * adjust(geom, "adj", 25_000.0)).min(ss / 2.0);
             let (ix, iy) = ((rx - ring).max(0.0), (ry - ring).max(0.0));
-            // The hole runs the other way round, so it stays empty under
-            // the nonzero fill rule.
             format!(
                 "M0 {ry:.2} A{rx:.2} {ry:.2} 0 1 0 {w:.2} {ry:.2} A{rx:.2} {ry:.2} 0 1 0 0 {ry:.2} Z M{ring:.2} {ry:.2} A{ix:.2} {iy:.2} 0 1 1 {:.2} {ry:.2} A{ix:.2} {iy:.2} 0 1 1 {ring:.2} {ry:.2} Z",
                 w - ring
@@ -488,7 +463,6 @@ pub fn geometry(props: Option<Node>, w: f32, h: f32) -> String {
     }
 }
 
-/// A custom shape's paths, scaled from their own coordinates to the box.
 fn custom_path(custom: Node, w: f32, h: f32) -> Option<String> {
     let mut d = String::new();
     for path in custom.child("pathLst")?.kids("path") {
@@ -566,7 +540,6 @@ fn custom_path(custom: Node, w: f32, h: f32) -> Option<String> {
     (!d.is_empty()).then_some(d)
 }
 
-/// A shape's position and size from an `xfrm` element.
 pub fn xfrm(node: Node) -> Option<(Rect, f32, bool, bool)> {
     let off = node.child("off")?;
     let ext = node.child("ext")?;
@@ -584,7 +557,6 @@ pub fn xfrm(node: Node) -> Option<(Rect, f32, bool, bool)> {
     Some((rect, rot, flip("flipH"), flip("flipV")))
 }
 
-/// Draws a picture over a box, cropped by `srcRect`, clipped to `clip`.
 pub fn picture(canvas: &mut Canvas, uri: &str, rect: Rect, crop: Option<Node>, clip: &str) {
     let share = |n: &str| {
         crop.and_then(|c| c.attribute(n))
@@ -609,9 +581,6 @@ pub fn picture(canvas: &mut Canvas, uri: &str, rect: Rect, crop: Option<Node>, c
     );
 }
 
-// ---------------------------------------------------------------------------
-// Text.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Align {
     #[default]
@@ -624,18 +593,15 @@ pub enum Align {
 pub enum Bullet {
     None,
     Char(String),
-    /// Automatic numbering, by its scheme name, starting at a number.
     Number(String, u32),
 }
 
-/// Spacing given as points or as a share of a line.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Spacing {
     Points(f32),
     Lines(f32),
 }
 
-/// What a run of text inherits; unset fields fall through to the next level.
 #[derive(Debug, Clone, Default)]
 pub struct RunProps {
     pub size: Option<f32>,
@@ -720,7 +686,6 @@ impl RunProps {
     }
 }
 
-/// What a paragraph inherits.
 #[derive(Debug, Clone, Default)]
 pub struct ParaProps {
     pub align: Option<Align>,
@@ -748,7 +713,6 @@ fn spacing(node: Option<Node>) -> Option<Spacing> {
 }
 
 impl ParaProps {
-    /// Applies a paragraph properties element (`pPr` or `lvlNpPr`).
     pub fn apply(&mut self, ppr: Node, theme: &Theme, placeholder: Option<Color>) {
         if let Some(a) = ppr.attribute("algn") {
             self.align = Some(match a {
@@ -804,19 +768,15 @@ impl ParaProps {
     }
 }
 
-/// Defaults for text that inherits nothing.
 #[derive(Debug, Clone)]
 pub struct TextDefaults {
     pub font: String,
     pub size: f32,
     pub color: Color,
     pub bold: bool,
-    /// The slide's number, for slide-number fields.
     pub number: usize,
 }
 
-/// A text body's box properties, gathered from `bodyPr` elements, the most
-/// specific last.
 #[derive(Debug, Clone)]
 pub struct BodyProps {
     pub insets: [f32; 4],
@@ -873,12 +833,8 @@ impl BodyProps {
     }
 }
 
-/// The inheritance chain for a text body's paragraphs: list styles (each
-/// with `lvl1pPr`…`lvl9pPr`), least specific first.
 pub struct Cascade<'a, 'i> {
     pub lists: Vec<Node<'a, 'i>>,
-    /// A shape's own text color (from its style), and how many of `lists`
-    /// it overrides: the inherited ones, not the shape's own.
     pub color: Option<(usize, Color)>,
 }
 
@@ -905,7 +861,6 @@ impl Cascade<'_, '_> {
     }
 }
 
-/// The number shown for item `n` (counting from 1) of a numbering scheme.
 pub fn number_label(scheme: &str, n: u32) -> String {
     let core = if scheme.starts_with("alphaLc") {
         letters(n).to_lowercase()
@@ -966,10 +921,8 @@ fn roman(mut n: u32) -> String {
     out
 }
 
-/// A paragraph laid out for drawing.
 struct LaidPara {
     lines: Vec<typeset::Line>,
-    /// Where the first line and later lines start, from the text box's left.
     first_x: f32,
     rest_x: f32,
     width: f32,
@@ -981,7 +934,6 @@ struct LaidPara {
     bullet: Option<(typeset::Line, f32)>,
 }
 
-/// The words of a paragraph, with fields filled in.
 pub fn paragraph_runs(
     p: Node,
     para: &ParaProps,
@@ -1030,14 +982,11 @@ pub fn paragraph_runs(
     runs
 }
 
-/// A text body laid out in its box, ready to draw.
 pub struct LaidBody {
     paras: Vec<LaidPara>,
     inner: Rect,
     anchor: char,
-    /// Height of the text, without the box's insets.
     pub total: f32,
-    /// Top and bottom insets.
     pub insets: f32,
 }
 
@@ -1051,7 +1000,6 @@ impl LaidPara {
     }
 }
 
-/// Lays out a text body inside `rect`.
 #[allow(clippy::too_many_arguments)]
 pub fn lay_body(
     body: Node,
@@ -1083,7 +1031,6 @@ pub fn lay_body(
         if let Some(ppr) = ppr {
             para.apply(ppr, theme, placeholder);
         }
-        // An end-of-paragraph run's size sets an empty paragraph's height.
         let mut end = para.run.clone();
         if let Some(end_rpr) = p.child("endParaRPr") {
             end.apply(end_rpr, theme, placeholder);
@@ -1113,7 +1060,6 @@ pub fn lay_body(
                 None
             }
         };
-        // A paragraph at one level ends the lists nested under it.
         if has_text {
             for deeper in counters.iter_mut().skip(level + 1) {
                 *deeper = 0;
@@ -1196,7 +1142,6 @@ pub fn lay_body(
     }
 }
 
-/// Draws a laid-out text body.
 pub fn draw_body(canvas: &mut Canvas, body: &LaidBody) {
     let (inner, total) = (body.inner, body.total);
     let props_anchor = body.anchor;
@@ -1237,7 +1182,6 @@ pub fn draw_body(canvas: &mut Canvas, body: &LaidBody) {
     }
 }
 
-/// Draws a text body inside `rect`.
 #[allow(clippy::too_many_arguments)]
 pub fn text_body(
     canvas: &mut Canvas,
@@ -1253,8 +1197,6 @@ pub fn text_body(
     draw_body(canvas, &laid);
 }
 
-/// The text of a text body as markdown: titles as headings, bulleted
-/// paragraphs as list items.
 pub fn body_markdown(
     body: Node,
     heading: Option<usize>,

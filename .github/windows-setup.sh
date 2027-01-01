@@ -1,13 +1,4 @@
 #!/bin/sh
-# Prepares a Windows runner to build leaf with MSVC. Run it in bash after the
-# Rust cache is restored and before `cargo build`.
-#
-# - mupdf's C wrapper uses initializers MSVC rejects, so cc builds it with
-#   LLVM's clang-cl, and bindgen needs LLVM's libclang.
-# - mupdf 0.8.0 names `max_align_t`, which MSVC's C headers don't define
-#   (messense/mupdf-rs#284). This defines it as `f64`, MSVC's own C++
-#   definition, in the fetched source. Cargo.lock stays the same, so the build
-#   keeps `--locked`. Delete the patch once a mupdf release builds on MSVC.
 set -eu
 
 llvm='C:\Program Files\LLVM\bin'

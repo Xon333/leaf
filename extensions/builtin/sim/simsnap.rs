@@ -1,19 +1,8 @@
-//! `leaf sim snapshot`: the simulator's screen as a short outline an agent
-//! reads instead of a screenshot, with a ref (`@e3`) on each element to tap.
-//!
-//! The pane (or `leaf-sim-host --drive`) sends the frontmost app's
-//! accessibility tree; this module drops what an agent can't use, names
-//! each element once, and keeps the refs of elements that are still on
-//! screen from one snapshot to the next, so `--diff` shows only what moved
-//! and a ref stays good while its element is there.
-
 use serde::{Deserialize, Serialize};
 use similar::{Algorithm, DiffTag, capture_diff_slices};
 
-/// Longest label shown, in characters; the rest is cut with an ellipsis.
 const LABEL_LIMIT: usize = 80;
 
-/// Roles an agent reads but doesn't act on; `-i` leaves them out.
 const PASSIVE: [&str; 10] = [
     "StaticText",
     "Heading",
@@ -27,7 +16,6 @@ const PASSIVE: [&str; 10] = [
     "Window",
 ];
 
-/// One element as the helper sends it. Frames are screenshot pixels.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Element {
     pub depth: usize,
@@ -38,29 +26,20 @@ pub struct Element {
     pub value: String,
     #[serde(default)]
     pub id: String,
-    /// x, y, width, height.
     pub frame: [i64; 4],
     #[serde(default)]
     pub disabled: bool,
 }
 
-/// The frontmost app's elements, depth first, the app itself first.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Tree {
     pub width: i64,
     pub height: i64,
     pub elements: Vec<Element>,
-    /// The process of the app in front, when the helper can tell.
     #[serde(default)]
     pub pid: Option<i64>,
 }
 
-/// What names an element across snapshots: its role, label and id, and
-/// which of the elements sharing those it is, in order, out of how many.
-/// When one of several identical elements comes or goes, the count
-/// changes and all of their refs retire, so a survivor can't take over a
-/// removed sibling's ref. Its value isn't part of it, so a field keeps its
-/// ref while it's typed in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
     pub role: String,
@@ -69,66 +48,45 @@ pub struct Key {
     pub nth: usize,
     #[serde(default)]
     pub of: usize,
-    /// For elements that look alike, the labels of the elements they sit
-    /// in ("Alice", "Bob"), so each row's Delete button is told apart by
-    /// its row, not by where it is. Empty for elements that are unique.
     #[serde(default)]
     pub context: String,
 }
 
-/// One ref handed out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub number: u32,
     pub key: Key,
-    /// Where it was, to tell identical elements apart if they move.
     #[serde(default)]
     pub frame: [i64; 4],
 }
 
-/// The last snapshot of a device: its refs, and its text for `--diff`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
-    /// The number the next new element gets.
     pub next: u32,
     pub entries: Vec<Entry>,
     pub text: String,
-    /// A fingerprint of the whole tree, whatever the detail shown, to tell
-    /// whether the screen changed.
     #[serde(default)]
     pub screen: u64,
-    /// The app in front; empty on the home screen. Refs belong to it.
     #[serde(default)]
     pub app: String,
-    /// Its process. Two apps can share a name; two running apps can't
-    /// share a process, and a relaunched app gets a new one.
     #[serde(default)]
     pub pid: Option<i64>,
 }
 
-/// Why a ref from the last snapshot can't be acted on now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unresolved {
-    /// The last snapshot handed out no such ref.
     Unknown,
-    /// Another app is in front than the one the snapshot read.
     OtherApp { then: String, now: String },
-    /// Its element isn't on screen.
     Gone(Box<Key>),
-    /// It's one of several elements nothing tells apart, not even what
-    /// they sit in. Order or position could pick the wrong one, so it's
-    /// refused; `at` is where it was in the snapshot, in screenshot pixels.
     Ambiguous { key: Box<Key>, at: (i64, i64) },
 }
 
-/// Whether a snapshot shows every element or only those to act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
     Full,
     Interactive,
 }
 
-/// A ref as typed: `@e3` or `e3`.
 pub fn parse_ref(text: &str) -> Option<u32> {
     let digits = text.strip_prefix('@').unwrap_or(text).strip_prefix('e')?;
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -143,7 +101,6 @@ impl Element {
         w > 0 && h > 0 && x < width && y < height && x + w > 0 && y + h > 0
     }
 
-    /// A container with nothing to say of its own; its children stand in for it.
     fn hollow(&self) -> bool {
         matches!(self.role.as_str(), "Group" | "Unknown" | "ScrollArea" | "")
             && self.label.is_empty()
@@ -154,10 +111,6 @@ impl Element {
         PASSIVE.contains(&self.role.as_str())
     }
 
-    /// Where a tap on the element goes, on a `width`×`height` screen: the
-    /// middle of its visible part. A switch's element is its whole row,
-    /// and a tap on the row's label doesn't flip it, so a switch is
-    /// tapped at the row's right end, where the switch itself sits.
     pub fn tap_point(&self, width: i64, height: i64) -> (i64, i64) {
         let h = self.frame[3];
         let [left, top, w, visible_h] = self.visible_frame(width, height);
@@ -169,8 +122,6 @@ impl Element {
         ((left + right) / 2, middle)
     }
 
-    /// The part of the element on a `width`×`height` screen, as x, y,
-    /// width and height.
     pub fn visible_frame(&self, width: i64, height: i64) -> [i64; 4] {
         let [x, y, w, h] = self.frame;
         let (left, top) = (x.max(0), y.max(0));
@@ -199,7 +150,6 @@ impl Element {
     }
 }
 
-/// `text` on one line, at most `LABEL_LIMIT` characters.
 fn clip(text: &str) -> String {
     let flat: String = text
         .chars()
@@ -213,27 +163,23 @@ fn clip(text: &str) -> String {
 }
 
 impl Tree {
-    /// The app's own element, when the tree starts with one.
     fn app(&self) -> Option<&Element> {
         self.elements
             .first()
             .filter(|element| element.role == "Application")
     }
 
-    /// The frontmost app's name; none on the home screen.
     pub fn app_name(&self) -> Option<&str> {
         self.app()
             .map(|app| app.label.trim())
             .filter(|name| !name.is_empty())
     }
 
-    /// Every element but the app, with its key.
     pub fn keyed(&self) -> Vec<(Key, &Element)> {
         let skip = usize::from(self.app().is_some());
         let elements: Vec<&Element> = self.elements.iter().skip(skip).collect();
         let alike =
             |a: &Element, b: &Element| a.role == b.role && a.label == b.label && a.id == b.id;
-        // What each element sits in: the labels (or ids) of its ancestors.
         let mut contexts = Vec::with_capacity(elements.len());
         let mut path: Vec<(usize, String)> = Vec::new();
         for element in &elements {
@@ -256,8 +202,6 @@ impl Tree {
             };
             path.push((element.depth, name.clone()));
         }
-        // Only elements that look alike carry their context, so a unique
-        // one keeps its ref when what it sits in is relabelled.
         let context = |index: usize| {
             let element = elements[index];
             if elements.iter().filter(|e| alike(e, element)).count() > 1 {
@@ -290,7 +234,6 @@ impl Tree {
             .collect()
     }
 
-    /// The element `key` names, if it's on screen now.
     pub fn find(&self, key: &Key) -> Option<&Element> {
         self.keyed()
             .into_iter()
@@ -299,7 +242,6 @@ impl Tree {
             .filter(|element| element.visible(self.width, self.height))
     }
 
-    /// The element `@e<number>` from `snapshot` names, on this screen.
     pub fn resolve(&self, snapshot: &Snapshot, number: u32) -> Result<&Element, Unresolved> {
         let entry = snapshot.entry(number).ok_or(Unresolved::Unknown)?;
         let now = self.app_name().unwrap_or_default();
@@ -312,8 +254,6 @@ impl Tree {
         let element = self
             .find(&entry.key)
             .ok_or_else(|| Unresolved::Gone(Box::new(entry.key.clone())))?;
-        // Alike even with what they sit in: only order or position could
-        // pick one, and rows that swapped would pick the wrong one.
         if entry.key.of > 1 {
             let [x, y, w, h] = entry.frame;
             return Err(Unresolved::Ambiguous {
@@ -324,8 +264,6 @@ impl Tree {
         Ok(element)
     }
 
-    /// False when both this tree and `snapshot` name the app's process and
-    /// they differ: another app of the same name, or the app relaunched.
     fn same_process(&self, snapshot: &Snapshot) -> bool {
         match (self.pid, snapshot.pid) {
             (Some(now), Some(then)) => now == then,
@@ -333,8 +271,6 @@ impl Tree {
         }
     }
 
-    /// The lines of `snapshot` for elements whose label, value or id
-    /// contains `wanted`, ignoring case, in full rather than as shown.
     pub fn matching(&self, snapshot: &Snapshot, wanted: &str) -> Vec<String> {
         let wanted = wanted.to_lowercase();
         self.keyed()
@@ -353,12 +289,9 @@ impl Tree {
             .collect()
     }
 
-    /// The outline, keeping `previous`'s refs for elements still here.
     pub fn snapshot(&self, previous: &Snapshot, detail: Detail) -> Snapshot {
         let mut next = previous.next.max(1);
         let app = self.app_name().unwrap_or_default().to_owned();
-        // Refs belong to one app: another app's identical "Delete" is a
-        // different button.
         let kept: &[Entry] = if previous.app == app && self.same_process(previous) {
             &previous.entries
         } else {
@@ -371,7 +304,6 @@ impl Tree {
             Some(name) => format!("{} {size}", clip(name)),
             None => size,
         });
-        // Depths of the shown elements the current one sits inside.
         let mut shown: Vec<usize> = Vec::new();
         for (key, element) in self.keyed() {
             while shown.last().is_some_and(|&depth| depth >= element.depth) {
@@ -380,8 +312,6 @@ impl Tree {
             if !element.visible(self.width, self.height) || element.hollow() {
                 continue;
             }
-            // Every element gets its ref, printed or not, so a full
-            // snapshot after an interactive one keeps the same numbers.
             let number = match kept.iter().find(|entry| entry.key == key) {
                 Some(entry) => entry.number,
                 None => {
@@ -404,8 +334,6 @@ impl Tree {
             lines.push(format!("{indent}{}", element.line(number)));
             shown.push(element.depth);
         }
-        // Refs of elements gone from this snapshot stay reserved, so an
-        // old ref can't come to mean something else.
         let mut text = lines.join("\n");
         text.push('\n');
         Snapshot {
@@ -424,8 +352,6 @@ impl Snapshot {
         self.entries.iter().find(|entry| entry.number == number)
     }
 
-    /// The lines that changed since `before`, `-` for gone and `+` for new;
-    /// the whole snapshot when that's shorter, as on a new screen.
     pub fn diff(&self, before: &Snapshot) -> String {
         let old: Vec<&str> = before.text.lines().collect();
         let new: Vec<&str> = self.text.lines().collect();
@@ -544,7 +470,6 @@ mod tests {
     fn refs_hold_when_switching_between_interactive_and_full() {
         let interactive = settings().snapshot(&Snapshot::default(), Detail::Interactive);
         let full = settings().snapshot(&interactive, Detail::Full);
-        // The heading -i left out kept the ref it was given.
         assert_eq!(
             full.text,
             settings().snapshot(&Snapshot::default(), Detail::Full).text
@@ -555,14 +480,13 @@ mod tests {
     fn refs_survive_the_next_snapshot_and_new_elements_get_new_numbers() {
         let first = settings().snapshot(&Snapshot::default(), Detail::Full);
         let mut tree = settings();
-        tree.elements.remove(4); // Camera scrolled away
+        tree.elements.remove(4);
         tree.elements
             .insert(3, element(2, "Button", "About", [48, 900, 1110, 156]));
         let second = tree.snapshot(&first, Detail::Full);
         assert!(second.text.contains("@e2 button \"General\""));
         assert!(second.text.contains("@e5 button \"About\""));
         assert!(!second.text.contains("Camera"));
-        // e3 (Camera) stays retired.
         assert_eq!(second.next, 6);
         assert_eq!(
             second.diff(&first),
@@ -637,8 +561,6 @@ mod tests {
         let first = two.snapshot(&Snapshot::default(), Detail::Full);
         let mut one = two.clone();
         one.elements.remove(0);
-        // @e1 named the removed button; the survivor must not take it over,
-        // and @e2 no longer finds anything.
         let second = one.snapshot(&first, Detail::Full);
         assert_eq!(second.text, "100×100px\n@e3 button \"Delete\"\n");
         let old = first.entry(2).map(|entry| entry.key.clone());
@@ -666,9 +588,7 @@ mod tests {
     #[test]
     fn taps_land_mid_screen_part_or_on_a_switch() {
         let partly = element(1, "Button", "Half", [-100, 2500, 300, 300]);
-        // On screen: x 0 to 200, y 2500 to 2622.
         assert_eq!(partly.tap_point(1206, 2622), (100, 2561));
-        // Settings' Haptic Feedback row; its switch is at the right end.
         let switch = element(2, "CheckBox", "Haptic Feedback", [108, 1444, 990, 84]);
         assert_eq!(switch.tap_point(1206, 2622), (1023, 1486));
     }
@@ -697,7 +617,6 @@ mod tests {
         assert!(tree.elements[1].disabled);
     }
 
-    /// Two rows, each with a Delete button inside it.
     fn two_rows(app: &str, first: &str, second: &str) -> Tree {
         Tree {
             width: 100,
@@ -730,7 +649,6 @@ mod tests {
                 now: "Mail".into()
             })
         );
-        // Mail's buttons get refs of their own, not Notes' ones.
         let fresh = mail.snapshot(&snapshot, Detail::Full);
         assert_eq!(
             fresh.text,
@@ -763,7 +681,6 @@ mod tests {
     fn swapped_rows_keep_each_buttons_ref() {
         let before = two_rows("Notes", "Alice", "Bob");
         let snapshot = before.snapshot(&Snapshot::default(), Detail::Full);
-        // Alice's Delete is @e2. Bob's row moves to the top.
         let after = two_rows("Notes", "Bob", "Alice");
         assert_eq!(
             after.resolve(&snapshot, 2).map(|element| element.frame),
@@ -773,14 +690,12 @@ mod tests {
 
     #[test]
     fn duplicates_nothing_tells_apart_are_refused_not_guessed() {
-        // Two rows with the same name: even their context matches.
         let twins = two_rows("Notes", "Alice", "Alice");
         let snapshot = twins.snapshot(&Snapshot::default(), Detail::Full);
         assert!(matches!(
             twins.resolve(&snapshot, 2),
             Err(Unresolved::Ambiguous { at: (90, 10), .. })
         ));
-        // A unique element may move freely.
         let mut settings = settings();
         let first = settings.snapshot(&Snapshot::default(), Detail::Full);
         settings.elements[3].frame[1] += 300;
@@ -794,7 +709,6 @@ mod tests {
         tree.elements
             .push(element(1, "StaticText", &long, [48, 2000, 1110, 60]));
         let snapshot = tree.snapshot(&Snapshot::default(), Detail::Full);
-        // Past the clip, and not a role name.
         assert_eq!(tree.matching(&snapshot, "NEEDLE").len(), 1);
         assert!(tree.matching(&snapshot, "button").is_empty());
         assert_eq!(

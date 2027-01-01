@@ -1,5 +1,3 @@
-//! Whiteboard commands, including export without opening a terminal.
-
 use crate::{Feature::Board, board, boardview, config, native::invalid};
 use std::io::IsTerminal;
 use std::path::Path;
@@ -34,7 +32,6 @@ pub fn board(args: &[String]) -> ExitCode {
         _ => invalid(),
     }
 }
-/// Writes the board at `path` as an SVG or PNG picture at `to`.
 fn export_board(path: &Path, to: &Path) -> ExitCode {
     if let (Ok(board), Ok(picture)) = (std::fs::canonicalize(path), std::fs::canonicalize(to))
         && board == picture

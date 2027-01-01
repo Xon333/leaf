@@ -1,5 +1,3 @@
-//! Local playback and music searches for `leaf play`.
-
 use crate::{audioview, config, native::invalid, online};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,7 +15,6 @@ pub fn audio(args: &[String]) -> ExitCode {
         _ => invalid(),
     }
 }
-/// `leaf play <file | link | words>`: an audio file, or a song or talk from the web, or found by name.
 fn play_command(rest: &[String]) -> ExitCode {
     let Some(request) = online::Request::parse(rest) else {
         eprintln!(
@@ -25,7 +22,6 @@ fn play_command(rest: &[String]) -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    // A local audio file works too.
     let source = match &request {
         online::Request::Search(words) if Path::new(words).is_file() => {
             audioview::Source::File(PathBuf::from(words))

@@ -1,26 +1,13 @@
-//! What changed between a removed line and the added line it is paired with,
-//! and which lines of a change block pair up. Both follow Pierre's
-//! `@pierre/diffs`: emphasis is its default `word-alt` line diff, and pairing
-//! is its similarity realignment of blocks with more lines on one side.
-
 use std::ops::Range;
 
 use similar::{Algorithm, DiffTag, capture_diff_slices};
 
-/// Lines longer than this, in characters, are not compared word by word; the
-/// change between their shared start and end is emphasized instead. Pierre's
-/// default `maxLineDiffLength`.
 const MAX_WORD_DIFF: usize = 1000;
 
-/// A block needing more line comparisons than this keeps positional pairing.
 const MAX_ALIGNMENT_COMPARISONS: usize = 4096;
 
-/// How much better per pair a shifted pairing must score to replace the
-/// positional one, so near ties keep Git's order.
 const MIN_IMPROVEMENT_PER_PAIR: f64 = 0.5;
 
-/// The changed text of a removed line and of the added line paired with it,
-/// as character ranges into each.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub old: Vec<Range<usize>>,
@@ -35,8 +22,6 @@ enum Part {
 }
 
 impl Changes {
-    /// Compares `old` with `new` by word, joining changes that only a single
-    /// unchanged character separates, as Pierre's `word-alt` does.
     pub fn between(old: &str, new: &str) -> Self {
         let (old_len, new_len) = (old.chars().count(), new.chars().count());
         if old_len > MAX_WORD_DIFF || new_len > MAX_WORD_DIFF {
@@ -68,7 +53,6 @@ impl Changes {
         }
     }
 
-    /// One range per side, between the characters both lines start and end with.
     fn outside_shared_ends(old: &str, new: &str, old_len: usize, new_len: usize) -> Self {
         let prefix = old
             .chars()
@@ -91,8 +75,6 @@ impl Changes {
     }
 }
 
-/// Runs of letters, digits and underscores, runs of whitespace, and each
-/// other character alone, as jsdiff's `diffWordsWithSpace` splits a line.
 fn tokens(text: &str) -> Vec<&str> {
     #[derive(PartialEq)]
     enum Class {
@@ -126,13 +108,8 @@ fn tokens(text: &str) -> Vec<&str> {
     tokens
 }
 
-/// The changed ranges of one side. An unchanged single character right after
-/// a change joins it, unless it ends the line, so `old value` against
-/// `new thing` is one change rather than two with a gap.
 fn side(parts: &[(Part, usize)], changed: Part) -> Vec<Range<usize>> {
     let mut runs: Vec<(bool, usize)> = Vec::new();
-    // The last part this side draws: a change only on the other side after it
-    // doesn't stop it ending the line.
     let last = parts
         .iter()
         .rposition(|&(part, _)| part == Part::Same || part == changed)
@@ -171,10 +148,6 @@ pub fn can_shift(old: usize, new: usize) -> bool {
     pairs != 0 && surplus != 0 && pairs.saturating_mul(surplus + 1) <= MAX_ALIGNMENT_COMPARISONS
 }
 
-/// How far to shift the shorter side of a change block along the longer one
-/// so its lines pair with the lines most like them. `0` keeps positional
-/// pairing. With more added lines, added line `offset + i` pairs with
-/// removed line `i`; with more removed lines, the other way round.
 pub fn alignment(old: &[&str], new: &[&str]) -> usize {
     let pairs = old.len().min(new.len());
     let surplus = old.len().abs_diff(new.len());
@@ -237,7 +210,6 @@ fn best_shift<T: Copy + PartialEq>(
     similarity: impl Fn(&[T], &[T]) -> f64,
 ) -> usize {
     let new_longer = new_spans.len() > old_spans.len();
-    // Each pair scores at most 1, so a shift stops once it can't pass `best`.
     let score = |offset: usize, best: f64| -> f64 {
         let mut total = 0.0;
         for pair in 0..pairs {
@@ -265,9 +237,6 @@ fn best_shift<T: Copy + PartialEq>(
     offset
 }
 
-/// The shared start and end of two lines over the longer length: 1 for equal
-/// lines, two blank ones included, and 0 for a blank line against one with
-/// content.
 fn similarity<T: Copy + PartialEq>(a: &[T], b: &[T]) -> f64 {
     if a == b {
         return 1.0;
@@ -380,11 +349,8 @@ mod tests {
             both("a.b + 1", "x.y + 1"),
             ("[a.b] + 1".into(), "[x.y] + 1".into())
         );
-        // Two unchanged characters keep changes apart.
         assert_eq!(both("a, b", "x, y"), ("[a], [b]".into(), "[x], [y]".into()));
-        // An unchanged character that ends the line is never joined.
         assert_eq!(both("f(a)", "f(b)"), ("f([a])".into(), "f([b])".into()));
-        // Even when the other line goes on past it.
         assert_eq!(both("a)", "b)c"), ("[a])".into(), "[b)c]".into()));
     }
 
@@ -422,7 +388,6 @@ mod tests {
 
     #[test]
     fn an_inserted_line_above_an_edit_shifts_the_pairing() {
-        // Pressing Enter above an edited line: Git pairs the blank with it.
         let old = ["    let total = sum(items);"];
         let new = ["", "    let total = sum(items) + tax;"];
         assert_eq!(alignment(&old, &new), 1);
@@ -440,7 +405,6 @@ mod tests {
         assert_eq!(alignment(&old, &new), 0);
         assert_eq!(alignment(&["a", "b"], &["c", "d"]), 0);
         assert_eq!(alignment(&[], &["c", "d"]), 0);
-        // A blank line pairs with the blank line it matches.
         assert_eq!(alignment(&["", "x();"], &["", "y();", "x();"]), 0);
     }
 

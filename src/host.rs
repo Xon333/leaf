@@ -1,16 +1,9 @@
-//! The multiplexer leaf runs in, for handing work between the person and an
-//! agent: Rex, Herdr or tmux. leaf opens a review in a pane beside the agent,
-//! checks the pane is still there, and types the review into the agent's pane.
-//! An agent that asks for a review needs one of the three; a person reviewing
-//! by hand in any terminal doesn't.
-
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::agent;
 
-/// Where leaf is running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Host {
     Rex,
@@ -19,8 +12,6 @@ pub enum Host {
 }
 
 impl Host {
-    /// The multiplexer this process runs in, from the variables each sets in
-    /// its panes. Rex and Herdr can run inside tmux, so they're asked first.
     pub fn detect() -> Option<Host> {
         Host::from_env(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
     }
@@ -37,9 +28,6 @@ impl Host {
         }
     }
 
-    /// The multiplexer that owns pane `pane`. Inside tmux, a tmux pane id
-    /// (`%N`) belongs to tmux even when Rex's variables reached this pane
-    /// through tmux's session environment.
     pub fn for_pane(pane: &str) -> Option<Host> {
         Host::for_pane_from_env(pane, |name| {
             std::env::var(name).ok().filter(|v| !v.is_empty())
@@ -54,7 +42,6 @@ impl Host {
         }
     }
 
-    /// This process's own pane.
     pub fn own_pane(&self) -> Option<String> {
         let name = match self {
             Host::Rex => "REX_BLOCK",
@@ -64,9 +51,6 @@ impl Host {
         std::env::var(name).ok().filter(|pane| !pane.is_empty())
     }
 
-    /// Opens a pane to the right of `beside` (or this pane) running `argv`
-    /// in `dir`, focused, and returns its id. The pane closes when `argv`
-    /// exits.
     pub fn split_beside(
         &self,
         beside: Option<&str>,
@@ -106,10 +90,8 @@ impl Host {
                 let pane = herdr_pane_id(&printed)
                     .ok_or_else(|| format!("herdr pane split printed no pane id: {printed}"))?;
                 let _ = output("herdr", &["pane", "rename", &pane, label], None);
-                // Replace the shell so the pane closes when the command exits.
                 let line = format!("exec {}", shell_line(argv));
                 if let Err(error) = output("herdr", &["pane", "run", &pane, &line], None) {
-                    // The shell is still open. Keep the launch error if cleanup fails.
                     let _ = output("herdr", &["pane", "close", &pane], None);
                     return Err(error);
                 }
@@ -118,14 +100,10 @@ impl Host {
         }
     }
 
-    /// Whether pane `pane` is still open. When the multiplexer can't be
-    /// asked, it's taken as open, so a waiter isn't cut short.
     pub fn is_open(&self, pane: &str) -> bool {
         self.check_open(pane).unwrap_or(true)
     }
 
-    /// Whether pane `pane` is still open, or why that couldn't be found out
-    /// (the multiplexer's command didn't start). `is_open` takes that as open.
     pub fn check_open(&self, pane: &str) -> Result<bool, String> {
         match self {
             Host::Rex => Ok(agent::block_open(pane)),
@@ -141,7 +119,6 @@ impl Host {
         }
     }
 
-    /// Pastes `text` into pane `pane` and submits it, as if typed there.
     pub fn type_into(&self, pane: &str, text: &str) -> Result<(), String> {
         match self {
             Host::Rex => agent::deliver_to(pane, text)
@@ -173,7 +150,6 @@ impl Host {
         }
     }
 
-    /// An agent pane in this window, other than this one, and the agent in it.
     pub fn find_agent(&self, agents: &agent::Agents<'_>) -> Option<(String, String)> {
         self.find_agent_in(agents, None)
     }
@@ -228,7 +204,6 @@ fn run(program: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
         .output()
 }
 
-/// Runs `program`, feeding it `stdin`, and returns what it printed.
 fn output(program: &str, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
     let failed =
         |cause: String| format!("{program} {} failed: {cause}", args.first().unwrap_or(&""));
@@ -263,7 +238,6 @@ fn output(program: &str, args: &[&str], stdin: Option<&str>) -> Result<String, S
     }
 }
 
-/// `argv` as one line for a POSIX shell or fish, each word single-quoted.
 pub fn shell_line(argv: &[String]) -> String {
     argv.iter()
         .map(|word| format!("'{}'", word.replace('\'', r"'\''")))
@@ -271,7 +245,6 @@ pub fn shell_line(argv: &[String]) -> String {
         .join(" ")
 }
 
-/// The new pane's id in `herdr pane split`'s JSON reply.
 fn herdr_pane_id(printed: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(printed).ok()?;
     [
@@ -285,7 +258,6 @@ fn herdr_pane_id(printed: &str) -> Option<String> {
     .map(str::to_owned)
 }
 
-/// Herdr's panes and any agent already identified by an integration.
 fn herdr_panes(printed: &str) -> Vec<(String, Option<String>)> {
     fn walk(value: &serde_json::Value, out: &mut Vec<(String, Option<String>)>) {
         match value {
@@ -331,9 +303,6 @@ fn herdr_foreground_agent(printed: &str, agents: &agent::Agents<'_>) -> Option<S
     })
 }
 
-/// The agent named by an executable or the script an interpreter was given.
-/// Other executables' arguments don't count, so `vim /usr/local/bin/claude`
-/// isn't taken for Claude.
 fn agent_in_args<'a, 'b>(
     mut words: impl Iterator<Item = &'b str>,
     agents: &'a agent::Agents<'_>,
@@ -352,8 +321,6 @@ fn agent_in_args<'a, 'b>(
         .flatten()
 }
 
-/// The panes in `list-panes` output (`%id<TAB>pid`) that have an agent CLI
-/// running under them, found in `ps -A -o pid=,ppid=,stat=,args=` output.
 fn tmux_agents(panes: &str, processes: &str, agents: &agent::Agents<'_>) -> Vec<(String, String)> {
     let procs: Vec<(u32, u32, bool, &str)> = processes
         .lines()
@@ -361,9 +328,6 @@ fn tmux_agents(panes: &str, processes: &str, agents: &agent::Agents<'_>) -> Vec<
             let mut parts = line.split_whitespace();
             let pid = parts.next()?.parse().ok()?;
             let ppid = parts.next()?.parse().ok()?;
-            // Only a process in its terminal's foreground group (`+`) gets
-            // what's typed into the pane. A stopped (Ctrl+Z) or background
-            // agent doesn't: the shell would get the paste instead.
             let state = parts.next()?;
             let foreground = state.contains('+') && !state.starts_with('T');
             let args = line.trim_start();
@@ -373,7 +337,6 @@ fn tmux_agents(panes: &str, processes: &str, agents: &agent::Agents<'_>) -> Vec<
             Some((pid, ppid, foreground, args))
         })
         .collect();
-    // The pane's process and everything under it, nearest first.
     let agent_under = |root: u32| {
         let mut queue = vec![root];
         let mut visited = 0;
@@ -439,7 +402,6 @@ mod tests {
             Host::from_env(env(&[("HERDR_ENV", "1"), ("REX_SESSION", "s")])),
             Some(Host::Rex)
         );
-        // Rex servers from preview.23 on set only REX_BLOCK in new panes.
         assert_eq!(
             Host::from_env(env(&[
                 ("TMUX", "/tmp/s,1,0"),
@@ -453,7 +415,6 @@ mod tests {
 
     #[test]
     fn a_tmux_pane_id_in_tmux_goes_through_tmux() {
-        // tmux's session environment can carry Rex's variables into a pane.
         let leaked = [
             ("TMUX", "/tmp/s,1,0"),
             ("TMUX_PANE", "%23"),

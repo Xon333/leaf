@@ -1,6 +1,3 @@
-//! Diffs: a patch parsed into rows that can be drawn without laying out the
-//! whole thing, plus the Git commands that produce patches.
-
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,11 +9,8 @@ use regex::Regex;
 use crate::comment::{Anchor, Side};
 use crate::github;
 
-/// A patch larger than this is refused rather than held in memory.
 const MAX_PATCH_BYTES: usize = 96 * 1024 * 1024;
-/// An untracked file larger than this is named but not shown.
 pub(crate) const MAX_UNTRACKED_BYTES: u64 = 2 * 1024 * 1024;
-/// Enough to tell text from binary.
 const SNIFF_BYTES: usize = 8192;
 
 static HUNK: LazyLock<Regex> = LazyLock::new(|| {
@@ -24,20 +18,14 @@ static HUNK: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the hunk header pattern is valid")
 });
 
-/// What a row of a diff is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// The `diff --git` line, drawn as a file heading.
     File,
-    /// An `@@ … @@` line.
     Hunk,
-    /// A note such as a binary file or a mode change.
     Meta,
-    /// A line present on both sides.
     Context,
     Added,
     Removed,
-    /// `\ No newline at end of file`.
     NoNewline,
 }
 
@@ -47,8 +35,6 @@ impl Kind {
     }
 }
 
-/// One drawn row. Text lives in `Diff::patch` at `start..start + len`, so a
-/// million-row diff costs 24 bytes a row on top of the patch itself.
 #[derive(Debug, Clone, Copy)]
 pub struct Row {
     pub start: u32,
@@ -56,23 +42,17 @@ pub struct Row {
     pub old: u32,
     pub new: u32,
     pub file: u32,
-    /// Index into the file's hunks; `u32::MAX` outside a hunk.
     pub hunk: u32,
     pub kind: Kind,
 }
 
-/// A hunk and the rows it covers. `first..end` is the content, exclusive of
-/// the header row.
 #[derive(Debug, Clone)]
 pub struct Hunk {
     pub first: usize,
     pub end: usize,
-    /// Unchanged lines between the previous hunk (or the file start) and this one.
     pub gap_before: u32,
 }
 
-/// A file in a patch. `old_path` is `None` for a new file and `new_path` is
-/// `None` for a deleted one.
 #[derive(Debug, Clone)]
 pub struct File {
     pub old_path: Option<String>,
@@ -82,15 +62,11 @@ pub struct File {
     pub added: u32,
     pub removed: u32,
     pub binary: bool,
-    /// A short note for the heading, such as `new file` or `mode changed`.
     pub note: Option<String>,
-    /// The header's `index` and mode lines: what tells one revision of a
-    /// binary or mode-only change from another, when there are no rows.
     pub identity: String,
 }
 
 impl File {
-    /// The path to show: the new one when there is one.
     pub fn path(&self) -> &str {
         self.new_path
             .as_deref()
@@ -106,8 +82,6 @@ impl File {
     }
 }
 
-/// A patch, split into rows. Parsing is one pass and allocates only the patch,
-/// one `Row` per line, and the path strings.
 pub struct Diff {
     patch: String,
     patch_stamp: Option<crate::doc::Stamp>,
@@ -168,7 +142,6 @@ impl Diff {
         self.files.get(index)
     }
 
-    /// One file's part of the patch, from its `diff --git` line.
     pub fn file_patch(&self, file: usize) -> Option<&str> {
         let start = self.rows.get(self.files.get(file)?.header_row)?.start as usize;
         let end = self
@@ -186,7 +159,6 @@ impl Diff {
             .filter(|&file| file < self.files.len())
     }
 
-    /// The path a comment on `side` hangs off.
     pub fn path(&self, file: usize, side: Side) -> &str {
         let Some(file) = self.files.get(file) else {
             return "";
@@ -198,12 +170,10 @@ impl Diff {
         .unwrap_or("")
     }
 
-    /// The row's text without its line ending.
     pub fn row_text(&self, row: usize) -> &str {
         strip_eol(self.raw_row(row))
     }
 
-    /// Exact bytes for patch identity and partial staging, including CRLF.
     pub(crate) fn raw_row(&self, row: usize) -> &str {
         let Some(row) = self.rows.get(row) else {
             return "";
@@ -213,7 +183,6 @@ impl Diff {
             .unwrap_or("")
     }
 
-    /// A content row's text without its `+`, `-` or space marker.
     pub fn content(&self, row: usize) -> &str {
         let text = self.row_text(row);
         text.get(1..).unwrap_or("")
@@ -227,8 +196,6 @@ impl Diff {
             .or(Some(file.header_row))
     }
 
-    /// The row a line is at, when it's still in the diff. Unlike `row_for`,
-    /// there's no fallback: a line that left the diff has no row.
     pub fn exact_row(&self, file: &str, side: Side, line: u32) -> Option<usize> {
         let index = self.files.iter().position(|f| match side {
             Side::Old => f.old_path.as_deref() == Some(file),
@@ -254,9 +221,6 @@ impl Diff {
         None
     }
 
-    /// The row for a line on one side of a file. A line that left the diff
-    /// lands on its file's first content row, and a path from another
-    /// revision on a file with the same name.
     pub fn row_for(&self, file: &str, side: Side, line: u32) -> Option<usize> {
         let wanted = self.files.iter().position(|f| match side {
             Side::Old => f.old_path.as_deref() == Some(file),
@@ -267,8 +231,6 @@ impl Diff {
                 .row_in(index, side, line)
                 .or_else(|| self.first_content(index));
         }
-        // A path may have come from another revision; land on a file with the
-        // same tail rather than nowhere.
         self.files
             .iter()
             .position(|f| {
@@ -281,8 +243,6 @@ impl Diff {
             .and_then(|index| self.first_content(index))
     }
 
-    /// The rows a comment on `start..=end` covers, clamped to one hunk, and
-    /// the anchor GitHub would use.
     pub fn comment_range(&self, start: usize, end: usize) -> Option<(usize, usize, Anchor)> {
         let (start, end) = (start.min(end), start.max(end));
         let head = (start..=end)
@@ -329,8 +289,6 @@ impl Diff {
         ))
     }
 
-    /// The hunk header and up to `pad` lines on either side of `first..=last`,
-    /// without leaving that hunk.
     pub fn neighborhood(&self, first: usize, last: usize, pad: usize) -> String {
         let (start, end) = self.neighborhood_bounds(first, last, pad);
         self.snippet(start, end)
@@ -361,7 +319,6 @@ impl Diff {
         (header.min(from), to.max(last).min(last_row))
     }
 
-    /// The patch lines `first..=last`, without the final line ending.
     pub fn snippet(&self, first: usize, last: usize) -> String {
         let (first, last) = (first.min(last), first.max(last));
         let (Some(first), Some(last)) = (self.rows.get(first), self.rows.get(last)) else {
@@ -377,8 +334,6 @@ impl Diff {
     }
 }
 
-/// Turns lines into rows in one pass, tracking the file and hunk each line
-/// belongs to.
 struct Builder<'a> {
     patch: &'a str,
     rows: Vec<Row>,
@@ -386,7 +341,6 @@ struct Builder<'a> {
     file: Option<usize>,
     hunk: Option<usize>,
     last_hunk: Option<usize>,
-    /// End of the previous hunk on the new side, for counting skipped lines.
     last_new_end: Option<u32>,
     old_left: u32,
     new_left: u32,
@@ -483,12 +437,9 @@ impl<'a> Builder<'a> {
         } else if text.starts_with("leaf: ") {
             self.meta(start, len);
         } else if text.starts_with("index ") {
-            // Plumbing that adds nothing for a reader, but tells revisions
-            // apart.
             self.identity(text);
         } else if text.starts_with("similarity index ") || text.starts_with("dissimilarity index ")
         {
-            // Plumbing that adds nothing for a reader.
         }
     }
 
@@ -578,7 +529,6 @@ impl<'a> Builder<'a> {
         self.new_line = new_start;
     }
 
-    /// A `+`, `-` or context line; false when `text` isn't one.
     fn content(&mut self, text: &str, start: usize, len: usize) -> bool {
         let Some(marker) = text.as_bytes().first().copied() else {
             return false;
@@ -684,7 +634,6 @@ fn strip_eol(text: &str) -> &str {
     text.strip_suffix('\r').unwrap_or(text)
 }
 
-/// `a/old b/new`, quoted when a path needs it.
 fn git_header_paths(rest: &str) -> (Option<String>, Option<String>) {
     if rest.starts_with('"') {
         let Some((old, used)) = unquote(rest) else {
@@ -707,7 +656,6 @@ fn git_header_paths(rest: &str) -> (Option<String>, Option<String>) {
     }
 }
 
-/// The path after `--- ` or `+++ `, dropping a timestamp and `/dev/null`.
 fn marker_path(rest: &str) -> Option<String> {
     let rest = if rest.starts_with('"') {
         unquote(rest).map(|(path, _)| path)?
@@ -732,7 +680,6 @@ fn strip_ab(path: &str) -> String {
         .to_owned()
 }
 
-/// Reads a Git C-quoted string, returning the text and the bytes it used.
 fn unquote(text: &str) -> Option<(String, usize)> {
     let bytes = text.as_bytes();
     if bytes.first() != Some(&b'"') {
@@ -818,14 +765,12 @@ pub enum DiffFailed {
     Github(#[from] github::GithubFailed),
 }
 
-/// Which version-control backend backs a [`Repo`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepoKind {
     Git,
     Jj,
 }
 
-/// A Git or Jujutsu repository, found from any path inside it.
 #[derive(Debug, Clone)]
 pub struct Repo {
     pub root: PathBuf,
@@ -852,7 +797,6 @@ fn jj_fileset_path(path: &str) -> String {
 }
 
 impl Repo {
-    /// The repository holding `start`, which may be a file or a directory.
     pub fn discover(start: &Path) -> Result<Self, DiffFailed> {
         let start = if start.is_file() {
             start
@@ -879,7 +823,6 @@ impl Repo {
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    // Fall back to Git if this is a colocated repo; otherwise report JjMissing.
                     if let Ok(git_repo) = Self::discover_git(start) {
                         return Ok(git_repo);
                     }
@@ -962,7 +905,6 @@ impl Repo {
         }
     }
 
-    /// Whether `spec` names a branch, bookmark, commit, or revset here.
     pub fn has_rev(&self, spec: &str) -> bool {
         if spec.is_empty() {
             return false;
@@ -991,7 +933,6 @@ impl Repo {
         }
     }
 
-    /// The branch this one is normally compared with.
     pub fn base(&self) -> Option<String> {
         match self.kind {
             RepoKind::Git => {
@@ -1072,7 +1013,6 @@ impl Repo {
         }
     }
 
-    /// Changes between the merge base and the working tree, including untracked files.
     pub fn branch_patch(
         &self,
         base: Option<&str>,
@@ -1117,7 +1057,6 @@ impl Repo {
                         ),
                     });
                 }
-                // Criss-cross merges can yield several fork points. Use the latest committer timestamp.
                 let from = format!("latest(fork_point(({base}) | @))");
                 let patch = self.jj_diff(&["--from", &from, "--to", "@"], paths)?;
                 Ok((patch, base))
@@ -1164,7 +1103,6 @@ impl Repo {
     }
 
     fn diff(&self, base: &[&str], paths: &[String]) -> Result<String, DiffFailed> {
-        // Filters come from filesystem paths and may contain Git pattern characters.
         let mut args = vec!["--literal-pathspecs".to_owned()];
         args.extend(base.iter().map(|arg| (*arg).to_owned()));
         args.extend(
@@ -1186,7 +1124,6 @@ impl Repo {
         self.git_text(&refs)
     }
 
-    /// Text for files Git doesn't track yet, made into new-file patches.
     fn untracked_patch(&self, paths: &[String]) -> Result<String, DiffFailed> {
         let mut args = vec![
             "--literal-pathspecs",
@@ -1289,7 +1226,6 @@ impl Repo {
     }
 }
 
-/// Adds a new-file patch for `path`, which Git doesn't track yet.
 fn synth_untracked(root: &Path, path: &str, patch: &mut String) {
     let full = root.join(path);
     let Ok(metadata) = std::fs::symlink_metadata(&full) else {
@@ -1297,8 +1233,6 @@ fn synth_untracked(root: &Path, path: &str, patch: &mut String) {
     };
     let old = quote_path(&format!("a/{path}"));
     let new = quote_path(&format!("b/{path}"));
-    // Git sees the link target as the file's content. Reading the target file
-    // could bring in unrelated contents from outside the working tree.
     if metadata.is_symlink() {
         if let Ok(target) = std::fs::read_link(&full) {
             let _ = writeln!(patch, "diff --git {old} {new}");
@@ -1312,9 +1246,6 @@ fn synth_untracked(root: &Path, path: &str, patch: &mut String) {
     }
     let _ = writeln!(patch, "diff --git {old} {new}");
     let _ = writeln!(patch, "new file mode 100644");
-    // Git leaves untracked files unhashed, so leaf stamps a binary or
-    // too-large one itself, and a viewed mark then lapses when it changes:
-    // by its content, or for a file too large to read, its size and time.
     if metadata.len() > MAX_UNTRACKED_BYTES {
         let modified = metadata
             .modified()
@@ -1360,7 +1291,6 @@ fn synth_added_lines(text: &str, patch: &mut String) {
     }
 }
 
-/// Quotes a path the way Git does when it contains awkward bytes.
 pub(crate) fn quote_path(path: &str) -> String {
     if !path
         .chars()
@@ -1386,20 +1316,13 @@ pub(crate) fn quote_path(path: &str) -> String {
     out
 }
 
-/// Where a diff comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
-    /// The working tree against the last commit, including untracked files.
     Working,
-    /// The index against the last commit.
     Staged,
-    /// The working tree against this branch's merge base.
     Branch { base: Option<String> },
-    /// Any revision or range Git understands.
     Range { spec: String },
-    /// A `.diff` or `.patch` file.
     Patch { path: PathBuf },
-    /// A GitHub pull request, commit or compare page.
     Github { url: String },
 }
 
@@ -1422,7 +1345,6 @@ impl Origin {
     }
 }
 
-/// A diff to open, and the repository and paths it applies to.
 #[derive(Debug, Clone)]
 pub struct Request {
     pub origin: Origin,
@@ -1443,7 +1365,6 @@ impl Request {
         self.origin.label()
     }
 
-    /// The same local changes seen the other way: branch, or working tree.
     pub fn other_side(&self) -> Option<Request> {
         let origin = match &self.origin {
             Origin::Working | Origin::Staged => Origin::Branch { base: None },
@@ -1457,8 +1378,6 @@ impl Request {
         })
     }
 
-    /// A GitHub patch already fetched, ready to show; keeping the patch lets
-    /// it be shown again without asking GitHub.
     pub fn github(&self, patch: String, resource: github::Resource) -> Loaded {
         let label = resource.label();
         Loaded {
@@ -1544,11 +1463,9 @@ impl Request {
     }
 }
 
-/// A patch ready to show, with where it came from and what it belongs to.
 pub struct Loaded {
     pub diff: Diff,
     pub title: String,
-    /// The key saved comments hang off.
     pub key: String,
     pub label: String,
     pub request: Request,
@@ -1947,34 +1864,29 @@ new file mode 100644
         repo.jj_text(&["bookmark", "create", "main", "-r", "@-"])
             .unwrap();
 
-        // Working-copy edits + newly created file.
         std::fs::write(&tracked, "after\n").unwrap();
         std::fs::write(repo.root.join("added.txt"), "hello\n").unwrap();
 
         let working = Diff::parse(repo.working_patch(&[]).unwrap());
         assert_eq!(working.files().len(), 2);
 
-        // Path filtering (both file and directory).
         for path in ["a", "a/tracked.txt"] {
             let filtered = Diff::parse(repo.working_patch(&[path.to_owned()]).unwrap());
             assert_eq!(filtered.files().len(), 1);
             assert_eq!(filtered.files()[0].path(), "a/tracked.txt");
         }
 
-        // Revision diff (`@-`) and rev resolution (`has_rev`).
         assert!(repo.has_rev("@-"));
         assert!(!repo.has_rev("no-such-bookmark-xyz"));
         let parent = Diff::parse(repo.range_patch("@-", &[]).unwrap());
         assert_eq!(parent.files().len(), 1);
         assert_eq!(parent.files()[0].path(), "a/tracked.txt");
 
-        // Branch diff against `main` bookmark.
         let (branch_raw, base) = repo.branch_patch(None, &[]).unwrap();
         assert_eq!(base, "main");
         let branch = Diff::parse(branch_raw);
         assert_eq!(branch.files().len(), 2);
 
-        // Staging area is explicitly unsupported in Jujutsu.
         assert!(matches!(repo.staged_patch(&[]), Err(DiffFailed::NoStaging)));
     }
 

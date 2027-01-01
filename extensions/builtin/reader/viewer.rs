@@ -1,5 +1,3 @@
-//! The reader: pages on screen, keys, mouse selection, highlights and figures.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -63,26 +61,20 @@ mod terminalquery;
 pub(crate) use terminalquery::{query_color_scheme, query_terminal};
 
 const SPEECH_SENTENCE_REWIND: usize = 76;
-/// Windows at least this big show one page per screen; smaller ones scroll.
 const PAGED_MIN_WIDTH: u16 = 100;
-/// Columns `<` and `>` take from or add to the reading column.
 const WIDTH_STEP: u16 = 8;
 const IMAGE_KEY_STEP: i32 = 4;
-/// The narrowest column `<` goes to.
 const MIN_WIDTH: u16 = 20;
 const OUTLINE_COLUMNS: u16 = 32;
 const OUTLINE_MIN_SCREEN: u16 = OUTLINE_COLUMNS + MIN_WIDTH + 4;
 
-/// How wide the reading column is asked to be, before the screen limits it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReadingWidth {
     Columns(u16),
-    /// As wide as the screen allows.
     Fit,
 }
 
 impl ReadingWidth {
-    /// The column width this asks for on a screen with `room` columns to spare.
     fn within(self, room: u16) -> u16 {
         match self {
             ReadingWidth::Columns(columns) => columns.min(room),
@@ -92,46 +84,27 @@ impl ReadingWidth {
     }
 }
 const PAGED_MIN_HEIGHT: u16 = 24;
-/// The footer line with a blank row above and below it.
 const FOOTER_ROWS: u16 = 3;
-/// Rows one turn of the mouse wheel scrolls.
 const WHEEL_STEP: isize = 3;
-/// Ink for painted images when the terminal doesn't report its text color.
 pub(crate) const FALLBACK_INK: Rgb = [220, 220, 220];
-/// Paper under diagrams when the terminal doesn't report its background.
 pub(crate) const FALLBACK_PAPER: Rgb = [30, 30, 30];
-/// Laid-out pages kept on each side of the one being read.
 const KEPT_PAGES: usize = 4;
-/// How much of a page's first line names its bookmark.
 const BOOKMARK_LABEL_CHARS: usize = 48;
-/// How much text to look for when an edited page is reopened from history.
 const HISTORY_ANCHOR_CHARS: usize = 48;
-/// How long a search reads pages before the screen is drawn and keys are read again.
 const SEARCH_SLICE: Duration = Duration::from_millis(30);
-/// How often the word read aloud is checked: fast enough that the mark
-/// keeps up with the voice at 4×.
 const NARRATION_TICK: Duration = Duration::from_millis(15);
 
-/// Ink is drawn over figures.
 const INK_LAYER: i32 = 1;
-/// How close, in cells, the eraser has to pass to a stroke to take it.
 const ERASER_REACH: f32 = 0.7;
-/// How close, in cells, a click has to be to a stroke to pick it up.
 const PICK_REACH: f32 = 1.0;
-/// A picked stroke's frame is drawn over all ink.
 const FRAME_LAYER: i32 = 2;
-/// How much `+` grows a picked stroke, and `-` shrinks it.
 const GROW: f32 = 1.15;
 
 const SELECTION: Color = Color::Indexed(8);
-// Dark ink on the light marker colors reads the same on light and dark themes.
 const MARK_INK: Color = Color::Rgb(20, 20, 20);
-/// Search matches in light orange, the one the reader is on in a deeper orange.
 const FOUND: Color = Color::Rgb(255, 196, 140);
 const FOUND_HERE: Color = Color::Rgb(255, 128, 48);
 
-/// `Paged` shows one source page per screen; `Scroll` stacks every page in
-/// one column with the page number between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Paged,
@@ -237,7 +210,6 @@ impl PageLayout {
         })
     }
 
-    /// Rows containing text ranges, indexed once for the blocks on this page.
     fn blocks(&self) -> impl Iterator<Item = (BlockId, &[char], usize)> {
         let mut segments: Vec<_> = self
             .laid
@@ -288,7 +260,6 @@ impl Place {
                 return ((row + prefix) as isize - screen).max(0) as usize;
             }
         }
-        // If the structure changed, use text that occurs exactly once.
         let mut unique = HashMap::new();
         for (_, text, row) in blocks {
             unique
@@ -305,7 +276,6 @@ impl Place {
     }
 }
 
-/// A place in a document, with a text anchor in case the page changes or reflows.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Viewport {
     page: usize,
@@ -333,7 +303,6 @@ struct PicturePosition {
     rows: u16,
 }
 
-/// A picture uploaded to kitty, and the width in pixels it was drawn at.
 struct Canvas {
     href: String,
     mode: ImageMode,
@@ -379,7 +348,6 @@ struct ReadingLocation {
     viewport: Viewport,
 }
 
-/// Places reached through reader navigation in the current open session.
 #[derive(Debug, Default)]
 pub(crate) struct ReaderHistory {
     back: VecDeque<ReadingLocation>,
@@ -402,14 +370,10 @@ impl ReaderHistory {
     }
 }
 
-/// What floats over the text: nothing, the key list, the go-to-page box,
-/// the find box with what's typed so far, the question for an agent, or the
-/// bookmark list with the one picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Dialog {
     None,
     Help,
-    /// How to highlight, pick colors and draw.
     Guide,
     Goto {
         digits: String,
@@ -423,7 +387,6 @@ enum Dialog {
         selected: usize,
         submitted: bool,
     },
-    /// A question about `passage`, the selection copied when the box opened.
     Ask {
         typed: TextBox,
         passage: String,
@@ -432,17 +395,13 @@ enum Dialog {
     Bookmarks {
         selected: usize,
     },
-    /// The voices to read aloud with, filtered by what's typed.
-    /// `selected` is the row moved to; until then, the voice reading now.
     Voices {
         typed: TextBox,
         selected: Option<usize>,
     },
-    /// The tree stays in `outline`; this only holds the keys.
     Outline,
 }
 
-/// Which way to move through pages or history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Direction {
     Forward,
@@ -455,7 +414,6 @@ struct PendingDocs {
 }
 
 impl Direction {
-    /// The page looked at `step` pages on from `from`, wrapping round the end.
     fn page(self, from: usize, step: usize, pages: usize) -> usize {
         match self {
             Direction::Forward => (from + step) % pages,
@@ -464,7 +422,6 @@ impl Direction {
     }
 }
 
-/// Where the query was found: characters `start..end` of a page's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Match {
     page: usize,
@@ -472,12 +429,8 @@ struct Match {
     end: usize,
 }
 
-/// How far a search has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seek {
-    /// Reading pages for the next match. Matches on `from`'s page count from
-    /// its offset on (or, going back, before it); `step` pages have been read.
-    /// The search wraps round, ending on the part of `from`'s page it skipped.
     Seeking {
         direction: Direction,
         from: TextPos,
@@ -494,7 +447,6 @@ struct Search {
 
 type PageMatches = Rc<Vec<(usize, usize)>>;
 
-/// Finds visible text and reports matches in the original page offsets.
 fn page_matches(query: &Query, laid: &Laid) -> Vec<(usize, usize)> {
     if laid.hidden_link_urls.is_empty() {
         return query.matches(&laid.text);
@@ -523,7 +475,6 @@ fn page_matches(query: &Query, laid: &Laid) -> Vec<(usize, usize)> {
     found
 }
 
-/// A place in a page's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct TextPos {
     page: usize,
@@ -546,8 +497,6 @@ impl Selection {
     }
 }
 
-/// What dragging the mouse does: select text, draw, rub strokes out, or
-/// pick a stroke up to move and resize it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Select,
@@ -556,14 +505,12 @@ enum Tool {
     Move,
 }
 
-/// A stroke, and the serial its drawn images are kept under.
 #[derive(Debug, Clone, PartialEq)]
 struct Inked {
     serial: u64,
     stroke: Stroke,
 }
 
-/// What the mouse button held down is doing.
 #[derive(Debug, Clone, PartialEq)]
 enum Drag {
     Idle,
@@ -574,26 +521,19 @@ enum Drag {
         y: u16,
     },
     Inking(Inked),
-    /// `erased` once a stroke has gone, so letting go saves.
     Erasing {
         erased: bool,
     },
-    /// Carrying the picked stroke: `from` is the cell the mouse took hold
-    /// at, `original` the stroke as it was then.
     Moving {
         from: (u16, u16),
         original: Stroke,
     },
-    /// Stretching the picked stroke by one corner of its frame.
     Resizing {
         corner: Corner,
         original: Stroke,
     },
 }
 
-/// A stroke's image as drawn: which stroke, how far it had got, the cells
-/// of it on screen, measured from its anchor, and whether it's the stroke
-/// or the frame round it when picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct InkKey {
     serial: u64,
@@ -608,13 +548,11 @@ enum Remote {
     Failed,
 }
 
-/// A figure slice ready to draw.
 enum Drawn {
     Kitty(kitty::Image),
     Protocol(Protocol),
 }
 
-/// A figure drawn for one image mode and one visible slice of its rows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ProtocolKey {
     href: String,
@@ -648,14 +586,11 @@ impl AnchorTarget {
     }
 }
 
-/// What is marked on a row besides its own styling: the selection, the
-/// search's matches on its page, and the match the reader is on.
 #[derive(Clone, Copy)]
 struct Marks<'a> {
     selection: Option<(TextPos, TextPos)>,
     found: &'a [(usize, usize)],
     here: Option<Match>,
-    /// The word being read aloud.
     said: Option<Said>,
 }
 
@@ -713,74 +648,51 @@ impl Marks<'_> {
     }
 }
 
-/// What a row on screen shows.
 #[derive(Debug, Clone, Copy)]
 struct ScreenRow {
     page: usize,
     row: usize,
 }
 
-/// Hears the full set of highlights after each change.
 pub type HighlightsListener = Box<dyn FnMut(&[Highlight])>;
 
-/// Opens a web link outside leaf.
 type UrlOpener = Box<dyn Fn(&str) -> io::Result<()>>;
 pub type BookmarksListener = Box<dyn FnMut(&[Bookmark])>;
 pub type StrokesListener = Box<dyn FnMut(&[Stroke])>;
 
 pub struct ViewerOptions {
     pub max_text_width: u16,
-    /// Tallest an inline figure or equation gets, in rows.
     pub max_image_rows: u16,
     pub colorful_markdown: bool,
     pub hide_link_urls: bool,
-    /// The engine from `[translate]`, if configured.
     pub translate: Option<translate::Engine>,
-    /// The keys the reader answers to, as `[keys.reader]` sets them.
     pub keys: KeysConfig,
-    /// The outline sidebar's width when it first opens, as `[outline] width` sets it.
     pub outline_width: u16,
-    /// For paged documents, where reading resumes (1-based).
     pub start_page: Option<usize>,
     pub image_mode: ImageMode,
     pub highlights: Vec<Highlight>,
     pub(crate) on_first_draw: Option<Box<dyn FnOnce() -> io::Result<()>>>,
-    /// Hears each page the reader settles on (1-based).
     pub on_page: Box<dyn FnMut(Progress)>,
-    /// For documents without pages, where reading resumes: a place in the page text.
     pub start_anchor: Option<usize>,
     pub(crate) start_heading: Option<String>,
-    /// A session history position takes precedence over saved reading progress.
     pub(crate) start_viewport: Option<Viewport>,
     pub(crate) start_notice: Option<String>,
-    /// Hears the place in a document without pages as each percent goes by, and on quitting.
     pub on_scroll: Box<dyn FnMut(Scroll)>,
     pub on_image_mode: Box<dyn FnMut(ImageMode)>,
-    /// Hears every highlight there is, each time one is added or cleared.
     pub on_highlights: HighlightsListener,
-    /// Marked pages or text positions, in document order.
     pub bookmarks: Vec<Bookmark>,
-    /// Hears every bookmark there is, each time one is added or removed.
     pub on_bookmarks: BookmarksListener,
-    /// Ink drawn on the document, oldest first.
     pub strokes: Vec<Stroke>,
-    /// Hears every stroke there is, each time one is drawn or erased.
     pub on_strokes: StrokesListener,
-    /// The voice that reads aloud, by its service name.
     pub voice: String,
-    /// How fast it reads, 1.0 being normal.
     pub speed: f32,
     pub on_voice: Box<dyn FnMut(&str)>,
     pub on_speed: Box<dyn FnMut(f32)>,
-    /// Whether the note that the translate command may send text out was shown before.
     pub translate_noted: bool,
     pub on_translate_noted: Box<dyn FnMut()>,
-    /// Where speech comes from and goes.
     pub speech: Backend,
-    /// Path or URL this document was opened from, when leaf knows it.
     pub source: Option<String>,
     pub docs: Option<Guide>,
-    /// Original filesystem path, which may differ from the progress key.
     pub picture_path: Option<PathBuf>,
     pub watch: Option<Watch>,
 }
@@ -835,39 +747,25 @@ pub struct App {
     font_notice: Option<String>,
     font_cell: (u16, u16),
     font_images: HashMap<(u64, u16, u16), (Vec<Paint>, kitty::Image)>,
-    /// Column width pages are laid out at.
     width: u16,
-    /// Starts at the configured width; `<`, `>` and `=` change it.
     reading_width: ReadingWidth,
-    /// Columns the last frame left for the reading column; unbounded before it.
     room: u16,
-    /// How wide the outline's sidebar is asked to be; `<` and `>` change it for the session.
     outline_columns: u16,
-    /// The columns the last frame gave the sidebar, 0 when it isn't shown.
     beside: u16,
-    /// The terminal's width, from the last frame or a resize since; unbounded before either.
     screen_width: u16,
-    /// Set by a resize: the next frame clears the screen and draws every cell.
     repaint: bool,
     laid: HashMap<usize, PageLayout>,
     mode: Mode,
-    /// The page being read: in paged mode the one shown, when scrolling the one at the top.
     current: usize,
-    /// Rows of the current page scrolled past.
     offset: usize,
-    /// Rows the text area shows.
     view_height: u16,
-    /// Picture and original page zoom, in steps relative to the default size.
     image_zoom: i32,
     terminal_zoom: f64,
     image_window: Option<WindowSize>,
     picture_position: Option<PicturePosition>,
-    /// Horizontal pan in cells relative to the center of a wide image.
     image_pan: i32,
     image_mode: ImageMode,
-    /// How an office document is shown (`o` switches); `None` for other documents.
     shown_as: Option<crate::doc::Look>,
-    /// Original, translated or both (`w` goes round).
     translation: translate::Mode,
     translator: Option<translate::Translator>,
     translation_notice: Option<String>,
@@ -876,24 +774,15 @@ pub struct App {
     pending_narration: Option<(Spot, TextAnchor)>,
     ink: Option<Rgb>,
     paper: Option<Rgb>,
-    /// The theme and the UI setting, followed while the document is open.
     look: Look,
-    /// This version's notes, up once after an update until OK.
     news: Option<News>,
-    /// Time spent reading, for the home screen's heat map.
     clock: usage::Clock,
     highlights: Vec<Highlight>,
-    /// The color new highlights and ink come in.
     hue: Hue,
-    /// A word in the footer about the last key, gone at the next one.
     notice: Option<String>,
     agents_enabled: bool,
-    /// Where a question about a selection is sent. Tests stand in for the
-    /// agent pane; otherwise leaf finds one in this Rex session.
     ask: Option<Box<dyn FnMut(&str) -> Result<Agent, AgentFailed>>>,
-    /// Opens a web link from the page. Tests stand in for the browser.
     open_url: UrlOpener,
-    /// A command from Rex's command palette, being typed in after F12.
     rex_command: Option<String>,
     bookmarks: Vec<Bookmark>,
     outline: Option<OpenOutline>,
@@ -901,30 +790,21 @@ pub struct App {
     tool: Tool,
     drag: Drag,
     strokes: Vec<Inked>,
-    /// The serial the next stroke gets.
     next_serial: u64,
-    /// Strokes' images the terminal holds, for the parts of them on screen.
     ink_drawn: HashMap<InkKey, kitty::Image>,
-    /// The serial of the stroke picked up with the move tool.
     picked: Option<u64>,
     dialog: Dialog,
     remote: HashMap<String, Remote>,
     fetched_tx: mpsc::Sender<(String, Option<RgbaImage>)>,
     fetched_rx: mpsc::Receiver<(String, Option<RgbaImage>)>,
-    /// Figures' pixels while on screen; `None` for one that can't be decoded, so it isn't tried again each draw.
     pixels: HashMap<(String, ImageMode), Option<Rc<RgbaImage>>>,
     protocols: HashMap<ProtocolKey, Drawn>,
-    /// Set when kitty images are placed directly instead of through ratatui-image.
     kitty: Option<Kitty>,
-    /// The kitty images the last draw wants on screen.
     placements: Vec<(kitty::Image, Rect)>,
-    /// A standalone picture held by the terminal, which zoom and pan crop.
     canvas: Option<Canvas>,
-    /// The text column on screen, and what each of its rows shows, as last drawn.
     column: Rect,
     screen: Vec<Option<ScreenRow>>,
     reported: Option<Progress>,
-    /// A source offset survives reflow; a wrapped row number does not.
     anchor: Option<PendingAnchor>,
     reported_scroll: Option<Scroll>,
     copy: Option<String>,
@@ -932,19 +812,13 @@ pub struct App {
     search: Option<Search>,
     pending_docs: Option<PendingDocs>,
     narrator: Narrator,
-    /// Whether the screen keeps the word being read aloud in view. Scrolling
-    /// away lets it go; it picks up again once the word is back on screen.
     follow: bool,
     watch: Option<Watch>,
-    /// For a picture file with others beside it: its place among them and how many there are.
     folder: Option<(usize, usize)>,
-    /// A request to open another document, once the reader has closed.
     go: Option<Go>,
     quit: bool,
 }
 
-/// The row picked in the voice list: the one moved to, or else the voice
-/// reading now when nothing's typed, or the best match when something is.
 fn picked_voice(
     ranked: &[&edge::Voice],
     current: &str,
@@ -963,8 +837,6 @@ fn char_width(c: char) -> u16 {
     c.width().unwrap_or(0) as u16
 }
 
-/// Where the ink's corner goes when a frame's `corner` handle is dragged to
-/// `p`: the frame stands off the ink, so the handle sits that far outside it.
 fn handle_to_ink(corner: Corner, p: Point) -> Point {
     let (sx, sy) = match corner {
         Corner::TopLeft => (1.0, 1.0),
@@ -1157,7 +1029,6 @@ impl App {
         self.laid.clear();
     }
 
-    /// Where a picture file sits among the pictures in its folder, if it has company.
     fn folder_place(doc: &Doc, source: Option<&Path>) -> Option<(usize, usize)> {
         let path = source?;
         if doc.page_count.is_some() || !picture::is_picture(path) || !path.is_file() {
@@ -1168,9 +1039,6 @@ impl App {
         (all.len() > 1).then_some((here + 1, all.len()))
     }
 
-    /// Turns a page forward or back. On a picture file it moves to the next or
-    /// previous picture in the folder instead: the reader closes and `main`
-    /// opens that one, so each picture keeps its own place, ink and bookmarks.
     fn turn(&mut self, forward: bool) {
         if self.folder.is_some() {
             let step = if forward { 1 } else { -1 };
@@ -1185,7 +1053,6 @@ impl App {
         }
     }
 
-    /// Reads the watched file again once a change to it has settled.
     fn reload(&mut self) -> bool {
         if self.selection.is_some() || self.overlaying() || !matches!(self.drag, Drag::Idle) {
             return false;
@@ -1207,7 +1074,6 @@ impl App {
         if let Some(translator) = &self.translator {
             translator.cancel();
         }
-        // Figure indices belong to the old document. Keep the current row instead.
         if self
             .anchor
             .is_some_and(|anchor| matches!(anchor.target, AnchorTarget::Figure { .. }))
@@ -1261,7 +1127,6 @@ impl App {
                     },
                 };
                 let base = if self.doc.source.is_picture() {
-                    // Leave the reader's top padding and the row after the picture.
                     let rows = self.view_height.saturating_sub(2).max(1);
                     let fit = f64::from(rows) * f64::from(cell.1.max(1)) * f64::from(pixels.0)
                         / (f64::from(cell.0.max(1)) * f64::from(pixels.1.max(1)));
@@ -1269,8 +1134,6 @@ impl App {
                 } else if size.kind == render::ImageKind::Page
                     && (self.image_zoom != 0 || self.terminal_zoom != 1.0)
                 {
-                    // The original page's default width is measured in the cells
-                    // from before the terminal changed font size.
                     let room = (f64::from(self.room) * self.terminal_zoom).round() as u16;
                     let width = self.reading_width.within(room);
                     Some(render::image_cells(width, size, cell, u16::MAX).0)
@@ -1373,7 +1236,6 @@ impl App {
         }
     }
 
-    /// Rows above a page's text: top padding, or the page number between pages when scrolling.
     fn prefix(&self, page: usize) -> usize {
         if self.mode == Mode::Scroll && page > 0 && self.doc.page_count.is_some() {
             3
@@ -1384,7 +1246,6 @@ impl App {
 
     fn height(&mut self, page: usize) -> usize {
         let laid = self.laid(page);
-        // A page with nothing on it says so.
         self.prefix(page) + laid.rows.len().max(if self.blank(page) { 3 } else { 0 })
     }
 
@@ -1397,13 +1258,11 @@ impl App {
         self.view_height as usize
     }
 
-    /// Furthest the current page scrolls in paged mode.
     fn max_offset(&mut self) -> usize {
         let height = self.height(self.current);
         height.saturating_sub(self.view())
     }
 
-    /// Rows from the top of the screen to the end of the document, counting up to a screen's worth.
     fn rows_to_end(&mut self) -> usize {
         let mut rows = self.height(self.current).saturating_sub(self.offset);
         let mut page = self.current + 1;
@@ -1421,7 +1280,6 @@ impl App {
         }
     }
 
-    /// Scrolls by `delta` rows; paged mode stays on its page.
     fn scroll_by(&mut self, delta: isize) {
         self.anchor = None;
         match self.mode {
@@ -1450,7 +1308,6 @@ impl App {
         }
     }
 
-    /// When scrolling, the end of the document stops at the bottom of the screen.
     fn clamp_end(&mut self) {
         let rows = self.rows_to_end();
         if rows < self.view() && (self.current > 0 || self.offset > 0) {
@@ -1474,7 +1331,6 @@ impl App {
         }
     }
 
-    /// The page the reader is on: at the very end, the last page, even if it starts below the top.
     fn reading(&mut self) -> usize {
         if self.mode == Mode::Scroll && self.at_bottom() {
             self.last()
@@ -1598,7 +1454,6 @@ impl App {
         }
     }
 
-    /// The place, and how the search is going.
     fn searched(&mut self) -> String {
         let place = self.place();
         let Some(search) = &self.search else {
@@ -1623,7 +1478,6 @@ impl App {
         }
     }
 
-    /// Where the reader is: the page and how far through, or how far down a page-less document.
     fn place(&mut self) -> String {
         match self.doc.page_count {
             None => {
@@ -1658,7 +1512,6 @@ impl App {
         }
     }
 
-    /// How far down a page-less document the screen is.
     fn scrolled(&mut self) -> usize {
         let max = self.height(0).saturating_sub(self.view());
         (self.offset * 100).checked_div(max).unwrap_or(100)
@@ -1688,7 +1541,6 @@ impl App {
             .unwrap_or_else(|| self.laid(self.current).text.len())
     }
 
-    /// Current viewport measured in the source layout for persisted locations.
     fn source_viewport(&mut self) -> (Rc<Laid>, usize) {
         if self.translation == translate::Mode::Original {
             return (self.laid(self.current), self.offset);
@@ -1829,8 +1681,6 @@ impl App {
         }
     }
 
-    /// Cell-size changes reflow figures even on paged documents. Figure rows
-    /// have no text offsets, so use the figure's order on the page.
     fn hold_image_anchor(&mut self) {
         if self.anchor.is_some() || self.doc.source.is_picture() {
             return;
@@ -1878,10 +1728,7 @@ impl App {
         }
     }
 
-    /// Reports the place in a page-less document when its percent changes, or
-    /// on `settling` (quitting) whenever it moved at all.
     fn report_scroll(&mut self, settling: bool) {
-        // The place is saved as an offset into the document's own text, which a translation isn't.
         if self.translation != translate::Mode::Original {
             return;
         }
@@ -1913,7 +1760,6 @@ impl App {
         }
     }
 
-    /// Lets go of laid-out pages and pixels far from the reader.
     fn prune(&mut self) {
         let (from, to) = (
             self.current.saturating_sub(KEPT_PAGES),
@@ -1934,7 +1780,6 @@ impl App {
         arrived
     }
 
-    /// The highlights to paint: none while a translation is shown.
     fn shown_highlights(&self) -> &[Highlight] {
         match self.translation {
             translate::Mode::Original => &self.highlights,
@@ -1949,8 +1794,6 @@ impl App {
             || self.options.docs.as_ref().is_some_and(Guide::loading)
     }
 
-    /// Images and translations can arrive on the same tick. Capture the
-    /// viewport from the cached layout before invalidating it for either.
     fn receive_layout_updates(&mut self) -> bool {
         let images = self.receive_images();
         let mut pages = self
@@ -1993,7 +1836,6 @@ impl App {
         if !pages.is_empty() {
             self.retain_protocols(|_| false);
         }
-        // An open Ask already owns its exact selection and context.
         if self.selection.is_some_and(|selection| {
             let (start, end) = selection.range();
             pages
@@ -2079,7 +1921,6 @@ impl App {
             .get_or_insert_with(|| query_color(11).unwrap_or(FALLBACK_PAPER))
     }
 
-    /// The pixels of a figure in the current image mode, decoding or fetching as needed.
     fn figure_pixels(&mut self, href: &str, cols: u16) -> Option<Rc<RgbaImage>> {
         let key = (href.to_owned(), self.image_mode);
         if let Some(pixels) = self.pixels.get(&key) {
@@ -2088,11 +1929,9 @@ impl App {
         self.render_figure(href, u32::from(cols) * u32::from(self.image_cell().0))
     }
 
-    /// A figure's pixels drawn `width` pixels wide, replacing any it had.
     fn render_figure(&mut self, href: &str, width: u32) -> Option<Rc<RgbaImage>> {
         let key = (href.to_owned(), self.image_mode);
         let original = match Doc::image_ref(href) {
-            // The source draws this image in the terminal colors.
             ImageRef::Embedded(id) if self.doc.source.is_themed_image(id) => {
                 let (ink, paper) = (self.ink(), self.paper());
                 let pixels = self.doc.source.draw(id, width, ink, paper).map(Rc::new);
@@ -2131,8 +1970,6 @@ impl App {
         Some(pixels)
     }
 
-    // -----------------------------------------------------------------------
-    // Drawing.
 
     pub fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
@@ -2178,8 +2015,6 @@ impl App {
         {
             self.hold_anchor();
             self.hold_picture_position();
-            // Paged and scrolled count rows differently, so a switch, such as the sidebar
-            // opening, keeps the text read at the top rather than the page's start.
             if mode != self.mode && self.width > 0 && self.anchor.is_none() {
                 self.anchor = Some(PendingAnchor {
                     page: self.current,
@@ -2216,7 +2051,6 @@ impl App {
         } else if let Some(anchor) = anchor {
             self.restore_anchor(anchor);
         }
-        // Keep the restored position if the local heading is missing.
         if let Some(tag) = self.options.start_heading.take() {
             self.jump_to_topic(Jump::Heading(tag));
         }
@@ -2238,7 +2072,6 @@ impl App {
         let screen = self.visible_rows();
         self.screen = screen;
         self.request_visible_translations();
-        // The text also moves without a key: by a reload, or a followed link.
         self.sync_outline();
         let ink = self.look.ink();
         if let Some(ink) = ink {
@@ -2267,7 +2100,6 @@ impl App {
             self.draw_outline_side(f, Rect::new(area.x, area.y, beside, self.view_height));
         }
 
-        // The footer sits on a bar that dissolves up into the page.
         if let (true, Some(ink)) = (area.height >= FOOTER_ROWS, ink) {
             let bar = Rect {
                 y: area.bottom() - 2,
@@ -2313,7 +2145,6 @@ impl App {
             Dialog::Outline => self.draw_outline_window(f, area),
         };
         let news = self.news.as_mut().map(|news| news.draw(f, ink));
-        // Kitty images sit above the text, so any under a panel would hide it.
         let mut cuts = Vec::new();
         if let Some(panel) = panel {
             if let Some(ink) = ink {
@@ -2388,7 +2219,6 @@ impl App {
         found
     }
 
-    /// Every match of the search on the pages on screen.
     fn matches_on(&mut self, screen: &[Option<ScreenRow>]) -> HashMap<usize, PageMatches> {
         let Some(query) = self.search.as_ref().map(|s| s.query.clone()) else {
             return HashMap::new();
@@ -2606,7 +2436,6 @@ impl App {
         }
     }
 
-    /// Draws the visible part of each figure on screen.
     fn draw_figures(&mut self, f: &mut Frame, screen: &[Option<ScreenRow>]) {
         let mut used: HashSet<ProtocolKey> = HashSet::new();
         let mut pixels_used: HashSet<(String, ImageMode)> = HashSet::new();
@@ -2674,7 +2503,6 @@ impl App {
                 let pixels = self.figure_pixels(&figure.href, figure.cols);
                 pixels_used.insert((figure.href.clone(), self.image_mode));
                 let Some(pixels) = pixels else {
-                    // An image still downloading shows a moving field in its place.
                     let arriving = matches!(
                         Doc::image_ref(&figure.href),
                         ImageRef::Remote(url) if matches!(self.remote.get(url), Some(Remote::Loading))
@@ -2700,7 +2528,6 @@ impl App {
                     visible_cols: cols,
                 };
                 if !self.protocols.contains_key(&key) {
-                    // Crop before uploading so the terminal only draws the visible cells.
                     let (w, h) = pixels.dimensions();
                     let pixel_at = |pixels: u32, at: u16, cells: u16| {
                         (u64::from(pixels) * u64::from(at) / u64::from(cells)) as u32
@@ -2711,7 +2538,6 @@ impl App {
                     let y1 = pixel_at(h, to, figure.rows).max(y0 + 1);
                     let slice =
                         image::imageops::crop_imm(pixels.as_ref(), x0, y0, x1 - x0, y1 - y0);
-                    // Protocols never scale an image up, so it's sized to fill its cells first.
                     let (cell_width, cell_height) = self.image_cell();
                     let (box_w, box_h) = (
                         f32::from(cols) * f32::from(cell_width),
@@ -2722,10 +2548,6 @@ impl App {
                     let page_image = matches!(Doc::image_ref(&figure.href),
                         ImageRef::Embedded(id) if self.doc.source.is_page(id));
                     let fitted = if clipped && (self.doc.source.is_picture() || page_image) {
-                        // Fit the crop's exact size rather than its whole pixels: a
-                        // tiny raster rounds several cells to the same source pixel.
-                        // The figure's rows are rounded, so filling the cell box
-                        // would stretch a wide picture.
                         let exact_w = w as f32 * f32::from(cols) / f32::from(figure.cols);
                         let exact_h = h as f32 * f32::from(to - from) / f32::from(figure.rows);
                         let scale = (box_w / exact_w).min(box_h / exact_h);
@@ -2745,8 +2567,6 @@ impl App {
                             let is_math = matches!(Doc::image_ref(&figure.href),
                                 ImageRef::Embedded(id) if crate::math::source(id).is_some());
                             if is_math {
-                                // Kitty stretches an image to its full cell rectangle.
-                                // Pad the equation so glyphs keep their proportions.
                                 let mut padded = RgbaImage::new(box_w as u32, box_h as u32);
                                 let x = padded.width().saturating_sub(slice.width()) / 2;
                                 let y = padded.height().saturating_sub(slice.height()) / 2;
@@ -2784,7 +2604,6 @@ impl App {
                     Drawn::Protocol(protocol) => protocol.size(),
                 };
                 let x = self.column.x + figure.x + cols.saturating_sub(size.width) / 2;
-                // A figure cut off at the top sits against the bottom of its visible rows.
                 let y = if from > 0 {
                     self.column.y + last_y as u16 + 1 - size.height.min(to - from)
                 } else {
@@ -2809,11 +2628,6 @@ impl App {
         self.pixels.retain(|key, _| pixels_used.contains(key));
     }
 
-    /// Shows the part of a standalone picture at `left` columns and `from`
-    /// rows into `figure` over `rect`. The picture goes to the terminal once,
-    /// at the smallest halving of its own size that still covers the figure,
-    /// and zoom and pan only change which of its pixels the placement shows.
-    /// Cropping and uploading on every scroll step made zooming lag.
     fn place_canvas(&mut self, figure: &render::Figure, rect: Rect, left: u16, from: u16) {
         let ImageRef::Embedded(id) = Doc::image_ref(&figure.href) else {
             return;
@@ -2877,9 +2691,6 @@ impl App {
         self.placements.push((image, rect));
     }
 
-    /// The redraw after a resize clears the screen, and kitty's placements with
-    /// it. Rex and Ghostty drop the uploaded figures too, so placing the old
-    /// ids again shows nothing: every figure and stroke is uploaded afresh.
     fn resized(&mut self, width: u16) {
         self.screen_width = width;
         self.repaint = true;
@@ -2903,7 +2714,6 @@ impl App {
             for (_, (_, image)) in self.font_images.drain() {
                 kitty.free(image);
             }
-            // The reset only takes placements down; this frees the pixels.
             if let Some(canvas) = self.canvas.take() {
                 kitty.free(canvas.image);
             }
@@ -2912,16 +2722,11 @@ impl App {
         self.retain_protocols(|_| false);
     }
 
-    /// Draws a frame. After a resize, the terminal may have dropped cells that
-    /// ratatui still counts as drawn: a pane that opens beside leaf and closes
-    /// before the next frame leaves the same size, so ratatui wouldn't clear.
     fn paint<B: ratatui::backend::Backend>(
         &mut self,
         terminal: &mut ratatui::Terminal<B>,
     ) -> Result<(), B::Error> {
         if std::mem::take(&mut self.repaint) {
-            // `Terminal::clear` would also ask the terminal where its cursor is
-            // and wait for the answer. Forgetting the last frame is enough.
             terminal
                 .backend_mut()
                 .clear_region(ratatui::backend::ClearType::All)?;
@@ -2931,7 +2736,6 @@ impl App {
         Ok(())
     }
 
-    /// Keeps the drawn figures `keep` accepts, freeing the terminal's copy of the rest.
     fn retain_protocols(&mut self, keep: impl Fn(&ProtocolKey) -> bool) {
         let kitty = &mut self.kitty;
         self.protocols.retain(|key, drawn| {
@@ -2943,7 +2747,6 @@ impl App {
         });
     }
 
-    /// The dither's tints, or `None` with the classic UI.
     fn tints(&self) -> Option<art::Ink> {
         self.look.ink()
     }
@@ -2988,7 +2791,6 @@ impl App {
         rect
     }
 
-    /// The keys as `[keys.reader]` binds them, so a rebound key shows here too.
     fn help_rows(&self) -> Vec<(String, &'static str)> {
         use ReaderAction as A;
         let paged = self.doc.page_count.is_some();
@@ -3135,14 +2937,12 @@ impl App {
             (keys(&[A::Guide]), "how to highlight and draw"),
             (keys(&[A::Help, A::Quit]), "help / quit"),
         ]);
-        // Last, so a short screen clips this hint and not `quit`.
         if self.translator.is_none() && crate::Feature::Translate.enabled() {
             rows.push((
                 keys(&[A::Translate]),
                 "translate (run leaf config translate first)",
             ));
         }
-        // An action left with no key has nothing to show.
         rows.retain(|(keys, _)| !keys.is_empty());
         rows
     }
@@ -3176,7 +2976,6 @@ impl App {
         Self::panel(f, area, self.tints(), "Keys", lines, width)
     }
 
-    /// How to mark up a document: highlights, colors, the pen and the eraser.
     fn draw_guide(&self, f: &mut Frame, area: Rect) -> Rect {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let dim = Style::default().fg(DIM);
@@ -3270,7 +3069,6 @@ impl App {
 
     fn draw_find(&self, f: &mut Frame, area: Rect, typed: &TextBox) -> Rect {
         let hint = "enter find · esc cancel";
-        // `panel` adds 8 cells around the text, so a long text is cut to the rest.
         let width = (hint.chars().count() as u16)
             .max(typed.text().width() as u16 + 1)
             .min(area.width.saturating_sub(8).max(2));
@@ -3376,17 +3174,13 @@ impl App {
             .map(|line| line.width())
             .max()
             .unwrap_or(0);
-        // `panel` adds 8 cells around the text, so the question wraps inside the rest.
         let width = (hint.chars().count() as u16)
             .max(preview.chars().count() as u16 + 2)
             .max(source.map_or(0, |url| url.width().min(68) as u16))
             .max(widest.min(64) as u16 + 1)
             .min(area.width.saturating_sub(8));
-        // The caret takes a cell of its own, which `width` already holds: it is one more than the widest line.
         let (question, caret) =
             wrap_question_at(&typed.with_caret('▏'), width as usize, typed.cursor());
-        // The preview, the hint, two blank rows and the panel's own 4 rows take 8 rows.
-        // When the question is taller than the rest, the lines up to the cursor's show.
         let rows = (area.height.saturating_sub(8 + u16::from(source.is_some())) as usize).max(1);
         let first = (caret + 1).saturating_sub(rows);
         let bold = Style::default().add_modifier(Modifier::BOLD);
@@ -3432,7 +3226,6 @@ impl App {
             ];
             return Self::panel(f, area, self.tints(), "Bookmarks", lines, 42);
         }
-        // As many as fit, keeping the picked one in view.
         let room = (area.height as usize).saturating_sub(8).max(1);
         let first = selected
             .saturating_sub(room - 1)
@@ -3476,8 +3269,6 @@ impl App {
         Self::panel(f, area, self.tints(), "Bookmarks", lines, width)
     }
 
-    /// The voice picker: a search box over every voice, or a word that
-    /// they're on their way. The list keeps its size as the search narrows it.
     fn draw_voices(
         &mut self,
         f: &mut Frame,
@@ -3519,7 +3310,6 @@ impl App {
         let first = picked
             .saturating_sub(room - 1)
             .min(ranked.len().saturating_sub(room));
-        // Sized for every voice, so the panel holds still while typing.
         let name_width = voices
             .iter()
             .map(|v| v.short().chars().count())
@@ -3579,8 +3369,6 @@ impl App {
         Self::panel(f, area, self.tints(), "Voice", lines, width)
     }
 
-    /// Typing in the voice picker searches; enter reads in the picked voice
-    /// from the word being read. While the list loads, only the search works.
     fn voices_key(&mut self, key: &KeyEvent, mut typed: TextBox, selected: Option<usize>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let current = self.narrator.voice().to_owned();
@@ -3628,7 +3416,6 @@ impl App {
         }
     }
 
-    /// Reads in `name` from now on, and remembers it for next time.
     fn use_voice(&mut self, name: String, short: &str) {
         (self.options.on_voice)(&name);
         let reading = self.narrator.active();
@@ -3641,7 +3428,6 @@ impl App {
         });
     }
 
-    /// Collects the command line Rex types after F12; enter carries it out.
     fn rex_key(&mut self, key: &KeyEvent, mut line: String) {
         match key.code {
             KeyCode::Enter => {
@@ -3657,7 +3443,6 @@ impl App {
         }
     }
 
-    /// Carries out what Rex's command palette asked for.
     fn obey_rex(&mut self, command: Result<Command, String>) {
         self.notice = None;
         {
@@ -3707,7 +3492,6 @@ impl App {
         }
     }
 
-    /// Opens the voice picker on the voice reading now.
     fn open_voices(&mut self) {
         self.narrator.prepare_voices();
         self.dialog = Dialog::Voices {
@@ -3716,11 +3500,7 @@ impl App {
         };
     }
 
-    // -----------------------------------------------------------------------
-    // Reading aloud.
 
-    /// Where the text on screen starts: the sentence the top line is in, if it
-    /// began just above.
     fn screen_top(&mut self) -> Spot {
         for slot in self.screen.clone().into_iter().flatten() {
             let prefix = self.prefix(slot.page);
@@ -3750,7 +3530,6 @@ impl App {
         }
     }
 
-    /// The screen row character `offset` of `page` is on, as last drawn.
     fn screen_row(&mut self, page: usize, offset: usize) -> Option<usize> {
         let row = self.laid(page).locate(offset).0 + self.prefix(page);
         self.screen
@@ -3758,7 +3537,6 @@ impl App {
             .position(|s| s.is_some_and(|s| s.page == page && s.row == row))
     }
 
-    /// Scrolls so character `offset` of `page` sits a third of the way down.
     fn show(&mut self, page: usize, offset: usize) {
         self.anchor = None;
         let row = self.laid(page).locate(offset).0 + self.prefix(page);
@@ -3773,16 +3551,11 @@ impl App {
         }
     }
 
-    /// `a`: reads aloud from the selection, from where reading stopped if
-    /// that's on screen, or from the top of the screen; while reading, pauses
-    /// and carries on.
     fn read_aloud(&mut self) {
         self.follow = true;
         if self.narrator.active() {
             return self.narrator.toggle();
         }
-        // A page drawn as designed is a picture, with no words to read, so
-        // reading aloud shows the words and starts at the top of the page.
         if self.shown_as == Some(crate::doc::Look::Original) {
             self.toggle_look();
             self.notice = Some("reading the text aloud; o shows the design again".into());
@@ -3815,8 +3588,6 @@ impl App {
         self.narrator.start(from);
     }
 
-    /// `,` and `.`: back to the start of this sentence (or the one before,
-    /// just after one starts), or on to the next.
     fn skip_sentence(&mut self, direction: Direction) {
         let Some(here) = self.narrator.here() else {
             return;
@@ -3848,7 +3619,6 @@ impl App {
             }
             Direction::Backward => {
                 let start = aloud::sentence_start(text, here.offset);
-                // Just into a sentence, back goes to the one before.
                 let words_in = text[start..here.offset.min(text.len())]
                     .iter()
                     .filter(|c| c.is_whitespace())
@@ -3900,7 +3670,6 @@ impl App {
         self.notice = Some(format!("speed {}", aloud::speed_label(speed)));
     }
 
-    /// Narration can turn a page even when the screen has never shown it.
     fn request_narration_page(&self, page: usize) -> bool {
         if self.translation != translate::Mode::Original
             && let Some(translator) = &self.translator
@@ -3912,14 +3681,11 @@ impl App {
         true
     }
 
-    /// Feeds the narrator text, takes in its speech, and keeps the word being
-    /// read in view. True when the screen should be drawn again.
     fn narrate(&mut self) -> bool {
         if !self.narrator.active() {
             self.pending_narration = None;
         }
         let pages = self.pages();
-        // A run of empty pages is crossed a few at a time, between keys.
         for _ in 0..8 {
             let Some((from, budget)) = self.narrator.wants() else {
                 break;
@@ -3959,7 +3725,6 @@ impl App {
             if y.is_some() {
                 self.follow = true;
             }
-            // Turn before the word reaches the very bottom, so the next line shows too.
             let near_bottom = |y: usize| self.view() > 6 && y + 2 >= self.view();
             if self.follow && y.is_none_or(near_bottom) {
                 self.show(said.page, said.start);
@@ -3968,8 +3733,6 @@ impl App {
         changed
     }
 
-    // -----------------------------------------------------------------------
-    // Bookmarks.
 
     fn bookmark_position(&mut self) -> Option<usize> {
         if self.doc.page_count.is_some() {
@@ -3984,7 +3747,6 @@ impl App {
         let first_text = Self::first_text_anchor(&laid, top);
         let mut omitted = 0;
         for heading in &laid.big_headings {
-            // The viewport may start in padding, or above the heading after clamping.
             if top < heading.rows.end && first_text.is_none_or(|(row, _)| heading.rows.start < row)
             {
                 return Some(heading.text_offset + omitted);
@@ -3992,13 +3754,10 @@ impl App {
             omitted += heading.text_len;
         }
         let (_, anchor) = first_text?;
-        // Soft wraps move with the window; the start of the text block doesn't.
         let start = laid.text[..anchor]
             .iter()
             .rposition(|&ch| ch == '\n')
             .map_or(0, |at| at + 1);
-        // Large headings occupy rows but are omitted from selectable text.
-        // Count their characters so bookmarks use the same offsets at every width.
         Some(
             start
                 + laid
@@ -4010,7 +3769,6 @@ impl App {
         )
     }
 
-    /// Resolves a bookmark to a text offset, or the row of a large heading.
     fn bookmark_destination(laid: &Laid, mut position: usize) -> Result<usize, usize> {
         for heading in &laid.big_headings {
             if position < heading.text_offset {
@@ -4084,7 +3842,6 @@ impl App {
         (self.options.on_bookmarks)(&self.bookmarks);
     }
 
-    /// Moving through the list; enter returns to the picked place.
     fn bookmarks_key(&mut self, key: &KeyEvent, selected: usize) {
         let last = self.bookmarks.len().saturating_sub(1);
         match self.options.keys.bookmarks.actions(key).first() {
@@ -4114,7 +3871,6 @@ impl App {
                     }
                 }
             }
-            // A held key would remove one bookmark after another.
             Some(BookmarksAction::Delete)
                 if key.kind == KeyEventKind::Press
                     && selected <= last
@@ -4130,8 +3886,6 @@ impl App {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Outline.
 
     fn form(&self) -> Option<OutlineForm> {
         debug_assert!(
@@ -4143,7 +3897,6 @@ impl App {
             .map(|open| open.form(matches!(self.dialog, Dialog::Outline)))
     }
 
-    /// Whether a panel holds the keys: a dialog.
     fn overlaying(&self) -> bool {
         self.dialog != Dialog::None
     }
@@ -4155,14 +3908,11 @@ impl App {
         }
     }
 
-    /// `t`/`T`: toggle the outline beside the text or over it. The form
-    /// already shown closes; the other form switches to it, tree and all.
     fn toggle_outline(&mut self, form: OutlineForm) {
         if self.form() == Some(form) {
             self.close_outline();
             return;
         }
-        // A resize since the last frame counts: keys and resizes are handled before the next draw.
         if form == OutlineForm::Sidebar && self.screen_width < OUTLINE_MIN_SCREEN {
             self.notice = Some("the screen is too narrow for the outline".into());
             return;
@@ -4178,15 +3928,12 @@ impl App {
             open.page = self.outline_page();
             self.outline = Some(open);
         }
-        // Only the outline's own window can be open here: any other dialog
-        // would have taken the key.
         self.dialog = match form {
             OutlineForm::Sidebar => Dialog::None,
             OutlineForm::Window => Dialog::Outline,
         };
     }
 
-    /// The document's own bookmarks when it has them, else the page's headings.
     fn outline_nodes(&mut self) -> Vec<outline::OutlineNode> {
         if !self.doc.bookmarks.is_empty() {
             return outline::from_bookmarks(&self.doc.bookmarks);
@@ -4198,7 +3945,6 @@ impl App {
         self.doc.bookmarks.is_empty().then_some(self.current)
     }
 
-    /// From the reader's own place, not the last frame drawn.
     fn heading_under_top(&mut self) -> Option<usize> {
         let page = self.current;
         let row = self.offset.saturating_sub(self.prefix(page));
@@ -4206,8 +3952,6 @@ impl App {
         outline::heading_at(&laid.headings, row)
     }
 
-    /// The entry a jump pinned while the text stays where it landed, else the one at the top
-    /// of the page.
     fn outline_here(&mut self) -> Option<usize> {
         let pinned = self.outline.as_ref()?.pinned;
         let still = pinned.filter(|pin| pin.landed == (self.current, self.offset));
@@ -4240,7 +3984,6 @@ impl App {
             return;
         };
         match locator {
-            // The diff view resolves its own; the rest are the reader's.
             outline::Locator::Diff(_) => return,
             outline::Locator::Text(index) => self.show_heading(index),
             outline::Locator::Page(page) => self.go_to_page(page, false),
@@ -4251,7 +3994,6 @@ impl App {
         }
     }
 
-    /// Puts the heading at the top, as far as the end of the page allows.
     fn show_heading(&mut self, index: usize) {
         self.anchor = None;
         let laid = self.laid(self.current);
@@ -4269,7 +4011,6 @@ impl App {
     }
 
     fn outline_key(&mut self, key: &KeyEvent) -> bool {
-        // Before the next draw: a jump earlier in this batch of keys must be seen by the next.
         self.sync_outline();
         let rows = match self.form() {
             Some(OutlineForm::Window) => (self.view_height + FOOTER_ROWS).saturating_sub(8),
@@ -4290,7 +4031,6 @@ impl App {
         taken
     }
 
-    /// Headings on another page are another tree even when they read the same.
     fn sync_outline(&mut self) {
         if self.outline.is_none() {
             return;
@@ -4352,8 +4092,6 @@ impl App {
         Some(Self::panel(f, area, self.tints(), "Outline", lines, width))
     }
 
-    // -----------------------------------------------------------------------
-    // Search.
 
     fn seeking(&self) -> bool {
         self.search
@@ -4362,7 +4100,6 @@ impl App {
             && !self.doc.source.stale()
     }
 
-    /// Searches from `from`, reading pages for a while.
     fn seek(&mut self, query: Query, direction: Direction, from: TextPos) {
         self.search = Some(Search {
             query,
@@ -4375,8 +4112,6 @@ impl App {
         self.advance_search(SEARCH_SLICE);
     }
 
-    /// Reads pages for the next match until one is found, every page has
-    /// been read, or `budget` runs out; the event loop carries on from there.
     fn advance_search(&mut self, budget: Duration) {
         let Some(search) = self.search.take() else {
             return;
@@ -4445,7 +4180,6 @@ impl App {
         self.search = Some(Search { seek, ..search });
     }
 
-    /// The match after (or before) the one the reader is on.
     fn next_match(&mut self, direction: Direction) {
         let Some(Search {
             query,
@@ -4468,8 +4202,6 @@ impl App {
         );
     }
 
-    /// Turns to a match's page and, if it is below the first screen, scrolls
-    /// it a third of the way down.
     fn reveal(&mut self, found: Match) {
         self.go_to_page(found.page, false);
         let laid = self.laid(found.page);
@@ -4495,14 +4227,11 @@ impl App {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Input.
 
     fn screen_step(&self) -> isize {
         self.view().saturating_sub(2).max(1) as isize
     }
 
-    /// Typing in the go-to box: only digits that keep it a page in the book are taken.
     fn goto_key(&mut self, key: &KeyEvent, digits: String, page_count: usize) {
         match key.code {
             KeyCode::Esc => self.dialog = Dialog::None,
@@ -4530,7 +4259,6 @@ impl App {
         }
     }
 
-    /// `@` or ctrl+enter: ask an agent about the selection.
     fn open_ask(&mut self) {
         let passage = self.selected_text();
         if passage.trim().is_empty() {
@@ -4573,7 +4301,6 @@ impl App {
         };
     }
 
-    /// Sends the selection, the lines around it and the question to the agent.
     fn submit_ask(&mut self, passage: &str, question: &str) {
         let context = self.selection_context(passage);
         self.send_question(&context, question);
@@ -4595,7 +4322,6 @@ impl App {
         }
     }
 
-    /// Document, page and the lines around `fallback`, which is the selection.
     fn selection_context(&mut self, fallback: &str) -> String {
         let mut excerpts: Vec<agent::Excerpt> = self
             .selected_ranges()
@@ -4634,7 +4360,6 @@ impl App {
         agent::deliver(text)
     }
 
-    /// Typing in the find box; enter searches from the page being read.
     fn find_key(&mut self, key: &KeyEvent, mut typed: TextBox) {
         match key.code {
             KeyCode::Esc => self.dialog = Dialog::None,
@@ -4748,7 +4473,6 @@ impl App {
     fn key(&mut self, key: KeyEvent, history: &mut ReaderHistory) {
         let place = (self.current, self.offset);
         self.act(key, history);
-        // Scrolling away from the word being read stops the screen following it.
         if place != (self.current, self.offset) {
             self.follow = false;
         }
@@ -4758,7 +4482,6 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
-        // Before any dialog, which would otherwise take the keys as typing.
         if key.code == remote::WAKE {
             self.rex_command = Some(String::new());
             return;
@@ -4793,7 +4516,6 @@ impl App {
             }
             Dialog::Bookmarks { selected } => return self.bookmarks_key(&key, selected),
             Dialog::Voices { typed, selected } => return self.voices_key(&key, typed, selected),
-            // Every key is the window's.
             Dialog::Outline => {
                 self.outline_key(&key);
                 return;
@@ -4822,7 +4544,6 @@ impl App {
             Dialog::None => {}
         }
         self.notice = None;
-        // The keys the outline doesn't take reach the reader's own bindings.
         if self.outline.is_some() && self.outline_key(&key) {
             return;
         }
@@ -4836,8 +4557,6 @@ impl App {
         }
     }
 
-    /// Lets go of a picked stroke, puts the pen down, then lets go of a
-    /// selection, then a search, then stops reading aloud, then quits.
     fn escape(&mut self) {
         if self.picked.take().is_some() {
         } else if self.tool != Tool::Select {
@@ -4857,8 +4576,6 @@ impl App {
         }
     }
 
-    /// Does what `action` asks, and says whether it did anything. One that
-    /// can't act now lets the next action bound to the same key have it.
     fn perform(
         &mut self,
         action: ReaderAction,
@@ -4895,8 +4612,6 @@ impl App {
                 | ReaderAction::First
                 | ReaderAction::Last
         ) {
-            // The place moves now, so a zoom earlier in the same frame mustn't
-            // put back the place from before it.
             self.picture_position = None;
         }
         match action {
@@ -4986,8 +4701,6 @@ impl App {
             ReaderAction::PanRight if self.image_controls() => {
                 self.pan_image(i32::from(WIDTH_STEP))
             }
-            // From the width the screen allows, so a column it narrowed answers at
-            // once, and from the one asked for, so presses before the next frame add up.
             ReaderAction::Narrower => {
                 let now = self.reading_width.within(self.room);
                 self.reading_width =
@@ -5030,7 +4743,6 @@ impl App {
         true
     }
 
-    /// Paged: finish the page on screen, then turn it.
     fn next_screen(&mut self, paged: bool) {
         if paged && self.at_bottom() {
             if self.current < self.last() {
@@ -5041,9 +4753,6 @@ impl App {
         }
     }
 
-    /// Scrolls by a turn of the wheel. In paged mode the wheel runs on past a
-    /// page's edge: down from its end turns to the next page, up from its top
-    /// to the end of the previous one.
     fn wheel(&mut self, delta: isize) {
         if self.mode == Mode::Paged {
             if delta > 0 && self.at_bottom() && self.current < self.last() {
@@ -5064,13 +4773,10 @@ impl App {
         }
     }
 
-    /// Switches an office document between its own design and terminal text,
-    /// staying on the same page.
     fn toggle_look(&mut self) {
         let Some(look) = self.shown_as.map(crate::doc::Look::other) else {
             return;
         };
-        // What was being read aloud is gone from the page, as on a reload.
         if self.narrator.active() {
             self.narrator.stop();
             self.notice = Some("the page changed, so reading aloud stopped".into());
@@ -5092,7 +4798,6 @@ impl App {
     }
 
     fn visible_rows(&mut self) -> Vec<Option<ScreenRow>> {
-        // What each row of the screen shows.
         let mut screen = Vec::with_capacity(self.view());
         let (mut page, mut row) = (self.current, self.offset);
         while screen.len() < self.view() && page < self.pages() {
@@ -5179,7 +4884,6 @@ impl App {
         };
     }
 
-    /// Goes round original, translated and both, staying on the same page.
     fn next_translation(&mut self) {
         let Some(translator) = &self.translator else {
             self.notice = Some("run `leaf config translate` to set up translation".into());
@@ -5239,7 +4943,6 @@ impl App {
         }
     }
 
-    /// Records the blocks from the top edge down, before their page reflows.
     fn note_place(&self) -> Option<Place> {
         if self.width == 0 {
             return None;
@@ -5273,8 +4976,6 @@ impl App {
         self.offset = place.offset_in(&self.laid[&self.current], self.prefix(self.current));
     }
 
-    /// Highlights and ink are placed in the original's text, so while a
-    /// translation is shown they are hidden and can't be added.
     fn marks_hidden(&mut self) -> bool {
         let hidden = self.translation != translate::Mode::Original;
         if hidden {
@@ -5305,10 +5006,6 @@ impl App {
         ))
     }
 
-    /// A cell's size in pixels, as the terminal last reported it. The size
-    /// asked for at startup goes stale: a pane that has just opened answers
-    /// with a placeholder until its window lays it out, and figures drawn
-    /// for that size reach the screen stretched and soft.
     fn image_cell(&self) -> (u16, u16) {
         match self.image_window.as_ref().and_then(Self::cell_pixels) {
             Some(cell) => cell,
@@ -5327,8 +5024,6 @@ impl App {
             return;
         };
         if self.image_cell() != cell {
-            // Rex's Cmd zoom changes the grid while the pane stays the same
-            // size in pixels, give or take one cell of rounding at each edge.
             if self.image_controls()
                 && let Some(previous) = self.image_window.as_ref()
                 && let Some(old_cell) = Self::cell_pixels(previous)
@@ -5404,8 +5099,6 @@ impl App {
         self.image_pan = (self.image_pan.clamp(-left, right) + delta).clamp(-left, right);
     }
 
-    /// The link drawn in the screen cell at `x`, `y`, if any. Unlike `hit`,
-    /// only a cell the link's own text covers counts.
     fn link_under(&mut self, x: u16, y: u16) -> Option<render::Link> {
         let row = y.checked_sub(self.column.y)?;
         let slot = (*self.screen.get(row as usize)?)?;
@@ -5521,7 +5214,6 @@ impl App {
         true
     }
 
-    /// Opens a web link in the browser or loads a local link in the reader.
     fn follow_link(&mut self, link: &render::Link, history: &mut ReaderHistory) {
         if let Some(guide) = &self.options.docs
             && let render::Link::Url(href) = link
@@ -5608,8 +5300,6 @@ impl App {
         }
     }
 
-    /// Where in the text a screen cell falls: the character under it, or
-    /// the nearest edge of the text on its row.
     fn hit(&mut self, x: u16, y: u16) -> Option<TextPos> {
         let y = y.clamp(self.column.y, self.column.bottom().saturating_sub(1));
         let slot = (*self.screen.get((y - self.column.y) as usize)?)?;
@@ -5641,7 +5331,6 @@ impl App {
             let (Some(first), Some(last)) = (segs.first(), segs.last()) else {
                 continue;
             };
-            // A row below the one pointed at: its start.
             if i + prefix != slot.row || col < first.x {
                 return first.offset.map(|offset| TextPos {
                     page: slot.page,
@@ -5686,8 +5375,6 @@ impl App {
                 return;
             }
         }
-        // A click or a scroll on the sidebar moves the outline; a release is let
-        // through, so a drag begun in the text still ends.
         if self.form() == Some(OutlineForm::Sidebar)
             && mouse.column < self.beside
             && mouse.row < self.view_height
@@ -5704,7 +5391,6 @@ impl App {
                 if place != (self.current, self.offset) {
                     self.follow = false;
                 }
-                // The next queued event must not step from the stale selection.
                 if let Some(open) = self.outline.as_mut() {
                     open.follows(Some(node));
                 }
@@ -5713,7 +5399,6 @@ impl App {
                 return;
             }
         }
-        // A release is let through, so a drag begun in the text still ends.
         if self.form() == Some(OutlineForm::Sidebar)
             && mouse.column < self.beside
             && mouse.row < self.view_height
@@ -5826,12 +5511,10 @@ impl App {
                         let text = self.selected_text();
                         if text.is_empty() {
                             self.selection = None;
-                            // A click, not a drag: follow the link under it.
                             if let Some(link) = self.link_under(x, y) {
                                 self.follow_link(&link, history);
                             }
                         } else {
-                            // Taking over the mouse turns off the terminal's own selection, so copy here.
                             self.copy_context = (self.agents_enabled
                                 && self.translation == translate::Mode::Original)
                                 .then(|| self.selection_context(&text));
@@ -5873,7 +5556,6 @@ impl App {
             Drag::Inking(inked) => {
                 let font = self.picker.font_size();
                 let stroke = inked.stroke.tidied((font.width, font.height));
-                // A tidied stroke is drawn afresh, not from the images of it being drawn.
                 let serial = if stroke.trace == Trace::Shape {
                     self.next_serial += 1;
                     self.next_serial - 1
@@ -5894,7 +5576,6 @@ impl App {
         }
     }
 
-    /// The screen cell a page's character `anchor` is drawn in, if the page is on screen.
     fn anchor_cell(&mut self, page: usize, anchor: usize) -> Option<(i32, i32)> {
         let (y, slot) = self
             .screen
@@ -5909,7 +5590,6 @@ impl App {
         ))
     }
 
-    /// The middle of screen cell `x`, `y`, measured from a page's character `anchor`.
     fn point_from(&mut self, page: usize, anchor: usize, x: u16, y: u16) -> Option<Point> {
         let (ox, oy) = self.anchor_cell(page, anchor)?;
         Some(Point {
@@ -5918,7 +5598,6 @@ impl App {
         })
     }
 
-    /// Rubs out every stroke on screen passing through cell `x`, `y`; says whether any went.
     fn erase_at(&mut self, x: u16, y: u16) -> bool {
         let pins: Vec<(usize, usize)> = self
             .strokes
@@ -5949,7 +5628,6 @@ impl App {
         self.picked_index().map(|i| &self.strokes[i].stroke)
     }
 
-    /// Puts `stroke` in place of the picked one, under a new serial so it's drawn afresh.
     fn replace_picked(&mut self, stroke: Stroke) {
         let Some(i) = self.picked_index() else {
             return;
@@ -5960,9 +5638,6 @@ impl App {
         self.picked = Some(serial);
     }
 
-    /// With the move tool: a corner handle or the inside of the picked
-    /// stroke's frame takes hold of it; otherwise the topmost stroke under
-    /// the mouse is picked, ready to carry, or nothing is.
     fn take_hold(&mut self, x: u16, y: u16) {
         if let Some(stroke) = self.picked_stroke().cloned()
             && let Some(p) = self.point_from(stroke.page, stroke.anchor, x, y)
@@ -6003,8 +5678,6 @@ impl App {
         }
     }
 
-    /// Pins the picked stroke to the word now under its first point, so a
-    /// stroke carried to another paragraph moves with that one when text reflows.
     fn reanchor_picked(&mut self) {
         let Some(i) = self.picked_index() else {
             return;
@@ -6033,9 +5706,6 @@ impl App {
         self.strokes[i].stroke = moved;
     }
 
-    /// Keys for the picked stroke: arrows or `hjkl` nudge it a cell, `+`
-    /// and `-` resize it, a number recolors it, and `x` deletes it. Says
-    /// whether the key was one of them.
     fn arrange_key(&mut self, key: &KeyEvent) -> bool {
         let Some(stroke) = self.picked_stroke().cloned() else {
             return false;
@@ -6085,7 +5755,6 @@ impl App {
         (self.options.on_strokes)(&strokes);
     }
 
-    /// Why ink can't be drawn here, when it can't.
     fn no_ink(&self) -> Option<&'static str> {
         match (&self.kitty, self.picker.tmux_detected()) {
             (Some(_), _) => None,
@@ -6096,7 +5765,6 @@ impl App {
         }
     }
 
-    /// Takes up `tool`, or says why ink can't be drawn.
     fn take_tool(&mut self, tool: Tool) {
         if let Some(reason) = self.no_ink() {
             self.notice = Some(reason.to_owned());
@@ -6110,7 +5778,6 @@ impl App {
         self.tool = tool;
     }
 
-    /// Draws the part of each stroke on screen, and the one being drawn.
     fn draw_strokes(&mut self, area: Rect) {
         if self.kitty.is_none() {
             return;
@@ -6189,7 +5856,6 @@ impl App {
             self.placements.push((image, rect));
             used.insert(key);
         }
-        // The picked stroke's frame, with a handle at each corner.
         let picked = self
             .picked
             .and_then(|serial| self.strokes.iter().find(|i| i.serial == serial));
@@ -6235,7 +5901,6 @@ impl App {
         });
     }
 
-    /// The selection as ranges of page text, one per page it spans.
     fn selected_ranges(&mut self) -> Vec<Highlight> {
         let Some((start, end)) = self.selection.map(Selection::range) else {
             return Vec::new();
@@ -6273,7 +5938,6 @@ impl App {
             .join("\n")
     }
 
-    /// Highlights the selection, or clears highlights it touches.
     fn toggle_highlight(&mut self) {
         if self.selection.is_none() || self.marks_hidden() {
             return;
@@ -6284,9 +5948,6 @@ impl App {
         (self.options.on_highlights)(&self.highlights);
     }
 
-    /// Makes `hue` the color of new highlights and ink. A selection is
-    /// painted in it straight away: the highlights it touches change
-    /// color, or it becomes one.
     fn pick_hue(&mut self, hue: Hue) {
         self.hue = hue;
         self.notice = Some(format!("{} picked", hue.name()));
@@ -6305,7 +5966,6 @@ impl App {
         output: &mut FrameOutput,
         history: &mut ReaderHistory,
     ) -> io::Result<()> {
-        // Set when the loop woke only to follow the narration.
         let mut quiet = false;
         loop {
             let reloaded = self.reload();
@@ -6317,12 +5977,9 @@ impl App {
             }
             self.advance_search(SEARCH_SLICE);
             let narrated = self.narrate();
-            // Listening counts as reading.
             if narrated {
                 self.clock.touch();
             }
-            // Following the terminal's theme reads its reply from stdin, so it's
-            // asked only after a wait that no key broke.
             let markdown_colors = self.markdown_colors();
             let font = self.look.reader_font().map(str::to_owned);
             let font_rev = self.look.reader_font_rev();
@@ -6337,7 +5994,6 @@ impl App {
                 }
                 quiet = false;
             }
-            // Between words nothing on screen changes, so there's nothing to draw.
             if narrated || !quiet {
                 self.present_frame(terminal, output, io::stdout().lock())?;
                 if let Some(first_draw) = self.options.on_first_draw.take() {
@@ -6348,7 +6004,6 @@ impl App {
                 agent::remember(&text, self.copy_context.take().as_deref());
                 let encoded = base64::engine::general_purpose::STANDARD.encode(text);
                 let mut out = io::stdout();
-                // A terminal that refuses the clipboard write only loses the copy.
                 let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
             }
             self.report_page();
@@ -6361,9 +6016,6 @@ impl App {
                 }
                 return Ok(());
             }
-            // A search keeps reading pages between keys, the word read aloud
-            // is followed closely, and images downloading are checked for
-            // often; otherwise sleep until something happens.
             let wait = if self.seeking() {
                 Some(Duration::ZERO)
             } else if self.narrator.busy() {
@@ -6371,7 +6023,6 @@ impl App {
             } else {
                 self.loading().then_some(Duration::from_millis(100))
             };
-            // Wakes in time to follow the theme and the UI setting.
             let due = self.look.due();
             let due = match self.watch {
                 Some(_) => due.min(WATCH_TICK),
@@ -6385,7 +6036,6 @@ impl App {
                 quiet = !self.seeking() && !self.loading();
                 continue;
             }
-            // Handle everything already waiting before drawing again.
             loop {
                 self.clock.touch();
                 match event::read()? {
@@ -6415,15 +6065,11 @@ impl App {
     }
 }
 
-/// Asks the terminal for its text (OSC 10) or background (OSC 11) color, so
-/// painted images and diagrams match the text.
 pub(crate) fn query_color(code: u8) -> Option<Rgb> {
     let reply = query_terminal(&format!("\x1b]{code};?\x1b\\"))?;
     parse_color_reply(&String::from_utf8_lossy(&reply))
 }
 
-/// Reads "rgb:RRRR/GGGG/BBBB" (one to four hex digits a channel) from an OSC
-/// color reply; some terminals answer "rgba:" with an alpha channel after.
 pub(crate) fn parse_color_reply(reply: &str) -> Option<Rgb> {
     let (_, rgb) = reply
         .split_once("rgb:")
@@ -6465,16 +6111,12 @@ fn row_spans(row: std::ops::Range<u16>, y: u16, cuts: &[Rect]) -> Vec<std::ops::
     visible
 }
 
-/// What the reader asks `main` to open next.
 pub(crate) enum Go {
     Docs {
         page: Box<docs::Page>,
         viewport: Option<Viewport>,
     },
-    /// The next or previous picture in the same folder as `path`, the picture
-    /// that was open: `step` is 1 for the next, -1 for the previous.
     Neighbour { path: PathBuf, step: i32 },
-    /// A loaded file reached through a link or the session's history.
     Open {
         path: PathBuf,
         doc: Doc,
@@ -6483,8 +6125,6 @@ pub(crate) enum Go {
     },
 }
 
-/// Runs the reader in the terminal until the reader quits, or asks for
-/// another document.
 pub(crate) fn run(
     doc: Doc,
     options: ViewerOptions,
@@ -6499,27 +6139,21 @@ pub(crate) fn run(
         }));
     });
     ratatui::init();
-    // The title names the terminal tab; on screen it would only take rows from the text.
     let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle(&doc.title))
         .and_then(|()| crate::keyboard::enhance());
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
-    // Lets Rex's command palette find this reader; Rex drops it if leaf dies.
     remote::announce(remote::Kind::Document, &doc.title);
     let mut app = App::new(doc, options, picker);
     if let Ok(window) = crossterm::terminal::window_size() {
         app.observe_image_window(window);
     }
     let result = setup.and_then(|_| {
-        // Build the frame in memory before opening the terminal's synchronized
-        // update, whose timeout can expire while a large image is rendering.
         let mut output = FrameOutput::default();
         let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(output.clone()))?;
         app.event_loop(&mut terminal, &mut output, history)
     });
     crate::keyboard::restore();
     remote::withdraw(remote::Kind::Document);
-    // The frames went through `FrameOutput`, so the cursor the viewer's
-    // terminal shows as it drops never reached stdout.
     let _ = execute!(io::stdout(), DisableMouseCapture, crossterm::cursor::Show);
     ratatui::restore();
     result.map(|()| app.go.take())
@@ -6530,15 +6164,10 @@ fn wrap_question(text: &str, width: usize) -> Vec<String> {
     wrap_question_at(text, width, usize::MAX).0
 }
 
-/// Breaks a question at its line breaks, then at the last space that fits in
-/// `width` cells. A word wider than that breaks where it must. A typed space
-/// stays, so the cursor stays after it. Also says which line holds
-/// character `mark` of `text`.
 fn wrap_question_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usize) {
     let width = width.max(1);
     let mut lines = Vec::new();
     let mut marked = 0;
-    // Where each character of `line` came from in `text`.
     let mut from: Vec<usize> = Vec::new();
     let mut push = |lines: &mut Vec<String>, line: String, from: &[usize]| {
         if from.contains(&mark) {
@@ -6554,7 +6183,6 @@ fn wrap_question_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usiz
         for ch in paragraph.chars() {
             let cells = ch.width().unwrap_or(0);
             if used + cells > width && !line.is_empty() {
-                // A space that doesn't fit is where the line breaks.
                 if ch == ' ' {
                     push(&mut lines, std::mem::take(&mut line), &from);
                     from.clear();
@@ -6562,7 +6190,6 @@ fn wrap_question_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usiz
                     at += 1;
                     continue;
                 }
-                // The word being typed moves down whole when a space comes before it.
                 let carried = match line.rfind(' ') {
                     Some(space) if space + 1 < line.len() => line.split_off(space + 1),
                     _ => String::new(),
@@ -6578,7 +6205,6 @@ fn wrap_question_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usiz
             at += 1;
         }
         push(&mut lines, line, &from);
-        // The `\n` after the paragraph.
         at += 1;
     }
     (lines, marked)
@@ -6615,7 +6241,6 @@ mod tests {
         }
     }
 
-    /// A book with its own bookmarks, as a PDF or EPUB would carry them.
     fn bookmarked(pages: &[&str], bookmarks: &[(&str, usize, usize)]) -> Doc {
         Doc {
             bookmarks: bookmarks
@@ -6665,8 +6290,6 @@ mod tests {
                 .join("\n")
         }
 
-        /// Sends a key without drawing, as two keys can arrive before the next
-        /// frame is.
         fn tap(&mut self, code: KeyCode) {
             self.key(KeyEvent {
                 code,
@@ -6723,7 +6346,6 @@ mod tests {
             self.draw()
         }
 
-        /// Screen position of `text`.
         fn find(&mut self, text: &str) -> (u16, u16) {
             let frame = self.draw();
             frame
@@ -6736,7 +6358,6 @@ mod tests {
                 .expect("text is on screen")
         }
 
-        /// The rows of the text column, clear of `columns` on its left.
         fn text(&mut self, columns: u16) -> Vec<String> {
             self.draw()
                 .lines()
@@ -6745,7 +6366,6 @@ mod tests {
         }
     }
 
-    /// A markdown file on disk, read in a screen whose browser records what it was asked to open.
     fn linked_note(name: &str, text: &str) -> (Screen, PathBuf, Rc<RefCell<Vec<String>>>) {
         let dir = std::env::temp_dir().join(format!("leaf-links-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6822,8 +6442,6 @@ mod tests {
             .expect("the drawn link can be reached by the mouse");
         let start = screen.app.hit(link_cell, y).unwrap();
         assert!(range.contains(&start.offset));
-        // A cell is wider than some glyphs, so in narrow fonts no cell lands
-        // exactly on the character after the link. Take the first one past it.
         let end = x
             .filter_map(|x| screen.app.hit(x, y))
             .find(|at| at.offset >= range.end)
@@ -7043,11 +6661,9 @@ mod tests {
         click(&mut s, (x + 1, y));
         assert_eq!(*opened.borrow(), ["https://x.dev/a"]);
         assert!(!s.app.quit);
-        // The URL shown after the label opens it too.
         let (x, y) = s.find("x.dev");
         click(&mut s, (x, y));
         assert_eq!(opened.borrow().len(), 2);
-        // Plain text beside a link is just text.
         let (x, y) = s.find("Read");
         click(&mut s, (x, y));
         let (x, y) = s.find("now");
@@ -7128,7 +6744,6 @@ mod tests {
         );
         let (mut s, dir, _) = linked_note("history-rows", &text);
         std::fs::write(dir.join("plan.md"), &filler).unwrap();
-        // Row 12 is between paragraphs. Its next text anchor is on row 13.
         s.app.scroll_by(12);
         let origin = s.app.reading_location().unwrap();
         assert_eq!(origin.viewport.offset, 12);
@@ -7580,7 +7195,6 @@ mod tests {
         }
     }
 
-    /// A page with one figure that never decodes, counting the tries.
     struct Broken(Rc<std::cell::Cell<usize>>);
 
     impl crate::doc::Source for Broken {
@@ -7707,7 +7321,6 @@ mod tests {
         );
     }
 
-    /// A page with one figure that decodes to a solid square.
     struct Pictured;
 
     impl crate::doc::Source for Pictured {
@@ -7739,7 +7352,6 @@ mod tests {
             .collect()
     }
 
-    /// A page with one tall figure that decodes to a solid rectangle.
     struct Tall;
 
     impl crate::doc::Source for Tall {
@@ -7807,12 +7419,10 @@ mod tests {
         };
         let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
         s.app.kitty = Some(Kitty::default());
-        // The first frame drew it in half blocks, before kitty was there.
         s.app.protocols.clear();
         s.draw();
         let before = figure_ids(&s);
         assert_eq!(before.len(), 1);
-        // The column stays 76 wide, so nothing else would make the figure change.
         s.app.resized(118);
         s.terminal.backend_mut().resize(118, 30);
         s.draw();
@@ -7853,10 +7463,8 @@ mod tests {
                 .unwrap();
             String::from_utf8_lossy(&sent).into_owned()
         };
-        // A pane that has just opened reports a placeholder cell.
         let early = uploaded_at(&mut s, 8, 16);
         assert!(early.contains("s=160,v=80,"), "{early:?}");
-        // The figure covers 20 columns and 5 rows, now of 20 by 40 pixels.
         let settled = uploaded_at(&mut s, 20, 40);
         assert!(settled.contains("s=400,v=200,"), "{settled:?}");
     }
@@ -7992,8 +7600,6 @@ mod tests {
         let text = "a long line of words that runs past the middle of the pane ".repeat(6);
         let mut screen = Screen::new(book(&[&text]), 80, 12, ViewerOptions::default());
         let before = screen.draw();
-        // A pane opens beside leaf and closes: the terminal erases the cells the
-        // narrow pane lost, and leaf reads both resizes before it draws again.
         let blank = ratatui::buffer::Cell::default();
         let erased = (0..12).flat_map(|y| (40..80).map(move |x| (x, y)));
         ratatui::backend::Backend::draw(
@@ -8046,14 +7652,12 @@ mod tests {
         assert_eq!(s.app.column.width, 76 + WIDTH_STEP);
         s.press(KeyCode::Char('='));
         assert_eq!(s.app.column.width, 156);
-        // Wider than the screen stays inside it, and narrowing starts from what's shown.
         s.press(KeyCode::Char('>'));
         assert_eq!(s.app.column.width, 156);
         s.press(KeyCode::Char('<'));
         assert_eq!(s.app.column.width, 156 - WIDTH_STEP);
         s.press(KeyCode::Char('='));
         assert_eq!(s.app.column.width, 156);
-        // Fitting again goes back to the configured width.
         s.press(KeyCode::Char('='));
         assert_eq!(s.app.column.width, 76);
         for _ in 0..40 {
@@ -8198,7 +7802,6 @@ mod tests {
         };
         let mut s = Screen::new(Doc::whole("Notes", text.clone()), 120, 30, options);
         s.press(KeyCode::Char(' '));
-        // The text alone: wide screens dither their margins with half blocks.
         let frame = s.draw().replace(['▀', '▄'], " ");
         let top = frame
             .lines()
@@ -8268,7 +7871,6 @@ mod tests {
         }
     }
 
-    /// The offset of the first block of the page's text that reads `words`.
     fn block_at(s: &mut Screen, words: &str) -> usize {
         let laid = s.app.laid(s.app.current);
         let text: String = laid.text.iter().collect();
@@ -8279,7 +7881,6 @@ mod tests {
 
     #[test]
     fn a_translation_that_comes_in_above_the_screen_keeps_the_block_read() {
-        // The long first block is a chunk of its own; its translation is twice as long.
         let top = "top ".repeat(300).trim_end().to_owned();
         let lines: String = (1..=40).map(|i| format!("\n\nLine {i}")).collect();
         let script = r#"input=$(cat); case "$input" in top*) sleep 1; printf '%s\n\n%s' "$input" "$input";; *) printf %s "$input";; esac"#;
@@ -8295,7 +7896,6 @@ mod tests {
         let at = block_at(&mut s, "Line 20");
         let before = s.app.screen_row(0, at).expect("the block is on screen");
         let rows = s.app.laid(0).rows.len();
-        // The lines come back first and the long block after.
         while s.app.translator.as_ref().is_some_and(|t| t.busy()) {
             s.app.receive_layout_updates();
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -8392,7 +7992,6 @@ mod tests {
         );
         s.press(KeyCode::Char('w'));
         finish_translating(&mut s);
-        // Simulate the narrator requesting its next page before the reader turns.
         let next = Spot { page: 1, offset: 0 };
         s.app.narrator.start(next);
         s.app.narrate();
@@ -8645,7 +8244,6 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         while s.app.translator.as_ref().unwrap().busy() {
             assert!(Instant::now() < deadline);
-            // Supply an image on every tick so it coincides with a chunk answer.
             s.app
                 .fetched_tx
                 .send((url.to_owned(), Some(RgbaImage::new(4, 80))))
@@ -8889,7 +8487,6 @@ mod tests {
         );
         let url = "https://example.com/article".parse().unwrap();
         let article = || crate::markdown::from_url("Article".into(), &text, &url);
-        // The reader reserves four terminal columns for its margins.
         for (before, after) in [(42, 44), (44, 42)] {
             let mut screen = Screen::new(article(), before, 12, ViewerOptions::default());
             let laid = screen.app.laid(0);
@@ -9232,12 +8829,9 @@ mod tests {
         s.press(KeyCode::Char('G'));
         let bottom = s.app.offset;
         s.press(KeyCode::Char('+'));
-        // Stand, one step larger, where the bottom was, so going back down a
-        // step and to the bottom lands on the offset the zoom saved.
         s.app.offset = bottom;
         s.draw();
         assert!(s.app.offset < s.app.max_offset());
-        // Both keys arrive before the next frame.
         s.tap(KeyCode::Char('-'));
         s.tap(KeyCode::Char('G'));
         s.draw();
@@ -9275,7 +8869,6 @@ mod tests {
         let first = frame(&mut app);
         assert_eq!(first.matches("a=t,").count(), 1, "{first:?}");
         let fit = app.placements[0].0.crop.unwrap();
-        // The smallest halving of the picture's width that covers the figure.
         let shown = u32::from(app.laid(0).figures[0].cols) * u32::from(app.image_cell().0);
         let canvas = app.canvas.as_ref().unwrap();
         assert_eq!((fit.width, fit.height), canvas.size);
@@ -9457,7 +9050,6 @@ mod tests {
         assert_eq!(saved.borrow()[0].text, "words");
         let cell = &s.terminal.backend().buffer()[(x, y)];
         assert_eq!(cell.bg, Hue::Yellow.marker());
-        // Selecting inside it and pressing y again clears it.
         s.mouse(MouseEventKind::Down(MouseButton::Left), x + 1, y);
         s.mouse(MouseEventKind::Drag(MouseButton::Left), x + 3, y);
         s.mouse(MouseEventKind::Up(MouseButton::Left), x + 3, y);
@@ -9481,7 +9073,6 @@ mod tests {
         let frame = s.press(KeyCode::Char('3'));
         assert!(frame.contains("blue picked"));
         assert_eq!(s.terminal.backend().buffer()[(x, y)].bg, Hue::Blue.marker());
-        // A selection inside it turns it pink, and new highlights stay pink.
         s.mouse(MouseEventKind::Down(MouseButton::Left), x + 1, y);
         s.mouse(MouseEventKind::Drag(MouseButton::Left), x + 2, y);
         s.mouse(MouseEventKind::Up(MouseButton::Left), x + 2, y);
@@ -9495,7 +9086,6 @@ mod tests {
         assert_eq!(s.app.hue, Hue::Pink);
     }
 
-    /// A screen whose terminal takes kitty images, so ink can be drawn.
     fn inking(text: &str, options: ViewerOptions) -> Screen {
         let mut s = Screen::new(book(&[text]), 120, 30, options);
         s.app.kitty = Some(Kitty::default());
@@ -9556,7 +9146,6 @@ mod tests {
             |rect: Rect, (x, y): (u16, u16)| (rect.x as i32 - x as i32, rect.y as i32 - y as i32);
         let before = from_word(ink, (x, y));
 
-        // A narrower window wraps the word onto the next line; the ink goes with it.
         s.terminal.backend_mut().resize(60, 30);
         let moved = s.find("target");
         assert_ne!(moved, (x, y));
@@ -9608,7 +9197,6 @@ mod tests {
         assert_eq!(ink_on_screen(&s).len(), 1, "saved ink comes back");
         let (x, y) = s.find("Some");
         s.press(KeyCode::Char('e'));
-        // Passing by a cell away leaves it.
         s.mouse(MouseEventKind::Down(MouseButton::Left), x + 3, y);
         s.mouse(MouseEventKind::Up(MouseButton::Left), x + 3, y);
         assert_eq!(saved.borrow().len(), 1);
@@ -9646,8 +9234,6 @@ mod tests {
         assert_eq!(ink_on_screen(&s).len(), 1);
     }
 
-    /// A screen with a level line of ink under the start of "Some words",
-    /// six cells long, and the saved strokes as they're reported.
     fn with_a_line() -> (Screen, Rc<RefCell<Vec<Stroke>>>, (u16, u16)) {
         let line = Stroke {
             points: vec![Point { x: 0.5, y: 0.5 }, Point { x: 6.5, y: 0.5 }],
@@ -9680,7 +9266,6 @@ mod tests {
         let (mut s, saved, (x, y)) = with_a_line();
         s.press(KeyCode::Char('v'));
         assert_eq!(s.app.tool, Tool::Move);
-        // A click away from any ink picks nothing.
         s.mouse(MouseEventKind::Down(MouseButton::Left), x + 3, y + 4);
         s.mouse(MouseEventKind::Up(MouseButton::Left), x + 3, y + 4);
         assert_eq!(frames_on_screen(&s), 0);
@@ -9692,7 +9277,6 @@ mod tests {
         let after = ink_on_screen(&s)[0];
         assert_eq!((after.x, after.y), (before.x + 2, before.y + 2));
         assert_eq!(saved.borrow().len(), 1);
-        // Carried onto another paragraph, it's pinned to the text there now.
         assert_ne!(saved.borrow()[0].anchor, 0);
         let extent = saved.borrow()[0].extent();
         assert_eq!(extent.width(), 6.0);
@@ -9704,7 +9288,6 @@ mod tests {
         s.press(KeyCode::Char('v'));
         s.mouse(MouseEventKind::Down(MouseButton::Left), x + 3, y);
         s.mouse(MouseEventKind::Up(MouseButton::Left), x + 3, y);
-        // The bottom-right handle sits just past the line's right end.
         s.mouse(MouseEventKind::Down(MouseButton::Left), x + 6, y);
         s.mouse(MouseEventKind::Drag(MouseButton::Left), x + 12, y);
         s.mouse(MouseEventKind::Up(MouseButton::Left), x + 12, y);
@@ -9726,7 +9309,6 @@ mod tests {
         assert!((saved.borrow()[0].extent().width() - 6.0 * GROW).abs() < 0.01);
         s.press(KeyCode::Char('3'));
         assert_eq!(saved.borrow()[0].hue, Hue::Blue);
-        // Esc lets go of the stroke but keeps the move tool.
         s.press(KeyCode::Esc);
         assert_eq!(frames_on_screen(&s), 0);
         assert_eq!(s.app.tool, Tool::Move);
@@ -9755,8 +9337,6 @@ mod tests {
 
     #[test]
     fn the_outline_window_keys_survive_a_short_screen() {
-        // A window pane over a 7-row terminal leaves no room for the panel's
-        // own rows; the half-screen step must not underflow computing `rows`.
         let mut s = Screen::new(
             book(&["# One", "words", "# Two", "more"]),
             120,
@@ -10533,8 +10113,6 @@ mod tests {
         }
     }
 
-    /// Lets the narrator take in speech until a word is being said, then
-    /// plays `seconds` more of it.
     fn listen(s: &mut Screen, seconds: f32) -> String {
         for _ in 0..500 {
             s.app.narrate();
@@ -10549,7 +10127,6 @@ mod tests {
         s.draw()
     }
 
-    /// The word marked as being read aloud.
     fn marked(s: &mut Screen) -> String {
         s.draw();
         let buffer = s.terminal.backend().buffer();
@@ -10574,7 +10151,6 @@ mod tests {
         assert!(frame.contains("▶ EmmaMultilingual 1×"), "{frame}");
         listen(&mut s, 1.2);
         assert_eq!(marked(&mut s), "beta");
-        // Paused, the word stays put however long goes by.
         let frame = s.press(KeyCode::Char('a'));
         assert!(frame.contains("❚❚"), "{frame}");
         listen(&mut s, 5.0);
@@ -10642,7 +10218,6 @@ mod tests {
         s.press(KeyCode::Char(']'));
         let frame = s.press(KeyCode::Char(']'));
         assert!(frame.contains("speed 1.5×"), "{frame}");
-        // A second and a half of speech goes by in one second.
         listen(&mut s, 1.0);
         assert_eq!(marked(&mut s), "beta");
         listen(&mut s, 1.0);
@@ -10666,7 +10241,6 @@ mod tests {
         assert_eq!(marked(&mut s), "Four");
         listen(&mut s, 2.2);
         assert_eq!(marked(&mut s), "six");
-        // Well into a sentence, comma goes back to its start; at its start, to the one before.
         s.press(KeyCode::Char(','));
         listen(&mut s, 0.0);
         assert_eq!(marked(&mut s), "Four");
@@ -10827,7 +10401,6 @@ mod tests {
             !frame.contains("Sonia") && !frame.contains("Emma"),
             "{frame}"
         );
-        // The search takes typing while the list is on its way; enter waits for it.
         for c in "hindi fem".chars() {
             s.press(KeyCode::Char(c));
         }
@@ -10927,17 +10500,14 @@ mod tests {
         assert!(s.app.quit);
     }
 
-    /// `count` short paragraphs, so a document is taller than the screen.
     fn filler(count: usize) -> String {
         (0..count).map(|n| format!("Filler {n}.\n\n")).collect()
     }
 
-    /// The outline entry the panel marks as the one the text is under.
     fn picked(frame: &str) -> String {
         frame
             .lines()
             .find_map(|line| {
-                // Up to the sidebar's edge, which is no part of an entry.
                 let beside: String = line.chars().take_while(|&c| c != '│').collect();
                 beside.split_once('›').map(|(_, entry)| {
                     entry
@@ -10957,7 +10527,6 @@ mod tests {
         let frame = s.press(KeyCode::Char('t'));
         assert_eq!(picked(&frame), "One");
         assert!(frame.contains("Two"), "{frame}");
-        // The text keeps its own column to the right of it, and still shows.
         assert!(s.app.column.x >= OUTLINE_COLUMNS);
         assert!(frame.contains("Short too."), "{frame}");
     }
@@ -10968,7 +10537,6 @@ mod tests {
         let mut s = Screen::new(Doc::whole("Doc", text), 120, 30, ViewerOptions::default());
         let frame = s.press(KeyCode::Char('t'));
         let edge = OUTLINE_COLUMNS - 1;
-        // A faint line marks the edge to take hold of.
         let first = frame.lines().next().unwrap_or_default();
         assert_eq!(first.chars().nth(edge as usize), Some('│'), "{frame}");
         s.mouse(MouseEventKind::Down(MouseButton::Left), edge, 5);
@@ -10977,7 +10545,6 @@ mod tests {
         s.mouse(MouseEventKind::Drag(MouseButton::Left), 5, 6);
         assert_eq!(s.app.beside, 20, "no narrower than its least");
         s.mouse(MouseEventKind::Up(MouseButton::Left), 5, 6);
-        // Let go, a drag elsewhere is the text's again and leaves the sidebar alone.
         s.mouse(MouseEventKind::Drag(MouseButton::Left), 60, 6);
         assert_eq!(s.app.beside, 20);
         assert!(s.app.selection.is_none());
@@ -10992,9 +10559,7 @@ mod tests {
         let width = s.app.width;
         s.press(KeyCode::Char('>'));
         assert_eq!(s.app.beside, OUTLINE_COLUMNS + 4);
-        // The keys go to the sidebar, not to the reading column's width.
         assert_eq!(s.app.width, width);
-        // It narrows no further than its least, and widens no further than the screen allows.
         for _ in 0..20 {
             s.press(KeyCode::Char('<'));
         }
@@ -11006,7 +10571,6 @@ mod tests {
         s.terminal.backend_mut().resize(90, 30);
         s.draw();
         assert_eq!(s.app.beside, 90 - MIN_WIDTH - 4);
-        // Closed and opened again, it keeps the width it was given.
         s.terminal.backend_mut().resize(120, 30);
         s.press(KeyCode::Char('t'));
         s.press(KeyCode::Char('t'));
@@ -11019,13 +10583,10 @@ mod tests {
         let mut s = Screen::new(doc, 120, 30, ViewerOptions::default());
         s.press(KeyCode::Char('t'));
         assert_eq!(s.app.form(), Some(OutlineForm::Sidebar));
-        // The same key closes it again.
         s.press(KeyCode::Char('t'));
         assert!(s.app.outline.is_none());
-        // The other key opens the window; the first switches to the sidebar.
         s.press(KeyCode::Char('T'));
         assert_eq!(s.app.form(), Some(OutlineForm::Window));
-        // A fold made in one form is kept in the other.
         s.press(KeyCode::Char('h'));
         assert_eq!(shown(&s), ["One"]);
         s.press(KeyCode::Char('t'));
@@ -11044,15 +10605,12 @@ mod tests {
         let mut s = Screen::new(Doc::whole("Doc", text), 120, 30, ViewerOptions::default());
         s.press(KeyCode::Char('T'));
         let before = s.app.offset;
-        // Nothing reaches the text behind the window: it doesn't scroll, and
-        // no other panel opens under it.
         for code in [KeyCode::PageDown, KeyCode::Char(' '), KeyCode::Char('?')] {
             s.press(code);
         }
         assert_eq!(s.app.offset, before);
         assert!(!matches!(s.app.dialog, Dialog::Help));
         assert_eq!(s.app.form(), Some(OutlineForm::Window));
-        // `q` closes the window and leaves the reader open.
         s.press(KeyCode::Char('q'));
         assert_eq!(s.app.form(), None);
         assert!(!s.app.quit);
@@ -11089,14 +10647,12 @@ mod tests {
         let row = s.app.laid(0).heading(1).expect("Two is numbered").row;
         assert_eq!(s.app.offset, row + 1);
         assert!(s.text(OUTLINE_COLUMNS)[0].contains("Two"), "{frame}");
-        // And back up to the first.
         let frame = s.press(KeyCode::Char('k'));
         assert_eq!(picked(&frame), "One");
         let one = s.app.laid(0).heading(0).expect("One is numbered").row;
         assert_eq!(s.app.offset, one + 1);
     }
 
-    /// The entries the outline panel shows, in order.
     fn shown(s: &Screen) -> Vec<String> {
         let open = s.app.outline.as_ref().expect("an outline is open");
         open.tree
@@ -11112,7 +10668,6 @@ mod tests {
         let mut s = Screen::new(Doc::whole("Doc", text), 120, 30, ViewerOptions::default());
         s.press(KeyCode::Char('t'));
         assert_eq!(picked(&s.draw()), "One");
-        // The wheel scrolls the text, and the panel says where it got to.
         let two = s.app.laid(0).heading(1).expect("Two is numbered").row;
         for _ in 0..20 {
             if s.app.offset > two {
@@ -11121,7 +10676,6 @@ mod tests {
             s.mouse(MouseEventKind::ScrollDown, 100, 5);
         }
         assert_eq!(picked(&s.draw()), "Two");
-        // And back up, within the first section again.
         s.app.scroll_by(-(two as isize));
         s.draw();
         assert_eq!(picked(&s.draw()), "One");
@@ -11129,7 +10683,6 @@ mod tests {
 
     #[test]
     fn crossing_a_page_moves_the_outline_to_that_page_s_headings() {
-        // The same headings on both pages: still another tree, its folds not carried over.
         let page = format!(
             "# First\n\n## Child\n\n{}\n\n## Third\n\n{}",
             filler(20),
@@ -11152,11 +10705,9 @@ mod tests {
             }
             s.app.scroll_by(10);
         }
-        // Past the page's first heading, still above its last.
         s.app.scroll_by(10);
         assert_eq!(picked(&s.draw()), "Child");
         assert_eq!(shown(&s), ["First", "Child", "Third"]);
-        // On the blank row just above Child the text is still under First.
         let child = s.app.laid(1).heading(1).expect("Child is numbered").row;
         let top = s.app.prefix(1) + child - 1;
         s.app.scroll_by(top as isize - s.app.offset as isize);
@@ -11172,7 +10723,6 @@ mod tests {
         let second = s.app.laid(0).heading(1).expect("the second Notes").row;
         assert_eq!(s.app.offset, second + 1);
         assert_eq!(picked(&s.draw()), "Notes");
-        // The first is still its own entry, above this one.
         s.press(KeyCode::Char('k'));
         let first = s.app.laid(0).heading(0).expect("the first Notes").row;
         assert_eq!(s.app.offset, first + 1);
@@ -11186,7 +10736,6 @@ mod tests {
         let frame = s.press(KeyCode::Char('j'));
         let ho = s.app.laid(0).heading(1).expect("Ho is numbered").row;
         assert_eq!(s.app.offset, ho + 1);
-        // Large letters are not in the page text, so this is the drawn row.
         assert!(s.text(OUTLINE_COLUMNS)[0].contains('█'), "{frame}");
     }
     #[test]
@@ -11204,15 +10753,12 @@ mod tests {
         for c in "bet".chars() {
             s.press(KeyCode::Char(c));
         }
-        // The matches, and the entry above the first, which holds it.
         assert_eq!(shown(&s), ["Alpha", "Beta", "Beta again"]);
         let frame = s.draw();
         assert_eq!(picked(&frame), "Beta");
         assert!(frame.contains("“bet▏” · 2 of 4"), "{frame}");
-        // Backspace takes a letter off the filter while it is typed.
         s.press(KeyCode::Backspace);
         assert_eq!(s.app.outline.as_ref().unwrap().tree.filter.text(), "be");
-        // Tab moves on to the next match; Enter puts the text there and ends the search.
         s.press(KeyCode::Tab);
         s.press(KeyCode::Enter);
         let again = s
@@ -11224,7 +10770,6 @@ mod tests {
         assert_eq!(s.app.offset, again + 1);
         assert_eq!(shown(&s), ["Alpha", "Beta", "Trot", "Beta again"]);
         assert_eq!(picked(&s.draw()), "Beta again");
-        // Escape ends a search and leaves the text where it is.
         let before = s.app.offset;
         s.press(KeyCode::Char('/'));
         for c in "alp".chars() {
@@ -11234,7 +10779,6 @@ mod tests {
         s.press(KeyCode::Esc);
         assert_eq!(s.app.offset, before);
         assert_eq!(s.app.outline.as_ref().unwrap().tree.filter.text(), "");
-        // Escape then closes the outline.
         s.press(KeyCode::Esc);
         assert!(s.app.outline.is_none());
     }
@@ -11276,7 +10820,6 @@ mod tests {
         );
         let two = s.app.laid(0).heading(1).expect("Two is numbered").row;
         assert_eq!(s.app.offset, two + 1);
-        // The window is shut, and the text stays where the outline left it.
         let frame = s.press(KeyCode::Esc);
         assert!(s.app.outline.is_none());
         assert_eq!(s.app.offset, two + 1);
@@ -11317,7 +10860,6 @@ mod tests {
 
     #[test]
     fn a_resize_before_the_next_frame_is_seen_by_the_outline_key() {
-        // The terminal narrows and `t` arrives in the same batch, before a draw.
         let doc = Doc::whole("Doc", "# One\n\nwords");
         let mut s = Screen::new(doc, 120, 20, ViewerOptions::default());
         s.draw();
@@ -11329,7 +10871,6 @@ mod tests {
             s.app.notice.as_deref(),
             Some("the screen is too narrow for the outline")
         );
-        // And the other way: widened, then `t` before a draw.
         s.terminal.backend_mut().resize(120, 20);
         s.app.resized(120);
         s.tap(KeyCode::Char('t'));
@@ -11338,7 +10879,6 @@ mod tests {
 
     #[test]
     fn opening_the_sidebar_over_a_paged_text_keeps_the_place_read() {
-        // 120 columns pages the text; the sidebar leaves too few, so it scrolls.
         let page = filler(60);
         let mut s = Screen::new(
             book(&[page.as_str(), page.as_str()]),
@@ -11361,7 +10901,6 @@ mod tests {
             before, "Filler 0.",
             "the text was read past the page's start"
         );
-        // Filler has no headings, so the book gets a bookmark to outline.
         s.app.doc.bookmarks = vec![crate::doc::Bookmark {
             title: "Start".into(),
             depth: 0,
@@ -11374,9 +10913,6 @@ mod tests {
 
     #[test]
     fn jumping_to_the_last_heading_highlights_it_despite_clamp_end() {
-        // The end of the document is short, so clamp_end pulls the view back
-        // and the last heading does not land on the top row. It must still be
-        // the highlighted entry, and a further j must not get stuck.
         let text = format!("# One\n\n{}## Last\n\nend.", filler(15));
         let mut s = Screen::new(Doc::whole("Doc", text), 120, 30, ViewerOptions::default());
         s.press(KeyCode::Char('t'));
@@ -11390,9 +10926,6 @@ mod tests {
 
     #[test]
     fn a_second_step_goes_on_from_the_one_the_first_reached() {
-        // Two keys can arrive before a frame is drawn: the second one must move
-        // on from where the first jumped to, not from the screen the first
-        // frame still shows.
         let text = format!(
             "## One\n\n{}## Two\n\n{}## Three\n\n{}",
             filler(14),
@@ -11420,8 +10953,6 @@ mod tests {
         s.press(KeyCode::Char('t'));
         s.press(KeyCode::Char('G'));
         assert_eq!(picked(&s.draw()), "Two");
-        // Read on below the last heading: a step down has nowhere to go, and
-        // must not pull the text back to the heading.
         let two = s.app.laid(0).heading(1).expect("Two is numbered").row;
         s.app.scroll_by((two + 5) as isize);
         let before = s.app.offset;
@@ -11433,8 +10964,6 @@ mod tests {
 
     #[test]
     fn folding_a_leaf_heading_folds_the_group_it_hangs_under() {
-        // The cursor is on a child heading with nothing under it. `h` folds the
-        // nearest ancestor that has children, the same as a file in a diff.
         let text = format!(
             "# One\n\n{}## Child\n\n{}## Other\n\n{}",
             filler(14),
@@ -11443,7 +10972,6 @@ mod tests {
         );
         let mut s = Screen::new(Doc::whole("Doc", text), 120, 30, ViewerOptions::default());
         s.press(KeyCode::Char('t'));
-        // Move off the root onto the child, which is the highlighted entry.
         s.press(KeyCode::Char('j'));
         assert_eq!(picked(&s.draw()), "Child");
         s.press(KeyCode::Char('h'));
@@ -11464,7 +10992,6 @@ mod tests {
             "the drag begun in the text never ended"
         );
     }
-    /// A page of text taller than the screen, so a jump to it stays on it.
     fn tall(title: &str) -> String {
         format!("# {title}\n\n{}", filler(30))
     }
@@ -11482,7 +11009,6 @@ mod tests {
             ViewerOptions::default(),
         );
         let frame = s.press(KeyCode::Char('t'));
-        // The tree is the book's own, at its own depths, whatever the page shows.
         assert_eq!(shown(&s), ["First", "Nested", "Third"]);
         assert_eq!(picked(&frame), "First");
         let frame = s.press(KeyCode::Char('j'));
@@ -11492,7 +11018,6 @@ mod tests {
         let frame = s.press(KeyCode::Char('j'));
         assert_eq!(s.app.current, 2);
         assert_eq!(picked(&frame), "Third");
-        // And back up.
         let frame = s.press(KeyCode::Char('k'));
         assert_eq!(s.app.current, 1);
         assert_eq!(picked(&frame), "Nested");
@@ -11520,8 +11045,6 @@ mod tests {
 
     #[test]
     fn bookmarks_sharing_a_page_are_walked_one_by_one() {
-        // Three entries on one page: a second `j` must leave the entry the
-        // first one landed on, not look the page up again and find the same.
         let pages = [tall("First")];
         let mut s = Screen::new(
             bookmarked(
@@ -11572,7 +11095,6 @@ mod tests {
         assert_eq!(parse_color_reply("garbage"), None);
     }
 
-    /// Opens the Ask dialog on a passage and types `question`; `\n` is alt+enter.
     fn ask(screen: &mut Screen, question: &str) -> String {
         screen.app.dialog = Dialog::Ask {
             typed: TextBox::default(),

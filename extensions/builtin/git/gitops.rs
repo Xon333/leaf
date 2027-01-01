@@ -1,6 +1,3 @@
-//! Build a concrete, inspectable Git operation. Rebuild it under the
-//! repository write lock so a moved ref or renumbered stash cancels it.
-
 use std::fs::{File, OpenOptions};
 use std::process::{Command, Stdio};
 
@@ -18,15 +15,11 @@ pub struct WriteLock(File);
 
 impl Drop for WriteLock {
     fn drop(&mut self) {
-        // A concurrently spawned child can briefly share the open file
-        // description. Release the lock before closing our descriptor.
         let _ = self.0.unlock();
     }
 }
 
 impl Checkout {
-    /// Cooperate with other Leaf sessions, including in linked worktrees.
-    /// Git still owns its own locks. Closing this handle releases ours.
     pub fn write_lock(&self) -> Result<WriteLock> {
         let file = OpenOptions::new()
             .read(true)
@@ -48,7 +41,6 @@ impl Checkout {
 enum Program {
     Git,
     Clove,
-    /// Two Git commands in a row, through `sh`.
     Shell,
 }
 
@@ -60,7 +52,6 @@ pub struct Plan {
     input: String,
     program: Program,
     args: Vec<String>,
-    /// Variables for Git, such as Leaf as its editor during a rebase.
     env: Vec<(String, String)>,
     work: Option<Fingerprint>,
     pub effect: String,
@@ -131,7 +122,6 @@ fn outgoing(repo: &Checkout, basis: &Basis) -> Result<(String, String, bool)> {
 }
 
 fn has_clove(repo: &Checkout) -> bool {
-    // Clove also reports success for a checkout it has never initialized.
     let Ok(status) = Command::new("clove")
         .args(["status", "--json"])
         .current_dir(&repo.root)
@@ -404,7 +394,6 @@ impl Plan {
                 step.effect
             }
             Squash | FixupCommit | DropCommit if input.split_whitespace().count() > 1 => {
-                // A range from the list, newest first.
                 let oids: Vec<&str> = input.split_whitespace().collect();
                 let oldest = oids[oids.len() - 1];
                 let base = rebase_base(repo, oldest, DropCommit)?;
@@ -441,7 +430,6 @@ impl Plan {
                 }
             }
             Pick | PasteCommits if !input.trim().is_empty() => {
-                // Oldest first, so they apply in their order.
                 let oids: Vec<&str> = input.split_whitespace().collect();
                 add(&["cherry-pick"]);
                 add(&oids);
@@ -542,7 +530,6 @@ impl Plan {
                     return fail("Enter a commit message.");
                 }
                 if action == Reword && basis.head.as_deref() == Some(oid.as_str()) {
-                    // The newest commit needs no rebase.
                     add(&[
                         "commit",
                         "--amend",
@@ -571,7 +558,6 @@ impl Plan {
                         env.push(("GIT_EDITOR".into(), editor("message")?));
                         env.push(("LEAF_GIT_MESSAGE".into(), input.trim().to_owned()));
                     } else {
-                        // Squashing keeps both messages as Git combines them.
                         env.push(("GIT_EDITOR".into(), "true".into()));
                     }
                     match action {
@@ -835,8 +821,6 @@ impl Plan {
         self.action
     }
 
-    /// Safe, routine operations run at once. Anything that rewrites history,
-    /// deletes saved work or merges asks first.
     pub fn needs_confirmation(&self) -> bool {
         !matches!(
             self.action,
@@ -878,12 +862,10 @@ impl Plan {
         )
     }
 
-    /// Operations that may open Git's editor leave the screen to Git.
     pub fn needs_terminal(&self) -> bool {
         matches!(self.action, Action::Interactive | Action::Continue)
     }
 
-    /// What finished, in a few words for the footer.
     pub fn done(&self) -> String {
         match self.action {
             Action::Fetch => "fetched".into(),
@@ -928,9 +910,6 @@ impl Plan {
         }
     }
 
-    /// Runs the operation. With `capture`, Git gets no terminal: prompts
-    /// for credentials fail instead of hanging, and Git's output comes back
-    /// in the error so the person can read it inside Leaf.
     pub fn execute(self, repo: &Checkout, capture: bool) -> Result<String> {
         let _lock = repo.write_lock()?;
         let status = repo.check(&self.basis)?;
@@ -996,7 +975,6 @@ impl Plan {
             self.action,
             Action::BisectBad | Action::BisectGood | Action::BisectSkip
         ) {
-            // Git says how many steps are left, or which commit it found.
             let said = String::from_utf8_lossy(&output.stdout);
             if let Some(line) = said.lines().find(|l| !l.trim().is_empty()) {
                 return Ok(label(line));
@@ -1006,12 +984,10 @@ impl Plan {
     }
 }
 
-/// Git's own words, without control characters, newlines kept.
 fn label_lines(text: &str) -> String {
     text.lines().map(label).collect::<Vec<_>>().join("\n")
 }
 
-/// What Git prints when it wanted to ask for credentials and couldn't.
 const PROMPTS: &[&str] = &[
     "terminal prompts disabled",
     "could not read Username",
@@ -1021,8 +997,6 @@ const PROMPTS: &[&str] = &[
     "Host key verification failed",
 ];
 
-/// Leaf marks its own undo and redo in the reflog with this, so the next
-/// undo steps past them, as lazygit does.
 const UNDO: &str = "leaf undo";
 const REDO: &str = "leaf redo";
 
@@ -1035,7 +1009,6 @@ fn commit(item: Option<&Item>) -> Result<(&String, &String)> {
     }
 }
 
-/// Which side of a conflict to keep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keep {
     Ours,
@@ -1043,9 +1016,6 @@ pub enum Keep {
     Both,
 }
 
-/// Rewrites the conflict blocks in a file's text, keeping one side or both.
-/// With a line number, only the block containing that line changes.
-/// Returns `None` when no block matched.
 pub fn keep(text: &str, keep: Keep, line: Option<usize>) -> Option<String> {
     enum Part {
         Outside,
@@ -1101,17 +1071,12 @@ pub fn keep(text: &str, keep: Keep, line: Option<usize>) -> Option<String> {
             Part::Base | Part::Outside => {}
         }
     }
-    // An unterminated block stays as it was.
     if !matches!(part, Part::Outside) {
         out.push_str(&block);
     }
     changed.then_some(out)
 }
 
-/// Moves part of a commit out of it and into the staged changes. `patch` is
-/// that part as the commit made it, built so it also applies in reverse to
-/// the commit's tree. The commit is rebuilt without it, the commits after
-/// it are replayed, and the part is staged.
 pub fn uncommit(repo: &Checkout, basis: &Basis, oid: &str, patch: &[u8]) -> Result<String> {
     let _lock = repo.write_lock()?;
     let status = repo.check(basis)?;
@@ -1134,7 +1099,6 @@ pub fn uncommit(repo: &Checkout, basis: &Basis, oid: &str, patch: &[u8]) -> Resu
     let saved = repo.dir.join("leaf-uncommit.patch");
     std::fs::write(&saved, patch)
         .map_err(|e| Failed::Message(format!("Couldn't save the patch ({e}). Nothing changed.")))?;
-    // Rebuild the commit's tree without the part, in a scratch index.
     let index = repo.dir.join("leaf-uncommit.index");
     let scratch = |args: &[&str]| -> Result<String> {
         let out = repo
@@ -1189,7 +1153,6 @@ pub fn uncommit(repo: &Checkout, basis: &Basis, oid: &str, patch: &[u8]) -> Resu
     }
     let rebuilt = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     if newest {
-        // The index and working files keep the lines, so they show as staged.
         repo.write(&["reset", "--soft", &rebuilt], &[])?;
     } else {
         repo.write(&["rebase", "--autostash", "--onto", &rebuilt, oid], &[])
@@ -1208,7 +1171,6 @@ pub fn uncommit(repo: &Checkout, basis: &Basis, oid: &str, patch: &[u8]) -> Resu
     Ok("moved the lines out · they're staged · z undoes it".into())
 }
 
-/// Whether a file's text still has conflict markers.
 pub fn has_markers(text: &str) -> bool {
     text.lines().any(|l| l.starts_with("<<<<<<<"))
 }
@@ -1223,7 +1185,6 @@ fn first_remote(repo: &Checkout) -> Result<String> {
     first.ok_or_else(|| Failed::Message("Add a remote first: find add remote under :.".into()))
 }
 
-/// Leaf itself, as a shell command Git can run as an editor.
 fn editor(role: &str) -> Result<String> {
     let exe = crate::executable()
         .map_err(|e| Failed::Message(format!("Couldn't find Leaf's own path ({e}).")))?;
@@ -1233,9 +1194,6 @@ fn editor(role: &str) -> Result<String> {
     Ok(format!("'{}' git __{role}", exe.replace('\'', r"'\''")))
 }
 
-/// The commit a one-commit rebase starts after, or `None` for the root.
-/// Squash, fixup and moving down also rewrite the parent, so they start
-/// one further back.
 fn rebase_base(repo: &Checkout, oid: &str, action: Action) -> Result<Option<String>> {
     if repo
         .read(&["merge-base", "--is-ancestor", oid, "HEAD"])
@@ -1281,7 +1239,6 @@ fn rebase_base(repo: &Checkout, oid: &str, action: Action) -> Result<Option<Stri
     Ok(base)
 }
 
-/// One step back or forward through what changed HEAD.
 struct Step {
     args: Vec<String>,
     reflog: String,
@@ -1307,7 +1264,6 @@ impl Step {
             if subject.starts_with(UNDO) {
                 if redo && pending == 0 {
                     let before = before.ok_or(Failed::Format("reflog"))?;
-                    // An undone switch names where it came from.
                     let back = subject
                         .split_once("moving from ")
                         .and_then(|(_, rest)| rest.split_once(" to "))
@@ -1341,8 +1297,6 @@ impl Step {
         }
     }
 
-    /// Back to a branch by name when the step was a switch, else moves the
-    /// branch with `reset --keep`, which refuses to overwrite local edits.
     fn to(repo: &Checkout, mark: &str, branch: Option<&str>, oid: &str, subject: &str) -> Self {
         let verb = if mark == UNDO { "Undo" } else { "Redo" };
         let effect = format!("{verb}: {}", label(subject));
@@ -1375,8 +1329,6 @@ impl Step {
     }
 }
 
-/// `leaf git __todo FILE`: Git's sequence editor for a one-commit rebase.
-/// `LEAF_GIT_TODO` holds the verb and the commit, such as `drop 1a2b…`.
 pub fn edit_todo(path: &std::path::Path) -> std::result::Result<(), String> {
     let order = std::env::var("LEAF_GIT_TODO").map_err(|_| "LEAF_GIT_TODO isn't set")?;
     let (verb, oids) = order
@@ -1406,7 +1358,6 @@ pub fn edit_todo(path: &std::path::Path) -> std::result::Result<(), String> {
     std::fs::write(path, lines.join("\n") + "\n").map_err(|e| e.to_string())
 }
 
-/// `leaf git __message FILE`: Git's editor for a reworded commit.
 pub fn write_message(path: &std::path::Path) -> std::result::Result<(), String> {
     let message = std::env::var("LEAF_GIT_MESSAGE").map_err(|_| "LEAF_GIT_MESSAGE isn't set")?;
     std::fs::write(path, message + "\n").map_err(|e| e.to_string())
@@ -1623,7 +1574,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("todo");
         std::fs::write(&path, "pick 1111111 one\npick 2222222 two\n# help\n").unwrap();
-        // SAFETY: the variable is read only by edit_todo, on this thread.
         unsafe { std::env::set_var("LEAF_GIT_TODO", "drop 2222222abcdef") };
         edit_todo(&path).unwrap();
         assert_eq!(

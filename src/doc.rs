@@ -1,5 +1,3 @@
-//! A readable document: markdown pages plus the images they reference.
-
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -10,7 +8,6 @@ use crate::mono::Rgb;
 
 const IMAGE_SCHEME: &str = "leaf-image:";
 pub const WATCH_TICK: Duration = Duration::from_millis(250);
-/// How often a live file, like a board an agent draws on, is looked at.
 pub const LIVE_TICK: Duration = Duration::from_millis(30);
 const RETRY: Duration = Duration::from_secs(5);
 
@@ -48,12 +45,7 @@ pub struct Watch {
     failed: Option<(Stamp, Instant)>,
     pending: Option<(Stamp, crate::pdf::Loading)>,
     tick: Duration,
-    /// Whether a change waits for the file to look the same twice before
-    /// it's read. A live file is read at once and a half-written one is
-    /// refused by its loader instead.
     settle: bool,
-    /// The format `--type` named, kept so the file reloads in it. `None`
-    /// reads it by its extension.
     format: Option<crate::format::Format>,
 }
 
@@ -77,8 +69,6 @@ impl Watch {
         }
     }
 
-    /// Watches a file that changes while it's open, picking up each write
-    /// within `LIVE_TICK`.
     pub fn live(path: PathBuf) -> Self {
         Self {
             tick: LIVE_TICK,
@@ -107,9 +97,6 @@ impl Watch {
         now
     }
 
-    /// Notes a write of our own. The file is read again on the next look
-    /// rather than taken as ours, since someone else may have written it
-    /// right after; the reader drops it when it matches what it wrote.
     pub fn saved(&mut self) {
         self.invalidate();
         self.failed = None;
@@ -136,7 +123,6 @@ impl Watch {
         Some(value)
     }
 
-    /// Reads the file in the format `--type` named, from now on.
     pub fn read_as(self, format: crate::format::Format) -> Self {
         Self {
             format: Some(format),
@@ -144,15 +130,11 @@ impl Watch {
         }
     }
 
-    /// The document again, once the file has changed: in the format
-    /// `--type` named, or else as its extension says.
     pub fn document(&mut self) -> Option<Doc> {
         if let Some(format) = self.format.clone() {
             return self.read(|path| format.open(path));
         }
         let load = crate::load_file;
-        // Big office files take a moment to lay out, so they load in the
-        // background like PDFs and EPUBs.
         let paged = self
             .path
             .extension()
@@ -189,65 +171,42 @@ impl Watch {
     }
 }
 
-/// Where a markdown image href points.
 pub enum ImageRef<'a> {
-    /// An image embedded in the document, by id.
     Embedded(&'a str),
-    /// An image on the web.
     Remote(&'a str),
 }
 
-/// What a document is made of. Pages are read on demand, so a book of
-/// thousands of pages opens at once and only the pages being read cost
-/// anything. Embedded images are decoded only when shown.
 pub trait Source {
-    /// Markdown of the page at `index` (0-based).
     fn page(&self, index: usize) -> Rc<str>;
-    /// False only when the source can rule out a match without laying out the page.
     fn may_contain(&self, _index: usize, _query: &crate::find::Query) -> bool {
         true
     }
     fn stale(&self) -> bool {
         false
     }
-    /// Pixel size of an embedded image, known without decoding it.
     fn image_size(&self, id: &str) -> Option<(u32, u32)>;
-    /// The pixels of an embedded image, at most `width` pixels wide, or `None`
-    /// if it can't be decoded.
     fn decode(&self, id: &str, width: u32) -> Option<RgbaImage>;
-    /// Whether an embedded image is drawn in the terminal's colors.
     fn is_themed_image(&self, _id: &str) -> bool {
         false
     }
-    /// Whether an embedded image is a whole page drawn as designed, shown
-    /// as tall as the column's width makes it rather than capped.
     fn is_page(&self, _id: &str) -> bool {
         false
     }
-    /// Whether this document is a single picture opened on its own.
     fn is_picture(&self) -> bool {
         false
     }
-    /// An image drawn in `ink` on a transparent `paper`, at most `width` pixels wide.
     fn draw(&self, _id: &str, _width: u32, _ink: Rgb, _paper: Rgb) -> Option<RgbaImage> {
         None
     }
-    /// How the document is shown, for one that can be shown two ways;
-    /// `None` for one that can't.
     fn look(&self) -> Option<Look> {
         None
     }
-    /// Shows the document another way. Pages keep their numbers, so the
-    /// reader stays on the same page.
     fn set_look(&self, _look: Look) {}
 }
 
-/// The two ways an office document can be shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Look {
-    /// As its author designed it: its own fonts, colors and layout, drawn as a picture.
     Original,
-    /// As text in the terminal's own font and colors.
     Terminal,
 }
 
@@ -262,25 +221,19 @@ impl Look {
 
 pub struct Doc {
     pub title: String,
-    /// Total pages, when the source has pages; a source without pages is one page.
     pub page_count: Option<usize>,
-    /// The document's own bookmarks: a PDF's outline, an EPUB's table of contents.
     pub bookmarks: Vec<Bookmark>,
     pub source: Box<dyn Source>,
 }
 
-/// A place the document itself points to, unlike the reader's `progress::Bookmark`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bookmark {
     pub title: String,
-    /// How deep it hangs in the document's outline, from 0 at the root.
     pub depth: usize,
-    /// The page it goes to, 0-based.
     pub page: usize,
 }
 
 impl Doc {
-    /// A document whose markdown is known up front.
     pub fn whole(title: impl Into<String>, markdown: impl Into<String>) -> Self {
         Doc {
             title: title.into(),
@@ -290,12 +243,10 @@ impl Doc {
         }
     }
 
-    /// How many pages the viewer lays out.
     pub fn pages(&self) -> usize {
         self.page_count.unwrap_or(1)
     }
 
-    /// The markdown href for an embedded image.
     pub fn image_href(id: &str) -> String {
         format!("{IMAGE_SCHEME}{id}")
     }
@@ -466,7 +417,6 @@ mod tests {
         );
 
         std::fs::copy(sample, &path).unwrap();
-        // Windows sets a file's times only through a handle that can write.
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(42))
             .unwrap();

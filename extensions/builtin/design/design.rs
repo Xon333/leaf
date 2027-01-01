@@ -1,25 +1,8 @@
-//! A `.leaf` design: one HTML file that holds every artboard of a design.
-//!
-//! The file is plain HTML, so an agent writes it with its own tools:
-//!
-//! - `<style data-leaf-tokens>` in the head holds the design tokens as CSS
-//!   custom properties on `:root`.
-//! - Any other `<style>` or `<link rel="stylesheet">` in the head is shared
-//!   by every artboard.
-//! - Each `<leaf-artboard id width [height] [name] [group] [x y]>` in the
-//!   body is one artboard. Its own `<style>` applies only inside it.
-//!
-//! Scripts are never run. The canvas (`designview`, `src/design/canvas.html`)
-//! draws each artboard in its own shadow root, so styles stay apart. This
-//! module reads the file for the command line: `leaf design check`, `tree`
-//! and `new`, and the size of an artboard for `shot`.
-
 use std::fmt::Write as _;
 use std::path::Path;
 
 use dom_query::{Document, NodeRef};
 
-/// Widest or tallest an artboard may be, in CSS pixels.
 const MAX_SIZE: u32 = 20_000;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -58,48 +41,35 @@ pub enum DesignFailed {
     },
 }
 
-/// One design token: a custom property from `<style data-leaf-tokens>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token {
-    /// Without the leading `--`.
     pub name: String,
     pub value: String,
 }
 
-/// One artboard, as the file declares it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Artboard {
     pub id: String,
     pub name: String,
     pub group: Option<String>,
     pub width: u32,
-    /// `None` grows with the content.
     pub height: Option<u32>,
-    /// Where it sits on the canvas, when the file says. Without it the canvas
-    /// lays artboards out in rows, one row per group.
     pub at: Option<(f64, f64)>,
 }
 
-/// One layer in an artboard's outline (`leaf design tree`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layer {
     pub depth: usize,
-    /// `tag#id.class`, as a selector would name it.
     pub label: String,
-    /// The `data-name` the file gives it.
     pub name: Option<String>,
-    /// The first words of its own text.
     pub text: Option<String>,
 }
 
-/// A design as read from its file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Design {
     pub title: String,
     pub tokens: Vec<Token>,
     pub artboards: Vec<Artboard>,
-    /// Things leaf leaves out or can't use, said plainly. They don't stop
-    /// the design from opening.
     pub warnings: Vec<String>,
 }
 
@@ -112,7 +82,6 @@ impl Design {
         Self::parse(&source, &path.display().to_string())
     }
 
-    /// Reads a design from its source. `path` only names it in errors.
     pub fn parse(source: &str, path: &str) -> Result<Self, DesignFailed> {
         let document = Document::from(source);
         let title = document.select("head > title").text().trim().to_owned();
@@ -162,7 +131,6 @@ impl Design {
         self.artboards.iter().find(|a| a.id == id)
     }
 
-    /// A short summary for `leaf design check`.
     pub fn summary(&self) -> String {
         let mut out = String::new();
         let title = if self.title.is_empty() {
@@ -197,7 +165,6 @@ impl Design {
     }
 }
 
-/// The layers of artboard `id` in `source`, outermost first.
 pub fn outline(source: &str, id: &str) -> Option<Vec<Layer>> {
     let document = Document::from(source);
     let node = *document
@@ -212,7 +179,6 @@ pub fn outline(source: &str, id: &str) -> Option<Vec<Layer>> {
     Some(layers)
 }
 
-/// `layers` as text, one line each, indented by depth.
 pub fn render_outline(layers: &[Layer]) -> String {
     let mut out = String::new();
     for layer in layers {
@@ -252,7 +218,6 @@ fn collect(node: &NodeRef, depth: usize, layers: &mut Vec<Layer>) {
             .filter(|n| !n.is_empty()),
         text: (!text.is_empty()).then_some(text),
     });
-    // SVG insides are drawing, not layers anyone comments on one by one.
     if node.node_name().is_some_and(|t| &*t == "svg") {
         return;
     }
@@ -261,7 +226,6 @@ fn collect(node: &NodeRef, depth: usize, layers: &mut Vec<Layer>) {
     }
 }
 
-/// The text with runs of white space made one space, cut to `limit` characters.
 fn words(text: &str, limit: usize) -> String {
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if joined.chars().count() <= limit {
@@ -341,8 +305,6 @@ fn artboard(node: &NodeRef, index: usize) -> Result<Artboard, DesignFailed> {
     })
 }
 
-/// Custom properties declared in a block of CSS, in order. A later
-/// declaration of the same name replaces the earlier one in place.
 fn tokens_in(css: &str) -> Vec<Token> {
     let without_comments = strip_comments(css);
     let mut tokens: Vec<Token> = Vec::new();
@@ -381,8 +343,6 @@ fn strip_comments(css: &str) -> String {
     out
 }
 
-/// Names used as `var(--name)` with no token and no other declaration in
-/// the file, sorted. A `var()` with a fallback counts as defined.
 fn undefined_tokens(source: &str, tokens: &[Token]) -> Vec<String> {
     let mut declared: Vec<String> = tokens.iter().map(|t| t.name.clone()).collect();
     declared.extend(tokens_in(source).into_iter().map(|t| t.name));
@@ -408,8 +368,6 @@ fn undefined_tokens(source: &str, tokens: &[Token]) -> Vec<String> {
     missing
 }
 
-/// The file `leaf design new` writes: tokens, a shared button style, and
-/// two takes on a landing page's first screen, one per group.
 pub fn starter(title: &str) -> String {
     let title = title
         .replace('&', "&amp;")

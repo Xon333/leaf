@@ -1,12 +1,3 @@
-//! `leaf rex links on|off`: on macOS, a Markdown path `cmd`-clicked in Rex
-//! opens in a Leaf pane beside the focused pane. Rex hands a
-//! clicked file path to the default app for its type and tells its plugins
-//! nothing, so `on` makes a small helper app (src/links.swift) the default
-//! app for Markdown. When Rex is in front, the helper sends the file to
-//! `leaf rex links open`. Anywhere else it sends it to the app that was the
-//! default before, so Finder works as it did. `off` puts that app back.
-
-// Only the macOS side and the tests use the helpers below.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::process::ExitCode;
@@ -18,28 +9,18 @@ use std::{
 
 use serde_json::{Value, json};
 
-/// The label of the pane a clicked file opens in. The next click replaces it.
 const LABEL: &str = "leaf links";
 
-/// `[links] placement`: where a clicked file opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Placement {
-    /// In a pane to the right of the focused pane, which keeps the focus.
     #[default]
     Beside,
-    /// In a floating pane over the window. It takes the focus, so `q` closes
-    /// it, and Rex's own keys dock it into the layout or move it to a tab.
     Floating,
 }
 
-/// Where a floating preview sits, as [x, y, w, h] fractions of the window.
 const FLOATING_BOUNDS: [f64; 4] = [0.1, 0.06, 0.8, 0.88];
 
-/// The `session.new_layer` request for a floating preview that runs
-/// `command`. `rex split` can't float a pane, so this goes through `rex api call`.
-/// `window` is the clicked window: left out, Rex would use whichever window is
-/// active by the time the call lands.
 fn floating_layer(session: &str, window: &str, dir: &str, command: &[&str]) -> Value {
     let mut options = json!({ "command": command });
     if !dir.is_empty() {
@@ -58,18 +39,14 @@ fn floating_layer(session: &str, window: &str, dir: &str, command: &[&str]) -> V
     })
 }
 
-/// The helper's bundle identifier.
 const BUNDLE_ID: &str = "app.dipxsy.leaf.links";
 
-/// Gets Markdown when no other app was its default.
 const TEXTEDIT: &str = "com.apple.TextEdit";
 
-/// Runs `leaf rex links ARGS`.
 pub fn command(args: &[String]) -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("on") => crate::Feature::Reader.require().and_then(|_| on()),
         Some("off") => off(),
-        // The helper passes the session Rex is showing and the opened file.
         Some("open") if args.len() == 3 => crate::Feature::Reader
             .require()
             .and_then(|_| open(&args[1], &args[2])),
@@ -92,7 +69,6 @@ pub fn command(args: &[String]) -> ExitCode {
     }
 }
 
-/// Escapes `text` for an XML string.
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -105,8 +81,6 @@ fn xml_unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// The helper's Info.plist. It sends files to the leaf at `binary` when Rex
-/// is in front, and to the app `fallback` names otherwise.
 fn info_plist(binary: &str, fallback: &str) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -153,7 +127,6 @@ fn info_plist(binary: &str, fallback: &str) -> String {
     )
 }
 
-/// The app an installed helper hands files to when Rex isn't in front.
 fn fallback_in(plist: &str) -> Option<String> {
     plist_string(plist, "LeafLinksFallback")
 }
@@ -185,7 +158,6 @@ fn focused_pane(view: &Value) -> Option<&str> {
 }
 
 fn rex_session_id(session: &str) -> Option<&str> {
-    // The Mac app can qualify a local session ID with the Rex server's ID.
     let id = session.rsplit('/').next()?;
     (!id.strip_prefix("session:")?.is_empty()).then_some(id)
 }
@@ -218,7 +190,6 @@ const HELPER: &[u8] = leaf_assets::LINKS_HOST;
 #[cfg(target_os = "macos")]
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
-/// Where `on` puts the helper app.
 #[cfg(target_os = "macos")]
 fn bundle() -> Result<std::path::PathBuf, String> {
     let home = std::env::var_os("HOME")
@@ -226,7 +197,6 @@ fn bundle() -> Result<std::path::PathBuf, String> {
     Ok(std::path::PathBuf::from(home).join("Library/Application Support/leaf/Leaf Links.app"))
 }
 
-/// Runs `program` with `args` and returns what it printed.
 #[cfg(target_os = "macos")]
 fn output(program: &std::path::Path, args: &[&str]) -> Result<String, String> {
     let ran = std::process::Command::new(program)
@@ -321,7 +291,6 @@ fn install_bundle(app: &Path, binary: &Path, fallback: &str) -> Result<(), Strin
     let from =
         std::ffi::CString::new(staged_app.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     let to = std::ffi::CString::new(app.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    // Keep the previous signed app in place until the replacement is ready.
     if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
         return Err(format!(
             "couldn't replace Leaf Links: {}",
@@ -371,7 +340,6 @@ pub fn prepare(wait_for_lock: bool) -> Result<(), String> {
         if owner.canonicalize().ok() == binary.canonicalize().ok() {
             return install_bundle(&app, &owner, fallback.as_deref().unwrap_or_default());
         }
-        // The user enabled Links from another Leaf installation.
         return Ok(());
     }
     install_bundle(&app, &binary, fallback.as_deref().unwrap_or_default())
@@ -404,7 +372,6 @@ fn off() -> Result<String, String> {
     if HELPER.is_empty() {
         return Err("this leaf was built without the Leaf Links helper. Reinstall leaf and retry `leaf rex links off`.".into());
     }
-    // Use this build's helper even when the installed app is an older build.
     use std::os::unix::fs::PermissionsExt;
     let temporary = tempfile::tempdir().map_err(|e| format!("couldn't stage the helper: {e}"))?;
     let helper = temporary.path().join("leaf-links");
@@ -447,7 +414,6 @@ fn rex_request(args: &[&str], deadline: std::time::Instant) -> Result<String, St
     }
 
     let program = crate::agent::rex_program()?;
-    // File-backed output keeps the deadline independent of pipe readers or descendants.
     let run = || -> std::io::Result<_> {
         let stdout = tempfile::tempfile()?;
         let stderr = tempfile::tempfile()?;
@@ -471,7 +437,6 @@ fn rex_request(args: &[&str], deadline: std::time::Instant) -> Result<String, St
             break status;
         }
         if Instant::now() >= deadline {
-            // Rex is the leader of the process group created above.
             unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
             let _ = child.wait();
             return Err(timed_out());
@@ -503,7 +468,6 @@ fn open(session: &str, path: &str) -> Result<String, String> {
     let view: Value = serde_json::from_str(&view)
         .map_err(|e| format!("rex session inspect printed no JSON: {e}"))?;
     let pane = focused_pane(&view).ok_or("the Rex session has no focused pane")?;
-    // focused_pane found the pane in this window, so it is set.
     let window = view["active_window_id"].as_str().unwrap_or_default();
     let listed = rex(&["block", "ls", "-s", pane, "--json"])?;
     let listed: Value =
@@ -518,8 +482,6 @@ fn open(session: &str, path: &str) -> Result<String, String> {
     let leaf = leaf.display().to_string();
     let signal_path = signal.path().to_string_lossy();
     let command = [leaf.as_str(), "--rex-link-preview", path, &signal_path];
-    // A config that doesn't read stops the preview itself with a message, so
-    // the placement only needs a fallback here.
     let placement = crate::config::load()
         .map(|config| config.links.placement)
         .unwrap_or_default();

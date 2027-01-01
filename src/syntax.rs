@@ -1,15 +1,7 @@
-//! Syntax colors for code blocks, from the Highlights WebAssembly lexers.
-//!
-//! PDF and EPUB code has no language tag. A fence language is used when the
-//! block has one; otherwise the source is guessed, and anything uncertain
-//! stays plain. Token kinds are the terminal's own palette, not a fixed theme.
-
 use std::sync::{LazyLock, Mutex};
 
 use leaf_highlights::{Lexer, Wasm2RsTrap};
 
-/// What a token is, for coloring. Identifiers stay plain so they use the
-/// terminal's text color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Plain,
@@ -28,13 +20,10 @@ pub enum Kind {
     Special,
 }
 
-/// Input lives on the second page. Lexers read past the end, so leave slack.
 const INPUT: usize = 65_536;
 const SLACK: usize = 96;
-/// A code block larger than this stays plain. Layout is already the slow part.
 const MAX_BYTES: usize = 200_000;
 
-/// One kind per character of `code`, or empty when the block stays plain.
 pub fn kinds(code: &str, hint: Option<&str>) -> Vec<Kind> {
     if code.is_empty() || code.len() > MAX_BYTES {
         return Vec::new();
@@ -45,7 +34,6 @@ pub fn kinds(code: &str, hint: Option<&str>) -> Vec<Kind> {
     tokenize(id, code)
 }
 
-/// The language a block will be lexed as, when one is known.
 fn resolve(hint: Option<&str>, code: &str) -> Option<(u8, &'static str)> {
     if let Some(hint) = hint {
         let (id, name) = lookup(hint)?;
@@ -54,8 +42,6 @@ fn resolve(hint: Option<&str>, code: &str) -> Option<(u8, &'static str)> {
     guess(code)
 }
 
-/// Whether `name` is a fence language or alias the lexers know, such as
-/// `rust`, `py` or `bat`.
 pub fn knows(name: &str) -> bool {
     lookup(name).is_some()
 }
@@ -113,9 +99,6 @@ fn guess(code: &str) -> Option<(u8, &'static str)> {
     }
 }
 
-/// Code with no telling keyword can still be plainly C-family: braces,
-/// statements ending in `;`, `//` comments, `&&`. The JS lexer colors
-/// comments, strings, numbers and control keywords right for all of them.
 fn c_like(code: &str) -> bool {
     let mut signals = 0;
     if code.lines().any(|line| line.trim_end().ends_with(';')) {
@@ -446,7 +429,6 @@ fn tokenize(lang: u8, code: &str) -> Vec<Kind> {
     paint(code, records)
 }
 
-/// Mode 3 gives (end in UTF-16 units, token id) pairs. A non-BMP character takes two units.
 fn paint(code: &str, records: &[[u8; 8]]) -> Vec<Kind> {
     static KINDS: LazyLock<[Kind; TOKEN_NAMES.len()]> =
         LazyLock::new(|| std::array::from_fn(|id| kind_of(id as u32)));
@@ -679,7 +661,6 @@ const CANON: [&str; 81] = [
     "zig",
 ];
 
-/// Fence names, sorted. The id is the one compiled into highlights.wasm 0.2.0.
 const ALIASES: &[(&str, u8)] = &[
     ("angular-html", 1),
     ("angular-ts", 72),
@@ -996,8 +977,6 @@ mod tests {
 
     #[test]
     fn code_laid_out_while_the_highlighter_starts_elsewhere_waits_and_is_colored() {
-        // As at launch: warming on its own thread (compiling across threads of
-        // its own) while the first page asks for colors.
         let warming = std::thread::spawn(warm);
         let code = "fn main() {}\n";
         let painted = kinds(code, Some("rust"));

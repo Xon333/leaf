@@ -19,9 +19,6 @@ use crate::prkeys::{PrAction, PrListAction};
 use crate::readerkeys::{BookmarksAction, InkAction, ReaderAction};
 use crate::sheetkeys::SheetAction;
 
-/// Replaces `path` through a temporary file, so a failed write leaves the old
-/// text whole. A symlinked config is written at its target, keeping the link,
-/// and a read-only one is refused as a plain write would be.
 pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
     let target = match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)?,
@@ -66,12 +63,10 @@ pub struct Config {
     pub links: LinksConfig,
     pub agents: Vec<AgentConfig>,
     pub git: GitConfig,
-    /// What translates a page; left out, nothing does.
     pub translate: Option<crate::translate::Settings>,
 }
 
 impl Config {
-    /// What translates a page, or `None` when `[translate]` isn't set.
     pub fn translate_engine(&self) -> Result<Option<crate::translate::Engine>, String> {
         self.translate
             .as_ref()
@@ -80,16 +75,12 @@ impl Config {
     }
 }
 
-/// `[git]`: settings for `leaf git`.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GitConfig {
-    /// Your own commands, listed under `:` and on their keys.
     pub commands: Vec<GitCommand>,
 }
 
-/// A `[[git.commands]]` entry. `run` goes to `sh` in the worktree, with
-/// `{oid}`, `{branch}`, `{path}` and `{root}` replaced for the selection.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GitCommand {
@@ -97,7 +88,6 @@ pub struct GitCommand {
     pub run: String,
     #[serde(default)]
     pub key: Option<String>,
-    /// Hand it the terminal instead of showing what it prints.
     #[serde(default)]
     pub terminal: bool,
 }
@@ -128,7 +118,6 @@ impl GitConfig {
     }
 }
 
-/// An agent CLI added or customized with `[[agents]]`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
@@ -169,28 +158,19 @@ fn check_agents(agents: &[AgentConfig]) -> Result<(), String> {
     Ok(())
 }
 
-/// `[simulator]`: the iOS/Android simulator pane, on macOS. `leaf sim install`
-/// downloads its models and turns it on; Rex's palette offers it only then.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SimulatorConfig {
     pub enabled: bool,
-    /// Draw a flat 2D screen instead of a 3D phone model (`--2d` / `--flat`).
     pub flat: bool,
-    /// Keep Android devices awake while plugged in (scrcpy `stay_awake=true`).
     pub stay_awake: bool,
-    /// Turn the physical Android screen off while mirroring (scrcpy `-S`).
     pub turn_screen_off: bool,
-    /// Override Android screen-off timeout in seconds while connected, restored on exit.
     pub screen_off_timeout: Option<u64>,
-    /// Turn the Android device screen off when closing the pane (`power_off_on_close=true`).
     pub power_off_on_close: bool,
-    /// Extra `key=value` options passed to `com.genymobile.scrcpy.Server`.
     pub scrcpy_args: Vec<String>,
 }
 
 impl SimulatorConfig {
-    // scrcpy parses the timeout in milliseconds as a Java int.
     pub(crate) const MAX_SCREEN_OFF_SECONDS: u64 = i32::MAX as u64 / 1000;
 
     pub(crate) fn check_scrcpy_arg(arg: &str) -> Result<(), String> {
@@ -251,7 +231,6 @@ impl SimulatorConfig {
     }
 }
 
-/// `[links]`: where `leaf rex links` opens a Markdown path `cmd`-clicked in Rex.
 #[derive(Debug, Default, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinksConfig {
@@ -261,10 +240,7 @@ pub struct LinksConfig {
 #[derive(Debug, Default, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanConfig {
-    /// Where `]`, `[` and the other block jumps leave the block they land on.
     pub jump: Jump,
-    /// Rows kept below the cursor as it moves down, like Vim's `scrolloff`
-    /// but only at the bottom edge. At most half the screen is used.
     pub scrolloff: usize,
 }
 
@@ -293,12 +269,8 @@ fn board_color<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opti
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiffConfig {
-    /// The layout a diff opens in. Left out, it opens in the one last used;
-    /// `--inline` on the command line wins over either.
     pub layout: Option<Layout>,
-    /// Wrap long code lines when a diff opens.
     pub wrap: bool,
-    /// Check for changes while a diff is open.
     pub auto_refresh: bool,
 }
 
@@ -315,7 +287,6 @@ impl Default for DiffConfig {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OutlineConfig {
-    /// The sidebar's width when it first opens, in columns.
     pub width: u16,
 }
 
@@ -327,32 +298,25 @@ impl Default for OutlineConfig {
     }
 }
 
-/// Declares `KeysConfig`: one `[keys.<view>]` table for each view's actions.
 macro_rules! keys_config {
     ($($field:ident: $action:ty),+ $(,)?) => {
-        /// `[keys.<view>]`: each names an action and the key, or list of keys,
-        /// that does it. Actions left out keep their default keys.
         #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
         #[serde(default, deny_unknown_fields)]
         pub struct KeysConfig {
             $(pub $field: Keymap<$action>,)+
-            /// `[keys.layout]`: another keyboard layout, for every view.
             pub layout: keymap::Layout,
         }
 
         impl KeysConfig {
-            /// Hands `[keys.layout]` to every view's keys.
             fn share_layout(mut self) -> Self {
                 $(self.$field.set_layout(&self.layout);)+
                 self
             }
 
-            /// Every table with every action at its default keys: `leaf keys`.
             pub fn defaults_toml() -> String {
                 [$(keymap::defaults_toml::<$action>()),+].join("\n")
             }
 
-            /// The `[keys.<view>]` names, each with the field it fills.
             #[cfg(test)]
             fn views() -> Vec<(&'static str, &'static str)> {
                 vec![$((stringify!($field), <$action as keymap::Action>::VIEW)),+]
@@ -401,18 +365,13 @@ fn keys_with_layout<'de, D: serde::Deserializer<'de>>(
 #[serde(default, deny_unknown_fields)]
 pub struct ReaderConfig {
     pub max_width: u16,
-    /// Tallest an inline figure or equation gets, in rows.
     pub max_image_rows: u16,
     pub colorful_markdown: bool,
     pub hide_link_urls: bool,
-    /// What `leaf <file>` opens a PDF in.
     pub pdf: Viewer,
-    /// What `leaf <file>` opens an HTML file in.
     pub html: Viewer,
 }
 
-/// Where a PDF or HTML file opens: the reader, which reflows it to fit the
-/// terminal, or `leaf browser`, which keeps the page layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Viewer {
@@ -421,7 +380,6 @@ pub enum Viewer {
     Browser,
 }
 
-/// The files `[reader] pdf` and `[reader] html` send to a viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Pdf,
@@ -429,7 +387,6 @@ pub enum Page {
 }
 
 impl Page {
-    /// The kind of page `path` is, by its extension in any case.
     pub fn of(path: &Path) -> Option<Page> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
@@ -441,7 +398,6 @@ impl Page {
 }
 
 impl ReaderConfig {
-    /// The viewer `[reader] pdf` or `[reader] html` picks for `page`.
     pub fn viewer(&self, page: Page) -> Viewer {
         match page {
             Page::Pdf => self.pdf,
@@ -480,7 +436,6 @@ pub struct ConfigFailed {
     pub cause: String,
 }
 
-/// Where `config.toml` is read from: `$XDG_CONFIG_HOME/leaf`, else `~/.config/leaf`.
 pub fn default_path() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|home| !home.is_empty())
@@ -493,7 +448,6 @@ pub fn default_path() -> Option<PathBuf> {
         .map(|home| home.join("leaf").join("config.toml"))
 }
 
-/// Enables the simulator in leaf's config, keeping the rest of the file as it was.
 pub fn enable_simulator() -> Result<PathBuf, (PathBuf, io::Error)> {
     let path = default_path().ok_or_else(|| {
         (
@@ -508,9 +462,6 @@ pub fn enable_simulator() -> Result<PathBuf, (PathBuf, io::Error)> {
 }
 
 fn enable_simulator_at(path: PathBuf) -> Result<PathBuf, (PathBuf, io::Error)> {
-    // A symlink (a managed dotfile) keeps pointing at the file it names:
-    // that file is read and replaced. It's resolved once, so both use the
-    // same file even if the link is repointed meanwhile.
     let target = match std::fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_symlink() => {
             std::fs::canonicalize(&path).map_err(|error| (path.clone(), error))?
@@ -535,12 +486,9 @@ fn enable_simulator_at(path: PathBuf) -> Result<PathBuf, (PathBuf, io::Error)> {
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir).map_err(|error| (path.clone(), error))?;
         }
-        // Written beside and renamed over, so a failed write (a full disk)
-        // leaves the old file whole.
         let partial = target.with_extension(format!("toml.{}.tmp", std::process::id()));
         let written = std::fs::File::create(&partial)
             .and_then(|mut file| {
-                // Set before the text, which can hold an API key, is written.
                 if let Ok(meta) = std::fs::metadata(&target) {
                     file.set_permissions(meta.permissions())?;
                 }
@@ -565,7 +513,6 @@ fn check_simulator_enabled(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// TOML spans identify the real table and value without rewriting keys, comments or strings.
 fn with_simulator_enabled(text: &str) -> String {
     let mut out = text.to_owned();
     let Ok(root) = toml::de::DeTable::parse(text) else {
@@ -678,8 +625,6 @@ fn parse(text: &str, include: impl Fn(&str) -> bool) -> Result<Config, String> {
     Ok(config)
 }
 
-/// A TOML error quotes the line it is about, which in a file with translation
-/// settings can be the API key. Keeps where and why, and drops the quote.
 fn hide_source(text: &str, why: String) -> String {
     if !text.contains("translate") {
         return why;
@@ -749,8 +694,6 @@ pub fn check() -> Result<(), String> {
     if let Some(engine) = config.translate_engine()?
         && let Some(name) = engine.missing_key(|name| std::env::var(name).ok())
     {
-        // Someone may have put the key itself where the name goes, so only
-        // what looks like a variable's name is printed.
         let name = if name
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
@@ -790,9 +733,6 @@ pub fn check() -> Result<(), String> {
 }
 
 impl KeysConfig {
-    /// Refuses keys two tables would both want at once. With a stroke picked,
-    /// `[keys.ink]` hears a key before the reader, so a color sharing an ink
-    /// key could never be picked there.
     pub fn check_overlaps(&self) -> Result<(), String> {
         use keymap::Action;
         let colors = ReaderAction::TABLE
@@ -1085,12 +1025,10 @@ mod tests {
             with_simulator_enabled("[simulator]\n[keys.reader]\n"),
             "[simulator]\nenabled = true\n[keys.reader]\n"
         );
-        // However the key is written, it's replaced, not duplicated.
         for key in ["\"enabled\"", "'enabled'", "enabled"] {
             let updated = with_simulator_enabled(&format!("[simulator]\n{key} = false\n"));
             assert_eq!(updated, format!("[simulator]\n{key} = true\n"), "{key}");
         }
-        // However the header is written, the one table is edited.
         for header in [
             "[ simulator ]",
             "[simulator]  # the pane",

@@ -1,5 +1,3 @@
-//! Pull request and issue data, and the operations the viewer can perform.
-
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
@@ -53,7 +51,6 @@ pub enum PrFailed {
     GitLabRepo { project: String },
 }
 
-/// The repository selected by the checkout's remotes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checkout {
     GitHub(String),
@@ -61,7 +58,6 @@ pub enum Checkout {
     Forgejo(Instance, String),
 }
 
-/// A pull request or issue identified by its repository and number.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PrRef {
     pub repo: String,
@@ -78,8 +74,6 @@ impl PrRef {
         }
     }
 
-    /// A URL names its own instance and kind. A shorthand names a PR on the
-    /// checkout's instance, or on GitHub if it names a repo from elsewhere.
     pub fn parse(target: &str, here: Option<&Checkout>) -> Result<(Self, Kind), PrFailed> {
         let target = target.trim();
         let bad = || PrFailed::BadTarget {
@@ -166,7 +160,6 @@ impl PrRef {
     }
 }
 
-/// A row in the list of pull requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub pr: PrRef,
@@ -174,18 +167,15 @@ pub struct Entry {
     pub author: String,
     pub updated: String,
     pub draft: bool,
-    /// How and when it ended; `None` while it's open.
     pub ended: Option<Ended>,
 }
 
 impl Entry {
-    /// When the list orders it by: when it ended, else when it last changed.
     pub fn when(&self) -> &str {
         self.ended.as_ref().map_or(&self.updated, |e| &e.at)
     }
 }
 
-/// How a merged pull request or closed issue in the list ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ended {
     pub how: Ending,
@@ -200,7 +190,6 @@ pub enum Ending {
 }
 
 impl Ending {
-    /// The verb for the row's line: "merged 3d ago".
     pub fn verb(self) -> &'static str {
         match self {
             Ending::Merged => "merged",
@@ -210,8 +199,6 @@ impl Ending {
     }
 }
 
-/// Which rows a list tab shows: those still open, or those done with
-/// (merged pull requests, closed issues).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Status {
     Open,
@@ -219,7 +206,6 @@ pub enum Status {
 }
 
 impl Status {
-    /// The switch's label for `kind`: Open, then Merged or Closed.
     pub fn label(self, kind: Kind) -> &'static str {
         match (self, kind) {
             (Status::Open, _) => "Open",
@@ -239,15 +225,10 @@ impl Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Open,
-    /// A pull request only.
     Draft,
-    /// A pull request only.
     Merged,
-    /// A pull request closed without merging.
     Closed,
-    /// An issue closed as done.
     Completed,
-    /// An issue closed as not planned.
     NotPlanned,
 }
 
@@ -266,7 +247,6 @@ impl State {
     }
 }
 
-/// Why an issue is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseReason {
     Completed,
@@ -334,21 +314,17 @@ pub enum CheckStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
-    /// The job, or the status context's name.
     pub name: String,
-    /// The Actions workflow the job is in; empty for status contexts.
     pub workflow: String,
     pub status: CheckStatus,
     pub url: Option<String>,
     pub started: String,
     pub completed: String,
-    /// The Actions run and job, read from the details link.
     pub run_id: Option<u64>,
     pub job_id: Option<u64>,
 }
 
 impl Check {
-    /// The workflow and the job, as GitHub names a check.
     pub fn label(&self) -> String {
         if self.workflow.is_empty() || self.workflow == self.name {
             self.name.clone()
@@ -357,9 +333,7 @@ impl Check {
         }
     }
 
-    /// How long it ran, or has been running, in seconds.
     pub fn elapsed(&self, now: i64) -> Option<i64> {
-        // A queued check's start is GitHub's zero date.
         let started = seconds(&self.started).filter(|s| *s > 0)?;
         let end = match self.status {
             CheckStatus::Running => now,
@@ -369,7 +343,6 @@ impl Check {
     }
 }
 
-/// A duration shortly: `45s`, `3m 12s`, `1h 4m`.
 pub fn duration(seconds: i64) -> String {
     match seconds {
         0..60 => format!("{seconds}s"),
@@ -378,8 +351,6 @@ pub fn duration(seconds: i64) -> String {
     }
 }
 
-/// The run and job ids in an Actions details link such as
-/// `https://github.com/o/r/actions/runs/12/job/34`.
 fn actions_ids(url: &str) -> (Option<u64>, Option<u64>) {
     let after = |marker: &str| {
         let rest = &url[url.find(marker)? + marker.len()..];
@@ -389,11 +360,9 @@ fn actions_ids(url: &str) -> (Option<u64>, Option<u64>) {
     (after("/actions/runs/"), after("/job/"))
 }
 
-/// What the runner marked a log line as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     Plain,
-    /// A command the step ran, which the runner echoes.
     Command,
     Warning,
     Error,
@@ -401,31 +370,26 @@ pub enum LineKind {
     Debug,
 }
 
-/// One line of a job's log, without its timestamp; colors stay in as escapes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogLine {
     pub text: String,
     pub kind: LineKind,
 }
 
-/// A line, or a group of them the runner folds under a title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogItem {
     Line(LogLine),
     Group { title: String, lines: Vec<LogLine> },
 }
 
-/// One step of an Actions job, with its share of the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     pub name: String,
     pub status: CheckStatus,
-    /// Waiting for the steps before it.
     pub queued: bool,
     pub started: String,
     pub completed: String,
     pub items: Vec<LogItem>,
-    /// Lines left out before `items`, past `STEP_LINES`.
     pub earlier: usize,
 }
 
@@ -450,32 +414,25 @@ impl Step {
     }
 }
 
-/// An Actions job's steps, and its log split among them once it's done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobLog {
     pub steps: Vec<Step>,
-    /// Whether the job finished; GitHub has its log only then.
     pub done: bool,
-    /// Why there's no log, when the steps were read but the log wasn't.
     pub missing: Option<String>,
 }
 
 impl JobLog {
-    /// Whether this is the job's final log, so it needn't be read again.
     pub fn settled(&self) -> bool {
         self.done && self.missing.is_none()
     }
 }
 
-/// Whether any check is still running, whatever else failed.
 pub fn any_running(checks: &[Check]) -> bool {
     checks.iter().any(|c| c.status == CheckStatus::Running)
 }
 
-/// How many of a step's last lines are kept; the error is nearly always at the end.
 const STEP_LINES: usize = 5_000;
 
-/// Reads an Actions job's steps and, once it's done, its log.
 pub fn job_log(repo: &str, job: u64) -> Result<JobLog, PrFailed> {
     let json = gh_json(&["api", &format!("repos/{repo}/actions/jobs/{job}")])?;
     let done = text(&json, "status") == "completed";
@@ -522,7 +479,6 @@ fn parse_step(step: &Value) -> Step {
     }
 }
 
-/// The kinds of step the runner opens with a line of its own.
 #[derive(Clone, Copy)]
 enum Opens {
     Run,
@@ -530,8 +486,6 @@ enum Opens {
     Complete,
 }
 
-/// Deals a job's log out to its steps. Lines carry fractional timestamps and
-/// steps whole seconds, so a line stays with a step through its last second.
 fn split_log(log: &str, steps: &mut [Step]) {
     let ends: Vec<Option<i64>> = steps
         .iter()
@@ -543,7 +497,6 @@ fn split_log(log: &str, steps: &mut [Step]) {
     let starts: Vec<Option<i64>> = steps.iter().map(|s| seconds(&s.started)).collect();
     let ran = |i: usize| steps[i].status != CheckStatus::Skipped;
     let mut at = (0..steps.len()).find(|&i| ran(i)).unwrap_or(0);
-    // Whether the step at `at` has begun its own work, so the next start is another step's.
     let mut begun = false;
     let mut open: Option<(String, Vec<LogLine>)> = None;
     let mut dealt: Vec<Vec<LogItem>> = vec![Vec::new(); steps.len()];
@@ -555,8 +508,6 @@ fn split_log(log: &str, steps: &mut [Step]) {
             _ => (None, raw),
         };
         let message = message.trim_end();
-        // The runner opens steps with the same lines; they place a step's
-        // first lines better than whole-second step times can.
         let name = steps[at].name.as_str();
         let start = if message.starts_with("##[group]Run ") && (begun || name == "Set up job") {
             Some(Opens::Run)
@@ -572,8 +523,6 @@ fn split_log(log: &str, steps: &mut [Step]) {
                 let name = steps[i].name.as_str();
                 ran(i)
                     && match opens {
-                        // A composite action runs several groups in one step,
-                        // so a group only opens a step that has begun by then.
                         Opens::Run => {
                             name != "Set up job"
                                 && starts[i].is_none_or(|start| time.is_none_or(|t| t >= start))
@@ -624,7 +573,6 @@ fn split_log(log: &str, steps: &mut [Step]) {
         let mut over = step.lines().saturating_sub(STEP_LINES);
         while over > 0 && !step.items.is_empty() {
             let cut = match &mut step.items[0] {
-                // A group too long to drop whole loses its oldest lines, keeping its title and end.
                 LogItem::Group { lines, .. } if lines.len() >= over => {
                     lines.drain(..over);
                     over
@@ -668,7 +616,6 @@ fn log_line(message: &str) -> LogLine {
     }
 }
 
-/// What the checks add up to, as T3 Code words it.
 pub fn describe_checks(checks: &[Check]) -> String {
     if checks.is_empty() {
         return "No checks".to_owned();
@@ -698,7 +645,6 @@ pub fn describe_checks(checks: &[Check]) -> String {
     parts.join(" · ")
 }
 
-/// The worst of the checks: failing beats running beats passing.
 pub fn checks_status(checks: &[Check]) -> Option<CheckStatus> {
     if checks.is_empty() {
         None
@@ -748,7 +694,6 @@ pub struct Reviewer {
     pub verdict: Verdict,
 }
 
-/// Whether the branch can go in, from GitHub's merge state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mergeability {
     Ready,
@@ -784,7 +729,6 @@ pub enum EventKind {
     Closed,
 }
 
-/// Something that happened on the pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
     pub id: Option<String>,
@@ -826,13 +770,10 @@ pub(crate) enum InlineComments {
     Unavailable,
 }
 
-/// A pull request or issue read in full. An issue leaves the branch, size,
-/// reviewer, check and merge fields empty.
 #[derive(Debug, Clone)]
 pub struct Detail {
     pub pr: PrRef,
     pub kind: Kind,
-    /// Who an issue is assigned to.
     pub assignees: Vec<String>,
     pub title: String,
     pub body: String,
@@ -841,7 +782,6 @@ pub struct Detail {
     pub updated: String,
     pub base: String,
     pub head: String,
-    /// The head commit; the diff is cached against it.
     pub head_sha: String,
     pub additions: u64,
     pub deletions: u64,
@@ -849,39 +789,30 @@ pub struct Detail {
     pub reviewers: Vec<Reviewer>,
     pub checks: Vec<Check>,
     pub mergeability: Mergeability,
-    /// The merge methods the repository allows, in the order offered.
     pub methods: Vec<MergeMethod>,
-    /// Whether you may merge, close and relabel (write access or above).
     pub can_write: bool,
-    /// Signed links to the description's uploads, by upload id, taken from the
-    /// rendered body. They expire within minutes, so they are never cached.
     pub media: std::collections::HashMap<String, String>,
     pub timeline: Vec<Event>,
     pub(crate) inline_comments: InlineComments,
 }
 
-/// Something done to a pull request or an issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Merge(MergeMethod),
     Close,
-    /// Closes an issue, saying why.
     CloseAs(CloseReason),
     Reopen,
     Ready,
     Draft,
     Approve,
     Comment(String),
-    /// Runs jobs of an Actions run again.
     Rerun {
         run: u64,
         scope: Rerun,
-        /// The workflow, or for `Rerun::Job` the job, as the footer names it.
         name: String,
     },
 }
 
-/// Which of a run's jobs to run again, as GitHub offers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rerun {
     Failed,
@@ -890,7 +821,6 @@ pub enum Rerun {
 }
 
 impl Rerun {
-    /// GitHub's words for it.
     pub fn label(self) -> &'static str {
         match self {
             Rerun::Failed => "Re-run failed jobs",
@@ -942,7 +872,6 @@ impl Action {
         args
     }
 
-    /// What the footer says once it's done.
     pub fn done(&self, pr: &PrRef) -> String {
         let label = format!("#{}", pr.number);
         match self {
@@ -1020,9 +949,6 @@ fn git(args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// The forge and repository (`owner/name`, or a GitLab project) of the
-/// current folder, read from its remotes without asking either forge:
-/// `upstream` first, so a fork lists its parent.
 pub fn current_forge_repo() -> Option<Checkout> {
     ["upstream", "origin"].into_iter().find_map(|remote| {
         let url = git(&["remote", "get-url", remote])?;
@@ -1038,30 +964,24 @@ pub fn current_forge_repo() -> Option<Checkout> {
     })
 }
 
-/// The branch checked out here, if any.
 pub fn current_branch() -> Option<String> {
     git(&["rev-parse", "--abbrev-ref", "HEAD"]).filter(|branch| branch != "HEAD")
 }
 
-/// The forge and project path a remote URL names, over SSH or HTTPS, with the
-/// project as deep as its groups are.
 fn forge_repo(url: &str) -> Option<(Forge, String)> {
     let (host, path) = github::host_and_path(url)?;
     let forge = github::forge_of(&host)?;
     let path = path.strip_suffix(".git").unwrap_or(&path);
     let parts: Vec<&str> = path.split('/').collect();
-    // A GitHub project is exactly `owner/name`; a GitLab one nests as deep as
-    // its groups do.
     let whole = parts.iter().all(|part| !part.is_empty())
         && match forge {
             Forge::GitHub => parts.len() == 2,
             Forge::GitLab => parts.len() >= 2,
-            Forge::Forgejo => false, // Forgejo remotes need the full authority.
+            Forge::Forgejo => false,
         };
     whole.then(|| (forge, parts.join("/")))
 }
 
-/// What the list shows: pull requests or issues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Pull,
@@ -1091,7 +1011,6 @@ impl Kind {
     }
 }
 
-/// One search the list is made of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     Branch {
@@ -1125,7 +1044,6 @@ impl Source {
             (Source::Repo(repo), _) => format!("repo:{repo}"),
             (Source::ForgejoRepo { .. }, _) => unreachable!("Forgejo uses REST searches"),
             (Source::Authored(_), _) => "author:@me".to_owned(),
-            // A request leaves once it's answered, so done ones are those you reviewed.
             (Source::Reviewing, Status::Open) => "review-requested:@me".to_owned(),
             (Source::Reviewing, Status::Done) => "reviewed-by:@me".to_owned(),
             (Source::Owned(_), _) => format!("user:{}", viewer()?),
@@ -1159,10 +1077,6 @@ impl Source {
     }
 }
 
-/// The searches behind each tab. Pull requests: this branch's (a default
-/// branch has none of its own), this repository's, yours, those waiting on
-/// your review, those in repositories you own, and those assigned to you.
-/// Issues: yours, those in repositories you own, and those assigned to you.
 pub fn sources(here: Option<&str>, branch: Option<&str>) -> Vec<Source> {
     let mut out = Vec::new();
     if let Some(repo) = here {
@@ -1186,16 +1100,11 @@ pub fn sources(here: Option<&str>, branch: Option<&str>) -> Vec<Source> {
     out
 }
 
-/// How a row concerns you, which picks its color in the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Relation {
-    /// Yours, in your own repository.
     Yours,
-    /// Yours, in someone else's repository.
     Outgoing,
-    /// Someone else's, in your repository.
     Incoming,
-    /// Someone else's, elsewhere: this repository's, or waiting on your review.
     Other,
 }
 
@@ -1230,8 +1139,6 @@ impl Relation {
     }
 }
 
-/// Your GitHub login: from gh's own config, which needs no request, or else
-/// asked. Kept, so the list can color its rows at once next time.
 pub fn viewer() -> Result<String, PrFailed> {
     let login = match gh(&["config", "get", "user", "-h", "github.com"]) {
         Ok(login) if !login.is_empty() => login,
@@ -1241,15 +1148,12 @@ pub fn viewer() -> Result<String, PrFailed> {
     Ok(login)
 }
 
-/// The login `viewer` found last time.
 pub fn cached_viewer() -> Option<String> {
     load("viewer").filter(|login| !login.is_empty())
 }
 
-/// One GraphQL search: much faster than `gh search prs`, which goes through REST.
 const SEARCH: &str = "query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title isDraft updatedAt mergedAt author { login } repository { nameWithOwner } } ... on Issue { number title updatedAt closedAt stateReason author { login } repository { nameWithOwner } } } } }";
 
-/// How many pages of 100 a done search reads. Open searches read one.
 const DONE_PAGES: usize = 3;
 
 pub struct SearchResults {
@@ -1266,8 +1170,6 @@ impl SearchResults {
     }
 }
 
-/// The pull requests or issues one search finds, newest first: open ones, or
-/// merged and closed ones. GitHub answers are cached for the next start.
 pub fn search(source: &Source, status: Status) -> Result<SearchResults, PrFailed> {
     if let Source::ForgejoRepo {
         instance,
@@ -1324,10 +1226,6 @@ pub fn search(source: &Source, status: Status) -> Result<SearchResults, PrFailed
     Ok(SearchResults::complete(parse_search(&nodes)))
 }
 
-/// A done search cut off, by most recently updated, keeps only the rows that
-/// ended after the last row read was updated. A row can't end after its last
-/// update, so every row that ended after then was read, and the list has no
-/// gaps by end time; an older row could have a newer one missing above it.
 fn complete_since(nodes: Vec<Value>) -> Vec<Value> {
     let Some(cutoff) = nodes
         .iter()
@@ -1346,7 +1244,6 @@ fn complete_since(nodes: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
-/// What `search` found last time, if it has run before.
 pub fn cached_search(source: &Source, status: Status) -> Option<Vec<Entry>> {
     if matches!(source, Source::ForgejoRepo { .. }) {
         return None;
@@ -1355,8 +1252,6 @@ pub fn cached_search(source: &Source, status: Status) -> Option<Vec<Entry>> {
     Some(parse_search(&nodes))
 }
 
-/// One list from several searches: each row once, newest first. When two
-/// searches cached the same row, the fresher copy wins.
 pub fn merge(lists: impl IntoIterator<Item = Vec<Entry>>) -> Vec<Entry> {
     let mut by_ref: std::collections::HashMap<PrRef, Entry> = std::collections::HashMap::new();
     for entry in lists.into_iter().flatten() {
@@ -1369,9 +1264,6 @@ pub fn merge(lists: impl IntoIterator<Item = Vec<Entry>>) -> Vec<Entry> {
         }
     }
     let mut out: Vec<Entry> = by_ref.into_values().collect();
-    // Rows updated at the same second keep a fixed order, so the picked row
-    // doesn't jump between redraws.
-    // Done rows go by when they ended, open ones by when they last changed.
     out.sort_by(|a, b| {
         seconds(b.when())
             .cmp(&seconds(a.when()))
@@ -1427,8 +1319,6 @@ fn entry(item: &Value, repo: String) -> Entry {
     }
 }
 
-/// A merged pull request's or closed issue's ending, read from the search
-/// answer; `None` for an open one, or an answer cached before leaf asked.
 fn ended(item: &Value) -> Option<Ended> {
     let at = |key| {
         item.get(key)
@@ -1463,12 +1353,10 @@ fn parse_search(json: &Value) -> Vec<Entry> {
         .unwrap_or_default()
 }
 
-/// Where answers from GitHub are kept between runs.
 fn cache_path(key: &str) -> Option<std::path::PathBuf> {
     cache_file(&format!("{key}.json"))
 }
 
-/// A file in leaf's pull request cache, `$XDG_CACHE_HOME/leaf/pr`.
 pub(crate) fn cache_file(key: &str) -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|dir| !dir.is_empty())
@@ -1493,15 +1381,12 @@ fn load(key: &str) -> Option<String> {
     std::fs::read_to_string(cache_path(key)?).ok()
 }
 
-/// Saves an answer for next time. A cache that can't be written only means
-/// the next start waits for GitHub, so failures are let go.
 fn store(key: &str, text: &str) {
     let Some(path) = cache_path(key) else { return };
     let Some(dir) = path.parent() else { return };
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    // Written aside, then moved, so a reader never sees half a file.
     let partial = path.with_extension(format!("{}.part", std::process::id()));
     if std::fs::write(&partial, text).is_ok() && std::fs::rename(&partial, &path).is_err() {
         let _ = std::fs::remove_file(&partial);
@@ -1514,7 +1399,6 @@ fn view_key(pr: &PrRef) -> String {
     format!("view-{}-{}", pr.repo, pr.number)
 }
 
-/// Reads a pull request or an issue in full.
 pub fn view(pr: &PrRef, kind: Kind) -> Result<Detail, PrFailed> {
     if let Some(instance) = &pr.instance {
         return Ok(forgejo::view(pr, instance, kind)?);
@@ -1528,9 +1412,7 @@ pub fn view(pr: &PrRef, kind: Kind) -> Result<Detail, PrFailed> {
     }
 }
 
-/// The page or issue as `view` read it last time, if it has been read before.
 pub fn cached_view(pr: &PrRef, kind: Kind) -> Option<Detail> {
-    // A private Forgejo response should not be shown later without its token.
     if pr.instance.is_some() {
         return None;
     }
@@ -1552,7 +1434,6 @@ fn issue_key(pr: &PrRef) -> String {
     format!("issue-{}-{}", pr.repo, pr.number)
 }
 
-/// Reads an issue: its page and comments, and the rendered body for its uploads.
 fn view_issue(issue: &PrRef) -> Result<Detail, PrFailed> {
     let rendered = {
         let path = format!("repos/{}/issues/{}", issue.repo, issue.number);
@@ -1620,7 +1501,6 @@ fn parse_issue(issue: PrRef, page: &Value) -> Detail {
         checks: Vec::new(),
         mergeability: Mergeability::Unknown,
         methods: Vec::new(),
-        // GitHub decides who may close or reopen; leaf lets it refuse.
         can_write: true,
         media: std::collections::HashMap::new(),
         timeline: timeline(page, &Value::Null, &author, &created, state),
@@ -1642,7 +1522,6 @@ fn fetch_inline(
         "repos/{}/pulls/{}/comments?per_page=100",
         pr.repo, pr.number
     );
-    // gh follows the next links and joins REST array pages into one array.
     let args = ["api", &path, "--paginate"];
     serde_json::from_str(&run(&args)?).map_err(|e| PrFailed::Unreadable {
         command: args.join(" "),
@@ -1650,8 +1529,6 @@ fn fetch_inline(
     })
 }
 
-/// Reads a pull request in full: its page, the repository's merge settings,
-/// and the comments left on lines of the diff, all at once.
 fn view_pull(pr: &PrRef) -> Result<Detail, PrFailed> {
     let settings = {
         let repo = pr.repo.clone();
@@ -1669,8 +1546,6 @@ fn view_pull(pr: &PrRef) -> Result<Detail, PrFailed> {
         let pr = pr.clone();
         std::thread::spawn(move || fetch_inline(&pr, gh))
     };
-    // The rendered body carries signed links to uploads, which work where
-    // github.com wants a browser session (repositories enforcing SAML SSO).
     let rendered = {
         let path = format!("repos/{}/pulls/{}", pr.repo, pr.number);
         std::thread::spawn(move || {
@@ -1686,7 +1561,6 @@ fn view_pull(pr: &PrRef) -> Result<Detail, PrFailed> {
     };
     let number = pr.number.to_string();
     let page = gh_json(&["pr", "view", &number, "-R", &pr.repo, "--json", VIEW_FIELDS])?;
-    // Without the settings, offer every method and let GitHub refuse.
     let settings = settings
         .join()
         .ok()
@@ -1702,7 +1576,6 @@ fn view_pull(pr: &PrRef) -> Result<Detail, PrFailed> {
         || load_pull(&key),
         |saved| store(&key, &saved.to_string()),
     );
-    // Without the rendered body, uploads are signed through github.com instead.
     if let Some(html) = rendered.join().ok().and_then(Result::ok) {
         detail.media = crate::prmedia::signed_links(&html);
     }
@@ -1728,7 +1601,6 @@ fn pull_detail(
         ])));
         detail
     } else {
-        // The fresh page is useful now, but on disk keep the last complete answer.
         let saved = load_saved();
         let inline = saved
             .as_ref()
@@ -1746,15 +1618,12 @@ fn patch_key(pr: &PrRef, head: &str) -> String {
     format!("patch-{}-{}-{head}", pr.repo, pr.number)
 }
 
-/// The pull request's patch at commit `head`, if it was fetched before.
-/// A push moves the head, so a stale patch is never shown.
 pub fn cached_patch(pr: &PrRef, head: &str) -> Option<String> {
     (pr.instance.is_none() && !head.is_empty())
         .then(|| load(&patch_key(pr, head)))
         .flatten()
 }
 
-/// Fetches the pull request's patch, keeping it against `head` when known.
 pub fn fetch_patch(pr: &PrRef, head: &str) -> Result<String, String> {
     let fetched = crate::github::fetch(&pr.url()).map_err(|e| e.to_string())?;
     if pr.instance.is_none() && !head.is_empty() {
@@ -1798,7 +1667,6 @@ fn parse_detail(pr: PrRef, page: &Value, settings: Option<&Value>, inline: &Valu
         }
     }
     for request in array(page, "reviewRequests") {
-        // A team asks by name, a person by login.
         let name = Some(text(request, "login"))
             .filter(|l| !l.is_empty())
             .unwrap_or_else(|| text(request, "name"));
@@ -1946,7 +1814,6 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
             continue;
         };
         let body = text(review, "body");
-        // A bare "commented" review is only the wrapper of line comments shown on their own.
         if verdict == Verdict::Commented && visible(&body).is_empty() {
             continue;
         }
@@ -1986,12 +1853,10 @@ fn timeline(page: &Value, inline: &Value, author: &str, created: &str, state: St
         }),
         State::Open | State::Draft => {}
     }
-    // Oldest first, like a conversation; the sort is stable for equal times.
     events.sort_by_key(|event| seconds(&event.at));
     events
 }
 
-/// The body without the HTML comments bots hide state in.
 pub fn visible(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
@@ -2009,7 +1874,6 @@ pub fn visible(body: &str) -> String {
     out.trim().to_owned()
 }
 
-/// Does `action` to the pull request or issue and says what was done.
 pub fn perform(pr: &PrRef, kind: Kind, action: &Action) -> Result<String, PrFailed> {
     if pr.read_only() {
         return Err(PrFailed::ReadOnly);
@@ -2020,20 +1884,16 @@ pub fn perform(pr: &PrRef, kind: Kind, action: &Action) -> Result<String, PrFail
     Ok(action.done(pr))
 }
 
-/// Opens the pull request's page in the browser.
 pub fn open_in_browser(pr: &PrRef) -> Result<(), PrFailed> {
     let number = pr.number.to_string();
     gh(&["pr", "view", &number, "-R", &pr.repo, "--web"]).map(|_| ())
 }
 
-/// Opens an issue's page in the browser.
 pub fn open_issue(issue: &PrRef) -> Result<(), PrFailed> {
     let number = issue.number.to_string();
     gh(&["issue", "view", &number, "-R", &issue.repo, "--web"]).map(|_| ())
 }
 
-// Forgejo pages call this off the terminal thread. Some Linux launchers
-// stay alive until the browser closes, even after handing it the link.
 pub(crate) fn open_forgejo_url(url: &str) -> Result<(), PrFailed> {
     let launcher = if cfg!(target_os = "macos") {
         "open"
@@ -2064,7 +1924,6 @@ fn wait_for_browser_launcher(mut command: Command) -> Result<(), PrFailed> {
     }
 }
 
-/// Seconds since 1970 for an ISO 8601 UTC time such as `2026-11-12T04:29:54Z`.
 pub fn seconds(iso: &str) -> Option<i64> {
     let bytes = iso.as_bytes();
     if bytes.len() < 19 {
@@ -2073,7 +1932,6 @@ pub fn seconds(iso: &str) -> Option<i64> {
     let field = |range: std::ops::Range<usize>| iso.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
     let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
-    // Days from the civil date, after Howard Hinnant's algorithm.
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -2091,7 +1949,6 @@ pub fn now() -> i64 {
         .unwrap_or_default()
 }
 
-/// How long ago `iso` was, shortly: `now`, `5m ago`, `3h ago`, `2d ago`, or the date.
 pub fn ago(iso: &str, now: i64) -> String {
     let Some(then) = seconds(iso) else {
         return String::new();
@@ -2200,7 +2057,6 @@ mod tests {
                 "{url}"
             );
         }
-        // GitLab nests a project under its groups, and says so in its host.
         assert_eq!(
             forge_repo("git@gitlab.com:o/r.git"),
             Some((Forge::GitLab, "o/r".to_owned()))
@@ -2211,7 +2067,6 @@ mod tests {
         );
         assert_eq!(forge_repo("https://example.com/o/r.git"), None);
         assert_eq!(forge_repo("https://github.com/o"), None);
-        // A GitHub project has two segments, so a page below one isn't one.
         assert_eq!(forge_repo("https://github.com/o/r/tree/main"), None);
     }
 
@@ -2302,8 +2157,6 @@ mod tests {
         let node = |number: u64, updated: &str, merged: &str| serde_json::json!({"number": number, "updatedAt": updated, "mergedAt": merged});
         let kept = complete_since(vec![
             node(1, "2026-11-10T00:00:00Z", "2026-11-09T00:00:00Z"),
-            // Updated lately, merged long ago: a row merged between the two
-            // could have been cut off, so this one goes.
             node(2, "2026-11-08T00:00:00Z", "2026-01-01T00:00:00Z"),
             node(3, "2026-11-05T00:00:00Z", "2026-11-05T00:00:00Z"),
         ]);
@@ -2333,7 +2186,6 @@ mod tests {
             Some(Ending::NotPlanned)
         );
         assert_eq!(rows[2].ended, None);
-        // #1 changed last but merged first, so it goes last.
         let order: Vec<u64> = merge([rows]).iter().map(|e| e.pr.number).collect();
         assert_eq!(order, [3, 2, 1]);
     }
@@ -2349,7 +2201,6 @@ mod tests {
             json!({ "page": {"title": "t", "state": "OPEN"}, "settings": null, "inline": null });
         let detail = parse_saved(pr, &saved);
         assert_eq!(detail.title, "t");
-        // No settings: every method is offered and GitHub decides.
         assert_eq!(detail.methods.len(), 3);
     }
 

@@ -1,4 +1,3 @@
-// Offscreen SceneKit frames for Kitty graphics terminals.
 import AppKit
 import Metal
 import SceneKit

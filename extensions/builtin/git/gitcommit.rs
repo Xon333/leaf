@@ -1,6 +1,3 @@
-//! A commit preview covers the entire index, even files staged outside Leaf.
-//! Git retains responsibility for hooks, signing and updating the branch.
-
 use crate::diff::Diff;
 use crate::git::{Basis, Checkout, Failed, Result, Status, fail, label, short};
 
@@ -18,8 +15,6 @@ pub struct Preview {
     pub initial: String,
 }
 
-/// A hook or another Git client can still change the result after preflight.
-/// Never turn that into a reported failure that invites a duplicate commit.
 #[derive(Debug)]
 pub enum Committed {
     Verified(String),
@@ -76,8 +71,6 @@ impl Preview {
         ))
     }
 
-    /// GnuPG signing may ask for a passphrase in the terminal. Those commits
-    /// leave the screen to Git; all others run behind the workspace.
     pub fn needs_terminal(repo: &Checkout) -> bool {
         let signs = repo
             .text(&["config", "--bool", "commit.gpgsign"])
@@ -90,8 +83,6 @@ impl Preview {
         self.commit_with(repo, message, false)
     }
 
-    /// With `capture`, hook output comes back in the error instead of the
-    /// terminal, and Git can't prompt.
     pub fn commit_with(&self, repo: &Checkout, message: &str, capture: bool) -> Result<Committed> {
         let message = message.trim();
         if message.is_empty() || message.contains('\0') {

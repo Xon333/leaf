@@ -1,5 +1,3 @@
-//! Choose a pull request or issue to open, or show the queue.
-
 use crate::{config, native::show_help, pr, prview, usage};
 use std::process::ExitCode;
 
@@ -9,7 +7,6 @@ pub fn pr(args: &[String]) -> ExitCode {
     }
     pr_command(&args[1..])
 }
-/// `leaf pr`: lists the pull requests and issues that concern you, or opens the pull request named.
 fn pr_command(args: &[String]) -> ExitCode {
     let here = pr::current_forge_repo();
     let start = match args {

@@ -1,7 +1,3 @@
-//! Office Open XML packages (`.docx`, `.pptx`, `.xlsx`): the zip of XML parts,
-//! the relationships between them, and the theme colors and fonts they share.
-//! Read by leaf itself, so these files open the same everywhere, at once.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
@@ -10,7 +6,6 @@ use std::path::Path;
 pub use resvg::usvg::roxmltree;
 use roxmltree::Node;
 
-/// EMUs (English Metric Units) in a point.
 pub const EMU_PER_PT: f32 = 12_700.0;
 
 pub fn emu(value: &str) -> Option<f32> {
@@ -20,10 +15,8 @@ pub fn emu(value: &str) -> Option<f32> {
         .map(|v| (v / EMU_PER_PT as f64) as f32)
 }
 
-/// Largest part read, uncompressed: past any real slide, sheet or picture.
 const MAX_PART_BYTES: u64 = 512 << 20;
 
-/// An open package. Parts are read on demand.
 pub struct Package {
     zip: RefCell<zip::ZipArchive<Cursor<Vec<u8>>>>,
 }
@@ -42,11 +35,9 @@ pub enum PackageFailed {
     },
 }
 
-/// A link from one part to another, with its target resolved to a part name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rel {
     pub id: String,
-    /// The relationship type's last segment, such as `slideLayout` or `image`.
     pub kind: String,
     pub target: String,
     pub external: bool,
@@ -72,8 +63,6 @@ impl Package {
     pub fn bytes(&self, part: &str) -> Option<Vec<u8>> {
         let mut zip = self.zip.borrow_mut();
         let file = zip.by_name(part.trim_start_matches('/')).ok()?;
-        // The size a part claims isn't trusted: a damaged or hostile file
-        // could claim terabytes. Read up to the limit, and give up past it.
         let mut out = Vec::with_capacity((file.size() as usize).min(1 << 20));
         file.take(MAX_PART_BYTES + 1).read_to_end(&mut out).ok()?;
         (out.len() as u64 <= MAX_PART_BYTES).then_some(out)
@@ -83,7 +72,6 @@ impl Package {
         String::from_utf8(self.bytes(part)?).ok()
     }
 
-    /// The relationships of `part`, from its `_rels` file.
     pub fn rels(&self, part: &str) -> Vec<Rel> {
         let (dir, name) = part.rsplit_once('/').unwrap_or(("", part));
         let rels_part = if dir.is_empty() {
@@ -123,7 +111,6 @@ impl Package {
     }
 }
 
-/// `target` resolved against the folder `dir`, as a part name.
 pub fn join(dir: &str, target: &str) -> String {
     if let Some(absolute) = target.strip_prefix('/') {
         return absolute.to_owned();
@@ -149,13 +136,11 @@ pub fn rel_by_kind<'a>(rels: &'a [Rel], kind: &str) -> Option<&'a Rel> {
     rels.iter().find(|r| r.kind == kind)
 }
 
-/// Lookups by local name, ignoring XML namespaces.
 pub trait Local<'a, 'i> {
     fn has_tag_name_local(&self, name: &str) -> bool;
     fn child(&self, name: &str) -> Option<Node<'a, 'i>>;
     fn kids(&self, name: &'static str) -> Box<dyn Iterator<Item = Node<'a, 'i>> + 'a>;
     fn path(&self, names: &[&str]) -> Option<Node<'a, 'i>>;
-    /// An attribute by local name, whatever its namespace.
     fn attr(&self, name: &str) -> Option<&'a str>;
     fn local(&self) -> &'a str;
 }
@@ -192,7 +177,6 @@ impl<'a, 'i: 'a> Local<'a, 'i> for Node<'a, 'i> {
     }
 }
 
-/// An sRGB color with opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Color {
     pub rgb: [u8; 3],
@@ -219,13 +203,11 @@ impl Color {
         Some(Color::rgb(byte(0)?, byte(2)?, byte(4)?))
     }
 
-    /// `#rrggbb` for SVG.
     pub fn css(&self) -> String {
         let [r, g, b] = self.rgb;
         format!("#{r:02x}{g:02x}{b:02x}")
     }
 
-    /// Relative luminance, 0 (black) to 1 (white).
     pub fn luminance(&self) -> f32 {
         let [r, g, b] = self.rgb.map(|c| c as f32 / 255.0);
         0.2126 * r + 0.7152 * g + 0.0722 * b
@@ -281,8 +263,6 @@ impl Color {
         }
     }
 
-    /// The color lightened (positive) or darkened (negative) by a
-    /// spreadsheet's `tint`, from -1 to 1.
     pub fn tinted(self, tint: f32) -> Color {
         let (h, s, l) = self.hsl();
         let l = if tint < 0.0 {
@@ -293,7 +273,6 @@ impl Color {
         Color::from_hsl(h, s, l.clamp(0.0, 1.0), self.alpha)
     }
 
-    /// The color with DrawingML's modifiers applied, in document order.
     fn modified(self, node: Node) -> Color {
         let mut color = self;
         for m in node.children().filter(|n| n.is_element()) {
@@ -331,19 +310,13 @@ impl Color {
     }
 }
 
-/// A theme's colors and fonts, with the master's mapping of `bg1`, `tx1`
-/// and so on to the theme's `lt1`, `dk1`.
 #[derive(Debug, Clone, Default)]
 pub struct Theme {
     colors: HashMap<String, Color>,
     map: HashMap<String, String>,
-    /// Headings' typeface.
     pub major: String,
-    /// Body text's typeface.
     pub minor: String,
-    /// Fill styles, for shapes that name one by index.
     pub fills: Vec<String>,
-    /// Background fill styles (indexes from 1001).
     pub backgrounds: Vec<String>,
 }
 
@@ -409,8 +382,6 @@ impl Theme {
         theme
     }
 
-    /// Sets how `bg1`, `tx1`, `bg2`, `tx2` map to theme slots, from a
-    /// `clrMap` element.
     pub fn map_colors(&mut self, clr_map: Node) {
         for a in clr_map.attributes() {
             self.map.insert(a.name().to_owned(), a.value().to_owned());
@@ -435,7 +406,6 @@ impl Theme {
         self.colors.get(slot).copied()
     }
 
-    /// A typeface name with theme references (`+mj-lt`, `+mn-lt`) resolved.
     pub fn typeface<'a>(&'a self, name: &'a str) -> &'a str {
         match name {
             "+mj-lt" | "+mj-ea" | "+mj-cs" => &self.major,
@@ -444,8 +414,6 @@ impl Theme {
         }
     }
 
-    /// The color an element such as `solidFill` holds, with `placeholder`
-    /// standing in for `phClr`.
     pub fn color(&self, holder: Node, placeholder: Option<Color>) -> Option<Color> {
         let c = holder.children().find(|n| n.is_element())?;
         let base =
@@ -498,7 +466,6 @@ fn preset(name: &str) -> Option<Color> {
     })
 }
 
-/// Text escaped for XML content and attribute values.
 pub fn xml_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -514,7 +481,6 @@ pub fn xml_escape(text: &str) -> String {
     out
 }
 
-/// Text taken literally in markdown.
 pub fn md_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -526,8 +492,6 @@ pub fn md_escape(text: &str) -> String {
     out
 }
 
-/// An image's media type for a data URI, by its bytes; `None` for formats
-/// the renderer can't draw (EMF, WMF).
 pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG") {
         Some("image/png")
@@ -551,8 +515,6 @@ pub fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// A data URI for an image's bytes. BMP and TIFF are converted to PNG,
-/// since SVG renderers only take PNG, JPEG, GIF, WebP and SVG.
 pub fn data_uri(bytes: &[u8]) -> Option<String> {
     use base64::Engine;
     let encode = |mime: &str, data: &[u8]| {

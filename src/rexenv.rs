@@ -1,5 +1,3 @@
-//! Finds this pane's Rex session and the Rex CLI for native pane helpers.
-
 use std::io::Write;
 #[cfg(not(windows))]
 use std::path::Path;
@@ -16,13 +14,10 @@ pub(super) fn nonblank(value: Option<String>) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// This pane's Rex block ID, when Rex set one.
 pub(crate) fn rex_block() -> Option<String> {
     rex_var("REX_BLOCK")
 }
 
-/// This pane's session ID itself, for Rex's API, which (unlike the CLI)
-/// doesn't take a block ID: `REX_SESSION`, else what `rex whoami` says.
 pub(crate) fn rex_session_api_id() -> Result<String, String> {
     if let Some(session) = rex_var("REX_SESSION") {
         return Ok(session);
@@ -37,9 +32,6 @@ fn session_in_whoami(said: &str) -> Result<String, String> {
         .ok_or_else(|| "rex whoami named no session for this pane".to_owned())
 }
 
-/// The rex command line on Windows. The Rex app keeps it beside its own
-/// `rex.exe` as `rex.com`, a console program, which a shell finds first for
-/// `rex`; REX_BIN_DIR there holds only the server.
 #[cfg(windows)]
 pub(crate) fn rex_program() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("LEAF_REX").filter(|path| !path.is_empty()) {
@@ -107,7 +99,6 @@ pub(crate) fn rex_program() -> Result<PathBuf, String> {
     )
 }
 
-/// Runs `rex` with `args` and returns what it printed.
 pub(crate) fn rex_output(args: &[String]) -> Result<String, String> {
     let output = rex_cmd(args, None)?;
     if output.status.success() {

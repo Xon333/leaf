@@ -1,8 +1,3 @@
-//! A video played in the terminal: ffmpeg decodes frames, which are drawn
-//! over Kitty graphics like any picture, and the sound, which plays through
-//! the same audio output as reading aloud. Both are read at the video's own
-//! pace (`-re`), so they keep time together.
-
 use std::io::{self, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -12,9 +7,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use image::RgbaImage;
 
 const USER_AGENT: &str = "Mozilla/5.0 (leaf reader)";
-/// Frames past this rate cost more to send than they add in a terminal.
 const FPS: u32 = 24;
-/// The widest a frame is decoded; the picture is scaled to its cells anyway.
 const MAX_WIDTH: u32 = 960;
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
@@ -27,22 +20,17 @@ pub enum PlayFailed {
     Start(String),
 }
 
-/// A video playing: the newest frame, and the processes making it.
 pub struct Playback {
     frames: Receiver<RgbaImage>,
     current: Option<RgbaImage>,
-    /// Counts frames shown, so each is uploaded once.
     pub frame: u64,
     ended: bool,
     picture: Child,
     sound: Option<Child>,
-    /// Kept open while the sound plays; dropping it stops it.
     _output: Option<rodio::MixerDeviceSink>,
     stop: Arc<AtomicBool>,
 }
 
-/// The size to decode a `native` video at so it fills `width` pixels: even
-/// numbers, as the scaler wants, and no wider than the video or `MAX_WIDTH`.
 pub fn decode_size(native: (u32, u32), width: u32) -> (u32, u32) {
     let (w, h) = (native.0.max(2), native.1.max(2));
     let target = width.min(w).clamp(2, MAX_WIDTH) & !1;
@@ -50,8 +38,6 @@ pub fn decode_size(native: (u32, u32), width: u32) -> (u32, u32) {
     (target, height)
 }
 
-/// Whether an executable `ffmpeg` is on PATH. Looked up in the folders, not
-/// run, so asking from the UI thread costs no process start.
 #[cfg(windows)]
 pub fn has_ffmpeg() -> bool {
     std::env::var_os("PATH").is_some_and(|path| {
@@ -59,8 +45,6 @@ pub fn has_ffmpeg() -> bool {
     })
 }
 
-/// Whether an executable `ffmpeg` is on PATH. Looked up in the folders, not
-/// run, so asking from the UI thread costs no process start.
 #[cfg(unix)]
 pub fn has_ffmpeg() -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -94,7 +78,6 @@ fn input(url: &str) -> Vec<String> {
 }
 
 impl Playback {
-    /// Starts playing `url`, decoded at `size` pixels.
     pub fn start(url: &str, size: (u32, u32)) -> Result<Self, PlayFailed> {
         let (width, height) = size;
         let mut args = input(url);
@@ -132,7 +115,6 @@ impl Playback {
             }
         });
 
-        // Sound is extra: a video without it, or a machine without output, still plays.
         let (sound, output) = match Self::sound(url, stop.clone()) {
             Some((child, output)) => (Some(child), Some(output)),
             None => (None, None),
@@ -169,8 +151,6 @@ impl Playback {
         let mut out = child.stdout.take()?;
         let (tx, rx) = mpsc::channel::<Vec<f32>>();
         std::thread::spawn(move || {
-            // Whole blocks, so a sample is never split between reads; a
-            // short last block at the end is a few milliseconds of silence.
             let mut bytes = [0u8; 4 * 2048];
             while !stop.load(Ordering::Relaxed) && out.read_exact(&mut bytes).is_ok() {
                 let (samples, _) = bytes.as_chunks::<4>();
@@ -190,7 +170,6 @@ impl Playback {
         Some((child, output))
     }
 
-    /// Takes the newest decoded frame; `true` when there's a new one to draw.
     pub fn poll(&mut self) -> bool {
         let mut fresh = false;
         loop {
@@ -233,7 +212,6 @@ impl Drop for Playback {
     }
 }
 
-/// The sound as it arrives from ffmpeg; silence while it's behind, and the end when it stops.
 struct Sound {
     rx: Receiver<Vec<f32>>,
     block: Vec<f32>,

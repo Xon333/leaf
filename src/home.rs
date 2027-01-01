@@ -1,11 +1,3 @@
-//! The home screen `leaf` opens on when nothing is named: a greeting, the
-//! date and how long leaf was used today, then a search over recent
-//! documents and the folder it started in.
-//!
-//! Kept quiet on purpose: plain text on one left edge, bold for what's
-//! picked or typed, dim for everything around it, and nothing else. The
-//! column sits at a fixed height so it doesn't jump as the list narrows.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -21,19 +13,14 @@ use crate::render::DIM;
 use crate::textbox::TextBox;
 use crate::usage::{self, Date};
 
-/// Widest the home column gets.
 const WIDTH: u16 = 60;
-/// Columns before the text edge, where the picked row's mark sits.
 const GUTTER: u16 = 2;
-/// Most rows the list takes, so a big folder doesn't fill the screen.
 const LIST_ROWS: u16 = 16;
 
 pub struct View<'a> {
     pub name: &'a str,
-    /// Seconds used, by day key.
     pub usage: &'a HashMap<String, u64>,
     pub typed: &'a TextBox,
-    /// Where the picker started, so recent paths read short.
     pub here: &'a Path,
     pub entries: &'a [(String, Vec<Entry>)],
     pub selected: usize,
@@ -46,13 +33,11 @@ pub fn draw(f: &mut Frame, view: &View) {
     }
     let width = area.width.saturating_sub(4).min(WIDTH);
     let x = area.x + (area.width - width) / 2;
-    // Everything's text starts here; the gutter left of it holds the mark.
     let text = Rect::new(x + GUTTER, 0, width - GUTTER, 1);
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let dim = Style::default().fg(DIM);
     let footer_y = area.bottom() - 1;
 
-    // A quarter down, a little above the optical middle, whatever is listed.
     let mut y = area.y + (area.height.saturating_sub(2) / 4).clamp(1, 8);
     let today = Date::today();
 
@@ -81,10 +66,8 @@ pub fn draw(f: &mut Frame, view: &View) {
     );
     y += 3;
 
-    // The field: what's typed in bold after its folder, else a hint.
     let (folder, filter) = field_parts(&view.typed.text(), view.here);
     let (before, after) = view.typed.shown(usize::MAX);
-    // The folder hides only while the cursor is after it.
     let spans = if filter.is_empty() && folder.is_empty() && after.is_empty() {
         vec![
             Span::styled("▏", bold),
@@ -99,7 +82,6 @@ pub fn draw(f: &mut Frame, view: &View) {
             Span::styled(after, bold),
         ]
     } else {
-        // The cursor is in the folder, which then shows whole so it sits where it is.
         let in_folder = after.chars().count() - filter.chars().count();
         vec![
             Span::styled(before, dim),
@@ -115,7 +97,6 @@ pub fn draw(f: &mut Frame, view: &View) {
     let rows = bottom.saturating_sub(y).min(LIST_ROWS);
     list(f, view, Rect::new(x, y, width, rows));
 
-    // Keys plain, what they do dim.
     let mut keys = Vec::new();
     for (key, does) in [("↑↓", "move"), ("enter", "open"), ("esc", "quit")] {
         if !keys.is_empty() {
@@ -130,7 +111,6 @@ pub fn draw(f: &mut Frame, view: &View) {
     );
 }
 
-/// Good morning, afternoon, evening or night, by the local hour.
 fn greeting(hour: u8) -> &'static str {
     match hour {
         5..=11 => "Good morning",
@@ -140,7 +120,6 @@ fn greeting(hour: u8) -> &'static str {
     }
 }
 
-/// The field as shown: the folder it's in, shortened, and what's typed after it.
 fn field_parts(typed: &str, here: &Path) -> (String, String) {
     let start = format!("{}/", here.display().to_string().trim_end_matches('/'));
     if let Some(filter) = typed.strip_prefix(&start)
@@ -162,7 +141,6 @@ fn list(f: &mut Frame, view: &View, area: Rect) {
     }
     let text_x = area.x + GUTTER;
     let text_width = area.width - GUTTER;
-    // Every row: a section title, or an entry and its index among entries.
     let mut rows: Vec<Option<(usize, &Entry)>> = Vec::new();
     let mut titles: HashMap<usize, &str> = HashMap::new();
     let mut index = 0;
@@ -200,7 +178,6 @@ fn list(f: &mut Frame, view: &View, area: Rect) {
         };
         let picked = *i == view.selected;
         let (name, place, percent) = describe(entry, view.here);
-        // How far shows only on a document part read.
         let percent = percent.filter(|p| (1..100).contains(p));
         let right = if percent.is_some() { 6 } else { 0 };
         let room = (text_width as usize).saturating_sub(right);
@@ -227,15 +204,12 @@ fn list(f: &mut Frame, view: &View, area: Rect) {
     }
 }
 
-/// An entry as the list shows it: its name, where it is, and how far it
-/// was read. Folders end in a slash; links lose their scheme.
 fn describe(entry: &Entry, here: &Path) -> (String, String, Option<usize>) {
     let split = |path: &Path| {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        // Nothing when it's right here, relative below here, else in full.
         let parent = path
             .parent()
             .map(|p| match p.strip_prefix(here) {
@@ -259,12 +233,10 @@ fn describe(entry: &Entry, here: &Path) -> (String, String, Option<usize>) {
     }
 }
 
-/// A link without its scheme.
 fn bare(url: &str) -> &str {
     url.split_once("://").map_or(url, |(_, rest)| rest)
 }
 
-/// `text` cut to `width` columns, with an ellipsis when cut.
 fn clip(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
@@ -280,15 +252,9 @@ fn clip(text: &str, width: usize) -> String {
     out
 }
 
-/// The first name of the account leaf runs as, from its full name in the
-/// system's user records, else the login name; empty when neither says.
 pub fn first_name() -> String {
-    // Windows keeps no full name where a process can cheaply read it, so
-    // only the login name is used there.
     #[cfg(windows)]
     let full: Option<String> = None;
-    // SAFETY: getpwuid returns a pointer into a static record, read at once
-    // and copied out before anything else could call it.
     #[cfg(unix)]
     let full = unsafe {
         let record = libc::getpwuid(libc::getuid());

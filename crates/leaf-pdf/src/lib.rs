@@ -1,6 +1,3 @@
-//! PDF and EPUB reader backend powered by MuPDF, isolated in its own crate
-//! so MuPDF's C build does not block compiling the rest of Leaf.
-
 pub use leaf_app::{doc, office};
 
 mod memory;

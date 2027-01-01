@@ -1,6 +1,3 @@
-//! An in-memory review checkpoint. Comparing working copies, independent of
-//! the index, means simply staging a reviewed file never asks for a second look.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
@@ -184,8 +181,6 @@ pub struct Round {
     pub basis: Basis,
     pub notes: Vec<CodeNote>,
     files: BTreeMap<PathBuf, Version>,
-    /// Renames at review time, old path to new, so a note on a removed line
-    /// stays with the file it moved to.
     moved: BTreeMap<PathBuf, PathBuf>,
 }
 
@@ -232,9 +227,6 @@ impl Round {
         })
     }
 
-    /// The notes about `path`, including notes on removed lines that name
-    /// it by its name before a rename. A file note on the old name belongs
-    /// to whatever file now has that name, so it stays there.
     pub fn notes_for<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a CodeNote> {
         self.notes.iter().filter(move |note| {
             let anchor = Path::new(note.target.path());
@@ -325,7 +317,6 @@ mod tests {
             },
             body: "removed".into(),
         };
-        // A file note on the old name is about a new file there, not the rename.
         let round = Round::capture(
             &f.repo,
             &f.repo.status().unwrap(),

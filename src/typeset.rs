@@ -1,7 +1,3 @@
-//! Text set the way an office document sets it: in the document's own fonts
-//! (or a metric-compatible stand-in when one isn't installed), measured,
-//! wrapped into lines, and written out as SVG for resvg to draw.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -15,21 +11,16 @@ use skrifa::{FontRef, MetadataProvider};
 
 use crate::ooxml::{Color, xml_escape};
 
-/// How a run of text looks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
-    /// The typeface the document asks for.
     pub family: String,
-    /// Size in points.
     pub size: f32,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
     pub color: Color,
-    /// Raised (positive) or lowered share of the size, for superscript and subscript.
     pub baseline: f32,
-    /// Letters drawn as capitals.
     pub caps: bool,
 }
 
@@ -49,24 +40,16 @@ impl Default for Style {
     }
 }
 
-/// A font that is installed, picked for a style.
 #[derive(Debug, Clone)]
 struct Face {
     id: fontdb::ID,
-    /// The installed family's name, for SVG, so resvg draws with the font measured.
     family: String,
-    /// Ascent and descent per em, and the gap between lines.
     ascent: f32,
     descent: f32,
     leading: f32,
-    /// How much narrower the asked-for font is than the one drawn: text is
-    /// measured at the asked-for width and squeezed to fit, so lines break
-    /// where the author saw them break.
     squeeze: f32,
 }
 
-/// Fonts whose letters are as wide as each other's, so one stands in for
-/// another without changing where lines break.
 const SAME_WIDTHS: [&[&str]; 6] = [
     &["calibri", "carlito"],
     &["cambria", "caladea"],
@@ -94,8 +77,6 @@ const SAME_WIDTHS: [&[&str]; 6] = [
     &["georgia", "gelasio"],
 ];
 
-/// The asked-for font's width as a share of the stand-in's (usually a
-/// Helvetica-like sans), for common office fonts that are often missing.
 fn squeeze(asked: &str, drawn: &str) -> f32 {
     let (asked, drawn) = (asked.to_ascii_lowercase(), drawn.to_ascii_lowercase());
     if asked == drawn
@@ -115,8 +96,6 @@ fn squeeze(asked: &str, drawn: &str) -> f32 {
     }
 }
 
-/// Families that keep a missing font's letter widths, so lines break where
-/// the document's author saw them break.
 fn stand_ins(family: &str) -> &'static [&'static str] {
     match family.to_ascii_lowercase().as_str() {
         "calibri" | "calibri light" | "aptos" | "aptos display" | "aptos narrow" => &[
@@ -195,7 +174,6 @@ fn generic(family: &str) -> Family<'static> {
 
 thread_local! {
     static FACES: RefCell<HashMap<(String, bool, bool), Option<Rc<Face>>>> = RefCell::new(HashMap::new());
-    /// Advances per em, by face and character.
     static ADVANCES: RefCell<HashMap<(fontdb::ID, char), f32>> = RefCell::new(HashMap::new());
 }
 
@@ -250,8 +228,6 @@ fn face(style: &Style) -> Option<Rc<Face>> {
     found
 }
 
-/// What a character takes up when its font lacks it: resvg draws it in
-/// another font, about this wide.
 fn missing_advance(c: char) -> f32 {
     match unicode_width::UnicodeWidthChar::width(c) {
         Some(2) => 1.0,
@@ -260,7 +236,6 @@ fn missing_advance(c: char) -> f32 {
     }
 }
 
-/// The width of `text` in points.
 pub fn measure(text: &str, style: &Style) -> f32 {
     let Some(face) = face(style) else {
         return text.chars().map(missing_advance).sum::<f32>() * style.size;
@@ -332,8 +307,6 @@ pub fn measure(text: &str, style: &Style) -> f32 {
     em * size * face.squeeze
 }
 
-/// How far above and below the baseline a style's text reaches, and the
-/// extra gap its font puts between lines, in points.
 fn extent(style: &Style) -> (f32, f32, f32) {
     match face(style) {
         Some(f) => (
@@ -345,17 +318,14 @@ fn extent(style: &Style) -> (f32, f32, f32) {
     }
 }
 
-/// A run of text in one style.
 #[derive(Debug, Clone)]
 pub struct Run {
     pub text: String,
     pub style: Rc<Style>,
 }
 
-/// A piece of a laid-out line.
 #[derive(Debug, Clone)]
 pub struct Piece {
-    /// From the line's start, in points.
     pub x: f32,
     pub width: f32,
     pub text: String,
@@ -366,20 +336,17 @@ pub struct Piece {
 pub struct Line {
     pub pieces: Vec<Piece>,
     pub width: f32,
-    /// Above and below the baseline, in points.
     pub ascent: f32,
     pub descent: f32,
     pub leading: f32,
 }
 
 impl Line {
-    /// The line's height at single spacing.
     pub fn height(&self) -> f32 {
         self.ascent + self.descent + self.leading
     }
 }
 
-/// Text broken into words and the spaces between them.
 fn tokens(runs: &[Run]) -> Vec<(String, Rc<Style>, bool)> {
     let mut out = Vec::new();
     for run in runs {
@@ -408,8 +375,6 @@ fn tokens(runs: &[Run]) -> Vec<(String, Rc<Style>, bool)> {
     out
 }
 
-/// Lines of `runs` no wider than `width` points (`first` for the first
-/// line). An empty paragraph still has a line, as tall as `empty`.
 pub fn wrap(runs: &[Run], first: f32, width: f32, empty: &Style) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut line = Line::default();
@@ -434,7 +399,6 @@ pub fn wrap(runs: &[Run], first: f32, width: f32, empty: &Style) -> Vec<Line> {
         line.leading = line.leading.max(l);
     };
     let finish = |line: &mut Line, lines: &mut Vec<Line>| {
-        // Spaces at a line's end take no room.
         while let Some(last) = line.pieces.last_mut() {
             let trimmed = last.text.trim_end_matches([' ', '\t']).len();
             if trimmed == last.text.len() {
@@ -464,8 +428,6 @@ pub fn wrap(runs: &[Run], first: f32, width: f32, empty: &Style) -> Vec<Line> {
         .iter()
         .map(|(t, s, _)| if t == "\n" { 0.0 } else { measure(t, s) })
         .collect();
-    // A token that continues the word before it, in another style (a bold
-    // letter inside a word): no line breaks there.
     let glued = |i: usize| {
         i > 0 && !tokens[i].2 && !tokens[i - 1].2 && tokens[i].0 != "\n" && tokens[i - 1].0 != "\n"
     };
@@ -488,7 +450,6 @@ pub fn wrap(runs: &[Run], first: f32, width: f32, empty: &Style) -> Vec<Line> {
                 continue;
             }
         } else {
-            // The whole word, across its style changes, decides the break.
             let word: f32 = w
                 + (i + 1..tokens.len())
                     .take_while(|&j| glued(j))
@@ -503,7 +464,6 @@ pub fn wrap(runs: &[Run], first: f32, width: f32, empty: &Style) -> Vec<Line> {
                 continue;
             }
         }
-        // A word wider than the line breaks between letters.
         let mut part = String::new();
         let mut part_w = 0.0;
         for c in text.chars() {
@@ -531,10 +491,8 @@ pub fn wrap(runs: &[Run], first: f32, width: f32, empty: &Style) -> Vec<Line> {
     lines
 }
 
-/// SVG for a line whose start is at `x` and baseline at `y`, in points.
 pub fn svg_line(out: &mut String, line: &Line, x: f32, y: f32) {
     for piece in &line.pieces {
-        // Spaces draw nothing, unless they carry an underline or a strike.
         let decorated = piece.style.underline || piece.style.strike;
         if piece.text.is_empty() || (piece.text.trim().is_empty() && !decorated) {
             continue;
@@ -598,7 +556,6 @@ pub fn svg_line(out: &mut String, line: &Line, x: f32, y: f32) {
     }
 }
 
-/// Draws an SVG `width` pixels wide.
 pub fn rasterize(svg: &str, width: u32) -> Option<RgbaImage> {
     let tree = usvg::Tree::from_str(svg, &crate::mermaid::svg_options()).ok()?;
     let size = tree.size();
@@ -678,7 +635,6 @@ mod tests {
             }),
         };
         let first = run("aaa foo");
-        // Room for "aaa foo" but not "aaa foobar": the whole word moves down.
         let room = measure("aaa foo", &Style::default()) + 2.0;
         let lines = wrap(&[first, bold], room, room, &Style::default());
         let texts: Vec<String> = lines

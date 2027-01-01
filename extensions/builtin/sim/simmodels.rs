@@ -1,36 +1,3 @@
-//! The simulator pane's 3D phones. They aren't shipped inside leaf, or kept
-//! in its repository, so nobody downloads them just by upgrading:
-//! `leaf sim install` lists them, asks, downloads them from leaf's model
-//! store, checks each against its size and checksum, and turns the simulator
-//! on in leaf's config so Rex's palette offers it. macOS only.
-//!
-//! The store is the Cloudflare R2 bucket `leaf-sim-models`, served at
-//! `STORE`. A changed model goes up under a new version folder, and `STORE`
-//! and the manifest move to it, so a URL always names the same bytes:
-//!
-//! ```text
-//! wrangler r2 object put leaf-sim-models/v2/<file> --file <file> \
-//!   --content-type model/vnd.usdz+zip \
-//!   --cache-control "public, max-age=31536000, immutable" --remote
-//! ```
-//!
-//! The models, and what the pane relies on in each (see `Phone.models` in
-//! src/simulator.swift):
-//!
-//! - iphone-duo-open.usdz: the iPhone Duo, open, baked for leaf from "Apple
-//!   iPhone Duo Fold Night Sky 2026" by extraakash
-//!   (https://sketchfab.com/AakashMansukhani), Sketchfab Standard. Screen
-//!   COLOUR_Cherry_Screen, cover display C_NS_Screen_Outer; the pane folds
-//!   it by turning the left half half a turn about x = 0, z = 0.002584.
-//! - iphone.usdz: the iPhone 18 Pro Max (burgundy), made for leaf by its
-//!   author. The file kept the name it shipped under. Screen material
-//!   COLOUR_Cherry_Screen.
-//! - iphone-17-pro-max.usdz: the iPhone 17 Pro Max in silver, supplied by
-//!   leaf's author. Screen _7ProMax_Screen, facing -Z, under cover glass
-//!   _7ProMax_glass.
-//! - galaxy-s26-ultra.usdz: the Galaxy model supplied for the Android pane.
-//!   Screen material Screen, facing +Z on the mesh's local XY plane.
-
 use std::fmt;
 use std::fs;
 use std::io::{self, IsTerminal, Read as _, Write};
@@ -40,23 +7,17 @@ use sha2::{Digest, Sha256};
 
 use crate::spinner;
 
-/// Where the models are served from. A new set of models goes under a new
-/// version, so a file's URL always names the same bytes.
 const STORE: &str = "https://leaf-models.dipxsy.app/v1";
 const USER_AGENT: &str = concat!("leaf/", env!("CARGO_PKG_VERSION"));
 
-/// One phone model in the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Model {
-    /// Its file name, in the store and on disk.
     pub file: &'static str,
-    /// The phone it is drawn for.
     pub phones: &'static str,
     pub bytes: u64,
     pub sha256: &'static str,
 }
 
-/// Models downloaded by the iOS install option.
 const IOS_MODELS: [Model; 3] = [
     Model {
         file: "iphone-duo-open.usdz",
@@ -119,12 +80,9 @@ fn all_models() -> impl Iterator<Item = &'static Model> {
     IOS_MODELS.iter().chain([&GALAXY])
 }
 
-/// Why the models couldn't be installed or found.
 #[derive(Debug)]
 pub enum ModelsFailed {
-    /// HOME is unset, so there's no Library folder to keep them in.
     NoHome,
-    /// The person said no, or there was no one to ask.
     Declined {
         interactive: bool,
     },
@@ -191,14 +149,10 @@ impl Model {
         format!("{STORE}/{}", self.file)
     }
 
-    /// True when it's on disk whole: its size and SHA-256 match. A damaged
-    /// or half-replaced file counts as missing, so `leaf sim install`
-    /// fetches it again.
     fn installed(&self) -> Result<bool, ModelsFailed> {
         Ok(self.is_whole(&dir()?.join(self.file)))
     }
 
-    /// True when `path` holds exactly this model.
     fn is_whole(&self, path: &std::path::Path) -> bool {
         if !fs::metadata(path).is_ok_and(|meta| meta.len() == self.bytes) {
             return false;
@@ -219,7 +173,6 @@ impl Model {
     }
 }
 
-/// Where the models live: `~/Library/Application Support/leaf/simulator`.
 pub fn dir() -> Result<PathBuf, ModelsFailed> {
     let home = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
@@ -227,7 +180,6 @@ pub fn dir() -> Result<PathBuf, ModelsFailed> {
     Ok(PathBuf::from(home).join("Library/Application Support/leaf/simulator"))
 }
 
-/// The models not yet installed.
 fn missing(models: &[Model]) -> Result<Vec<Model>, ModelsFailed> {
     let mut missing = Vec::new();
     for &model in models {
@@ -238,8 +190,6 @@ fn missing(models: &[Model]) -> Result<Vec<Model>, ModelsFailed> {
     Ok(missing)
 }
 
-/// The installed model `file`, or None when that file isn't one leaf ships
-/// or it isn't on disk whole. A phone never borrows another phone's model.
 pub fn path(file: &str) -> Result<Option<PathBuf>, ModelsFailed> {
     let Some(model) = all_models().find(|model| model.file == file) else {
         return Ok(None);
@@ -251,9 +201,6 @@ pub fn path(file: &str) -> Result<Option<PathBuf>, ModelsFailed> {
     }
 }
 
-/// `leaf sim install`: lists the models, asks (unless `yes`), downloads the
-/// missing ones, turns the simulator on in leaf's config and has Rex reload
-/// its palette.
 pub fn install(platform: Option<Platform>, yes: bool) -> Result<(), ModelsFailed> {
     let platform = match platform {
         Some(platform) => platform,
@@ -327,7 +274,6 @@ pub fn install(platform: Option<Platform>, yes: bool) -> Result<(), ModelsFailed
     Ok(())
 }
 
-/// Picks a platform without taking over the terminal's alternate screen.
 fn select_platform() -> Result<Platform, ModelsFailed> {
     use crossterm::{
         cursor::MoveUp,
@@ -337,8 +283,6 @@ fn select_platform() -> Result<Platform, ModelsFailed> {
         terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode},
     };
 
-    // Draw on stderr when stdout is redirected, so `leaf sim install > log`
-    // still asks.
     let mut out: Box<dyn Write> = if io::stdout().is_terminal() {
         Box::new(io::stdout())
     } else if io::stderr().is_terminal() {
@@ -426,7 +370,6 @@ fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// Asks a yes-or-no question on the terminal; anything but yes declines.
 fn confirm(question: &str) -> Result<(), ModelsFailed> {
     if !io::stdin().is_terminal() {
         return Err(ModelsFailed::Declined { interactive: false });
@@ -442,8 +385,6 @@ fn confirm(question: &str) -> Result<(), ModelsFailed> {
     }
 }
 
-/// Downloads `model` beside its place, checks its size and checksum, then
-/// moves it in; a failed download leaves nothing behind.
 fn fetch(model: &Model, progress: impl Fn(u64)) -> Result<(), ModelsFailed> {
     let url = model.url();
     let failed = |cause: String| ModelsFailed::Download {
@@ -453,8 +394,6 @@ fn fetch(model: &Model, progress: impl Fn(u64)) -> Result<(), ModelsFailed> {
     };
     let dir = dir()?;
     let target = dir.join(model.file);
-    // Each process downloads into a file of its own, so two installs at
-    // once can't truncate or publish each other's half-written download.
     let partial = dir.join(format!("{}.{}.partial", model.file, std::process::id()));
     let disk = |path: &PathBuf| {
         let path = path.clone();
@@ -498,11 +437,6 @@ fn fetch(model: &Model, progress: impl Fn(u64)) -> Result<(), ModelsFailed> {
     result
 }
 
-/// Has Rex read its config again, so the palette's simulator actions match
-/// leaf's config; false when Rex isn't there to ask. A bare `rex config
-/// reload` isn't enough: the Rex app refetches its actions only when init.lua
-/// changed, so this rewrites the plugin's open line, which names the
-/// simulator once it's on.
 fn reload_rex() -> bool {
     crate::plugin::note_open(&crate::remote::state()).is_ok()
 }
@@ -533,17 +467,14 @@ mod tests {
             file: "model.usdz",
             phones: "test",
             bytes: bytes.len() as u64,
-            // `printf 'leaf model bytes' | shasum -a 256`
             sha256: "263bcf23644ae362f22c13b0a08b0f27087d056a2ac5b82c6a72378bc47fc79f",
         };
         fs::write(&path, bytes).expect("write");
         assert!(right.is_whole(&path));
-        // Same size, one byte changed.
         let mut damaged = bytes.to_vec();
         damaged[3] ^= 1;
         fs::write(&path, &damaged).expect("write");
         assert!(!right.is_whole(&path));
-        // Wrong size.
         fs::write(&path, b"short").expect("write");
         assert!(!right.is_whole(&path));
         assert!(!right.is_whole(&dir.join("absent.usdz")));

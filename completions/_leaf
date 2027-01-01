@@ -1,6 +1,4 @@
 #compdef leaf
-# Completions for leaf. Install: copy to a directory on $fpath, e.g.
-#   cp completions/_leaf ~/.zsh/completions/   (then: fpath=(~/.zsh/completions $fpath); autoload -U compinit && compinit)
 
 _leaf_refs() {
   local -a refs
@@ -90,7 +88,6 @@ _leaf() {
       ;;
     open)
       (( CURRENT == 2 )) && compadd extensions
-      # Any text file opens too, so every file is offered.
       _arguments \
         '(--reader)--browser[open the file in leaf browser]' \
         '(--browser)--reader[open the file in the reader]' \

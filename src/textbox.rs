@@ -1,16 +1,3 @@
-//! A few lines of text the person types into a terminal view: the comment
-//! box on the design canvas, the notes in `leaf diff` and `leaf plan`, the
-//! reader's Ask box. Its keys match the diff view's comment box: `enter`
-//! saves, `shift+enter`, `alt+enter` or `ctrl+j` starts a new line, `esc` cancels, and the
-//! arrows, `home`, `end`, `ctrl+a` and `ctrl+e` move the cursor.
-//!
-//! A view with other meanings for a key matches it before it hands the key
-//! to `TextBox::key`. A view with its own editor can still share the cursor
-//! moves through `line_start`, `line_end`, `above` and `below`.
-//!
-//! A one-line field, such as a find bar or a list filter, hands its keys to
-//! `TextBox::line_key` and draws itself with `TextBox::shown`.
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -19,10 +6,8 @@ use std::cell::Cell;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
-/// What a key did to the box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edit {
-    /// The text or the cursor changed, or nothing did.
     Typed,
     Save,
     Cancel,
@@ -32,13 +17,9 @@ pub enum Edit {
 pub struct TextBox {
     text: Vec<char>,
     cursor: usize,
-    /// The width the box was last drawn at, so ↑ and ↓ follow the wrapped
-    /// rows the person sees. Zero until the first draw.
     drawn_width: Cell<usize>,
 }
 
-/// Two boxes are equal when their text and cursor are; where each was last
-/// drawn doesn't count.
 impl PartialEq for TextBox {
     fn eq(&self, other: &Self) -> bool {
         self.text == other.text && self.cursor == other.cursor
@@ -54,7 +35,6 @@ impl From<&str> for TextBox {
 }
 
 impl TextBox {
-    /// A box holding `text`, with the cursor at its end.
     pub fn with(text: &str) -> Self {
         let text: Vec<char> = text.chars().filter(|ch| *ch != '\r').collect();
         TextBox {
@@ -64,9 +44,6 @@ impl TextBox {
         }
     }
 
-    /// A box holding `text` exactly as given, `\r` included, with the cursor
-    /// at its end. For a value read from a file, such as a quoted CSV cell,
-    /// that must come back unchanged when the person saves without editing.
     pub fn exact(text: &str) -> Self {
         let text: Vec<char> = text.chars().collect();
         TextBox {
@@ -80,7 +57,6 @@ impl TextBox {
         self.text.iter().collect()
     }
 
-    /// The number of characters before the cursor.
     pub fn cursor(&self) -> usize {
         self.cursor
     }
@@ -94,15 +70,12 @@ impl TextBox {
         self.cursor = 0;
     }
 
-    /// The line the cursor is on, counting lines split at `\n`, and the
-    /// number of characters before the cursor on it.
     pub fn position(&self) -> (usize, usize) {
         let before = &self.text[..self.cursor];
         let line = before.iter().filter(|ch| **ch == '\n').count();
         (line, self.cursor - line_start(&self.text, self.cursor))
     }
 
-    /// The text with `caret` drawn at the cursor.
     pub fn with_caret(&self, caret: char) -> String {
         let mut shown: String = self.text[..self.cursor].iter().collect();
         shown.push(caret);
@@ -117,14 +90,10 @@ impl TextBox {
         }
     }
 
-    /// Inserts the first line of `text`, for a field that holds one line.
     pub fn insert_line(&mut self, text: &str) {
         self.insert(text.lines().next().unwrap_or_default());
     }
 
-    /// A key in a field that holds one line: the editing and cursor keys of
-    /// `key`, and nothing for `enter`, `esc`, `tab`, the up and down arrows
-    /// or `ctrl+j`, which the view decides. Says whether the text changed.
     pub fn line_key(&mut self, key: &KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.modifiers.contains(KeyModifiers::SUPER) {
@@ -231,8 +200,6 @@ impl TextBox {
         Edit::Typed
     }
 
-    /// Moves to the same column on the row above, or the end of it when it
-    /// is shorter. From the first row the cursor goes to the start.
     pub fn up(&mut self) {
         self.cursor = match self.drawn_width.get() {
             0 => above(&self.text, self.cursor),
@@ -240,8 +207,6 @@ impl TextBox {
         };
     }
 
-    /// Moves to the same column on the row below, or the end of it when it
-    /// is shorter. From the last row the cursor goes to the end.
     pub fn down(&mut self) {
         self.cursor = match self.drawn_width.get() {
             0 => below(&self.text, self.cursor),
@@ -249,8 +214,6 @@ impl TextBox {
         };
     }
 
-    /// The cursor moved to the same column on the wrapped row below or
-    /// above, or to the end or start of the text from the last or first row.
     fn row_step(&self, width: usize, down: bool) -> usize {
         let (rows, row) = self.wrap(width);
         let target = match (down, row) {
@@ -267,8 +230,6 @@ impl TextBox {
         };
         let column = cells(rows[row].0, self.cursor);
         let (start, end) = rows[target];
-        // A row broken mid-text ends where the next one starts; the cursor
-        // there would sit on the next row, so the row ends one before it.
         let last = match rows.get(target + 1) {
             Some(&(next, _)) if next == end && end > start => end - 1,
             _ => end,
@@ -288,13 +249,10 @@ impl TextBox {
         self.cursor = (self.cursor + 1).min(self.text.len());
     }
 
-    /// The start of the whole text, for a field that holds one line even
-    /// when its text has a `\n`.
     pub fn jump_start(&mut self) {
         self.cursor = 0;
     }
 
-    /// The end of the whole text.
     pub fn jump_end(&mut self) {
         self.cursor = self.text.len();
     }
@@ -307,7 +265,6 @@ impl TextBox {
         self.cursor = line_end(&self.text, self.cursor);
     }
 
-    /// Deletes the character before the cursor.
     pub fn backspace(&mut self) {
         if self.cursor > 0 {
             self.cursor -= 1;
@@ -315,7 +272,6 @@ impl TextBox {
         }
     }
 
-    /// Deletes the character at the cursor.
     pub fn delete(&mut self) {
         if self.cursor < self.text.len() {
             self.text.remove(self.cursor);
@@ -334,13 +290,10 @@ impl TextBox {
         self.cursor = at;
     }
 
-    /// The text before and after the cursor, cut to `room` columns together
-    /// so the cursor stays in view. A view draws its caret between them.
     pub fn shown(&self, room: usize) -> (String, String) {
         let cells = |chars: &[char]| {
             chars
                 .iter()
-                // A control character, such as a `\n`, is drawn as one space.
                 .map(|ch| ch.width().unwrap_or(1))
                 .sum::<usize>()
         };
@@ -378,9 +331,6 @@ impl TextBox {
         )
     }
 
-    /// The lines of the text wrapped at `width`, with the cursor as a reversed
-    /// cell. When the text is taller than `rows`, the last `rows` lines up
-    /// to the cursor's show.
     pub fn lines(&self, width: usize, rows: usize) -> Vec<Line<'static>> {
         let (wrapped, cursor_line) = self.wrap(width);
         let first = (cursor_line + 1).saturating_sub(rows);
@@ -392,8 +342,6 @@ impl TextBox {
             .take(rows)
             .map(|(at, &(start, end))| {
                 let mut spans: Vec<Span<'static>> = Vec::new();
-                // Each grapheme cluster stays in one span: ratatui drops a
-                // span holding only a combining mark or a joiner.
                 let row: String = self.text[start..end].iter().collect();
                 let mut char_at = start;
                 for cluster in row.graphemes(true) {
@@ -414,8 +362,6 @@ impl TextBox {
             .collect()
     }
 
-    /// The text split into lines of at most `width` columns, as ranges of
-    /// characters, and the line that holds the cursor.
     pub fn wrap(&self, width: usize) -> (Vec<(usize, usize)>, usize) {
         let width = width.max(1);
         self.drawn_width.set(width);
@@ -445,7 +391,6 @@ impl TextBox {
     }
 }
 
-/// Where the line holding `cursor` starts. Lines are split at `\n`.
 pub fn line_start(text: &[char], cursor: usize) -> usize {
     text[..cursor.min(text.len())]
         .iter()
@@ -453,7 +398,6 @@ pub fn line_start(text: &[char], cursor: usize) -> usize {
         .map_or(0, |at| at + 1)
 }
 
-/// Where the line holding `cursor` ends, at its `\n` or the end of the text.
 pub fn line_end(text: &[char], cursor: usize) -> usize {
     let cursor = cursor.min(text.len());
     text[cursor..]
@@ -462,11 +406,6 @@ pub fn line_end(text: &[char], cursor: usize) -> usize {
         .map_or(text.len(), |at| cursor + at)
 }
 
-/// Where a cursor key with a modifier moves `cursor`, as in macOS text
-/// fields: `alt` or `ctrl` with ←/→ (and `alt+b`/`alt+f`, which many
-/// terminals send for them) moves by a word, `cmd` with ←/→ to the line's
-/// start or end, and `cmd` with ↑/↓ or `ctrl` with `home`/`end` to the
-/// start or end of the text. None for any other key.
 pub fn jump(text: &[char], cursor: usize, key: &KeyEvent) -> Option<usize> {
     let held = |m| key.modifiers.contains(m);
     let word = held(KeyModifiers::ALT) || held(KeyModifiers::CONTROL);
@@ -485,7 +424,6 @@ pub fn jump(text: &[char], cursor: usize, key: &KeyEvent) -> Option<usize> {
     })
 }
 
-/// The start of the word before `cursor`, past any spaces and punctuation.
 pub fn word_before(text: &[char], cursor: usize) -> usize {
     let mut at = cursor.min(text.len());
     while at > 0 && !text[at - 1].is_alphanumeric() {
@@ -497,7 +435,6 @@ pub fn word_before(text: &[char], cursor: usize) -> usize {
     at
 }
 
-/// The end of the word after `cursor`, past any spaces and punctuation.
 pub fn word_after(text: &[char], cursor: usize) -> usize {
     let mut at = cursor.min(text.len());
     while at < text.len() && !text[at].is_alphanumeric() {
@@ -509,8 +446,6 @@ pub fn word_after(text: &[char], cursor: usize) -> usize {
     at
 }
 
-/// `cursor` moved to the same column on the line above, or to the end of that
-/// line when it is shorter. From the first line it goes to the start.
 pub fn above(text: &[char], cursor: usize) -> usize {
     let start = line_start(text, cursor);
     if start == 0 {
@@ -520,8 +455,6 @@ pub fn above(text: &[char], cursor: usize) -> usize {
     (before + (cursor - start)).min(start - 1)
 }
 
-/// `cursor` moved to the same column on the line below, or to the end of that
-/// line when it is shorter. From the last line it goes to the end.
 pub fn below(text: &[char], cursor: usize) -> usize {
     let end = line_end(text, cursor);
     if end >= text.len() {

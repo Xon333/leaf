@@ -1,9 +1,3 @@
-// From the repository root on a Mac with the Leaf simulator models installed:
-//   build=$(mktemp -d)
-//   xcrun swiftc -parse-as-library -emit-library -emit-module -enable-testing -module-name LeafSim \
-//     src/{pane,rex-layout,scrcpy,simulator,simagent,pane-output,sim-surface}.swift -o "$build/libLeafSim.dylib" -emit-module-path "$build/LeafSim.swiftmodule"
-//   xcrun swiftc -I "$build" -L "$build" -lLeafSim -Xlinker -rpath -Xlinker "$build" \
-//     tests/simulator_screen/main.swift -o "$build/test" && "$build/test"
 import AppKit
 import CoreVideo
 import IOSurface
@@ -46,7 +40,6 @@ camera.simdPosition.z = 2.6
 phone.scene.rootNode.addChildNode(camera)
 renderer.pointOfView = camera
 
-// Repaint the same BGRA surface, as a running simulator does.
 let side = 64
 let properties: [IOSurfacePropertyKey: Any] = [
     .width: side, .height: side, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA
@@ -88,8 +81,6 @@ for yaw: Float in [0, -0.7, 1.1, .pi] {
 }
 print("Live screen visible from the front and both sides, hidden from the back.")
 
-// Feed the view real scroll events and check that the camera moves without
-// changing the phone's angle, even when the phone is locked facing forward.
 let _ = NSApplication.shared
 let pane = Simulator(session: "session:test", block: "block:test", udid: "test",
                      name: "Test phone", runtime: "", developerDir: "")
@@ -130,8 +121,6 @@ precondition(pane.orbit.zoom == 0.5 && pane.orbit.pitch != pitch)
 print("Simulator wheel zoom changes camera distance and preserves Option-scroll orbit.")
 
 
-// Android can expose the boot-complete property before SystemUI accepts the
-// decoration command. In that interval the pane must keep using ADB frames.
 var commands: [String] = []
 func prepareAndroidStream(help: String, applySucceeded: Bool = true) -> Bool {
     commands.removeAll()

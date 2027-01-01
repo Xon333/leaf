@@ -1,6 +1,3 @@
-//! Assimp meshes rendered into RGBA frames for Linux Kitty graphics terminals.
-//! Orthographic projection keeps fitting and panning independent of model units.
-
 use std::path::Path;
 
 use asset_importer::material::{Material, TextureType};
@@ -52,7 +49,6 @@ impl Surface {
                     .to_file_path()
                     .ok()?
             } else {
-                // Models exported on Windows often name textures with `\`.
                 base.join(map.path.replace('\\', "/"))
             };
             image::open(path).ok().map(|image| image.into_rgba8())

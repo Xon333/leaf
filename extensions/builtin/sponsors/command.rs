@@ -1,5 +1,3 @@
-//! Open the sponsor page or list Leaf's sponsors.
-
 use crate::{prmedia, sponsors};
 use std::process::ExitCode;
 
@@ -13,7 +11,6 @@ pub fn sponsors(args: &[String]) -> ExitCode {
 
 const SPONSOR_URL: &str = "https://leaf.dipxsy.app/sponsor";
 
-/// `leaf sponsor`: opens the sponsor page, or prints its address if no browser opens.
 fn sponsor_command(rest: &[String]) -> ExitCode {
     if !rest.is_empty() {
         eprintln!("Usage: leaf sponsor");
@@ -31,7 +28,6 @@ fn sponsor_command(rest: &[String]) -> ExitCode {
     }
 }
 
-/// `leaf sponsors`: shows everyone who sponsors leaf.
 fn sponsors_command(rest: &[String]) -> ExitCode {
     if !rest.is_empty() {
         eprintln!("Usage: leaf sponsors");

@@ -118,17 +118,13 @@
   </div>
 </main>
 <script>
-  // Starts a Dodo checkout through POST /api/sponsor. Checkout returns to the
-  // homepage (/?sponsor=done), which thanks them and shows their face.
   {
     const $ = (id) => document.getElementById(id);
     const form = $("sp-form"), err = $("sp-err"), go = $("sp-go"), avatar = $("sp-avatar"), icon = $("sp-icon"), backed = $("backed");
     const asCompany = $("who-company");
-    // Unique sponsors from the wall, people and companies. Hidden until the count is real.
     fetch("/api/sponsors")
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then((wall) => {
-        // Before companies, the list was a bare array of people.
         const people = Array.isArray(wall) ? wall : Array.isArray(wall?.people) ? wall.people : [];
         const companies = Array.isArray(wall?.companies) ? wall.companies : [];
         const n = people.length + companies.length;
@@ -144,9 +140,7 @@
     const PENDING = "leaf-sponsor-pending";
     const nameInput = form.elements.namedItem("name");
 
-    // The same rules as company.js: "Acme.com/about" and "https://www.acme.com" give "acme.com".
     const DOMAIN = /^(?=.{1,253}$)(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)+[a-z]{2,63}$/;
-    // The same price as COMPANY_CENTS in company.js; the server sets it either way.
     const COMPANY_CENTS = 2900;
     const domainOf = (website) => {
       const raw = website.trim();
@@ -157,8 +151,6 @@
       return DOMAIN.test(host) ? host : null;
     };
 
-    // The amount in cents. A company pays the one company price. A person picks a
-    // preset, or a custom amount (up to two decimals) that clears the presets.
     const amount = () => {
       if (asCompany.checked) return COMPANY_CENTS;
       const custom = form.custom.value.trim();
@@ -194,7 +186,6 @@
       r.addEventListener("change", () => { form.custom.value = ""; relabel(); });
     }
 
-    // Individual or company. /sponsor?as=company opens on the company view.
     const switchWho = () => {
       const company = asCompany.checked;
       nameInput.placeholder = company ? "Acme" : "Ada Lovelace";
@@ -209,7 +200,6 @@
     }
     switchWho();
 
-    // The site's icon shows up beside the field once the address is real.
     let iconLookup;
     form.website.addEventListener("input", () => {
       clearTimeout(iconLookup);
@@ -223,7 +213,6 @@
       }, 450);
     });
 
-    // The GitHub avatar shows up beside the field once the login is real.
     let lookup;
     form.github.addEventListener("input", () => {
       clearTimeout(lookup);
@@ -269,7 +258,6 @@
         });
         const data = await res.json().catch(() => null);
         if (res.ok && typeof data?.url === "string") {
-          // Remembered so the homepage can show them the moment they return.
           try { sessionStorage.setItem(PENDING, JSON.stringify(pending)); } catch {}
           location.href = data.url;
           return;

@@ -1,5 +1,3 @@
-//! Parse diff sources and show changes or saved comments.
-
 use crate::{
     Feature::Diff, config, diff, diffview, github, margin, native::show_help, progress,
     progress::Store,
@@ -61,7 +59,6 @@ fn diff_command(args: &[String]) -> ExitCode {
     }
 }
 
-/// Lists saved review comments so an editor, script or agent can pick them up.
 fn comments_command(args: &[String]) -> ExitCode {
     let mut json = false;
     for arg in args {
@@ -142,9 +139,6 @@ pub(crate) fn comments_json(comments: &[progress::KeyedComment]) -> String {
     out
 }
 
-/// Opens the comment store and the comments saved for this diff. A store that
-/// can't be opened only means comments last for this run. Settings that can't
-/// be read stop the diff before it opens, as they stop the reader.
 pub(crate) fn diff_options(
     key: &str,
     failure: Rc<RefCell<Option<String>>>,
@@ -176,7 +170,6 @@ pub(crate) fn diff_options(
         }
         Err(e) => *failure.borrow_mut() = Some(e.to_string()),
     }
-    // `[diff] layout` wins over the layout last used.
     if let Some(layout) = config.diff.layout {
         options.layout = layout;
     }
@@ -209,8 +202,6 @@ fn set_origin(
     Ok(())
 }
 
-/// Parses `leaf diff` arguments into a request, discovering the repository and
-/// making paths relative to its root, and the layout to open it in.
 pub(crate) fn diff_request(
     args: &[String],
 ) -> Result<(diff::Request, Option<diffview::Layout>), String> {
@@ -321,7 +312,6 @@ pub(crate) fn diff_request(
         .and_then(discover)
         .or_else(|| discover(&cwd));
 
-    // A name that isn't on disk may still be a branch or commit.
     let mut files = Vec::new();
     for path in paths {
         if Path::new(&path).exists() {

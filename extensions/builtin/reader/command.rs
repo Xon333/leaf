@@ -1,5 +1,3 @@
-//! Read a file, web article or manual, and restore its place and annotations.
-
 use crate::{
     Feature::{Reader, Translate, Web},
     aloud_command, article, builtin, config, doc,
@@ -58,7 +56,6 @@ pub fn reader(args: &[String]) -> ExitCode {
         "open" if rest.iter().any(|arg| is_reader_flag(arg)) => match reader_open_args(rest) {
             Ok((target, options)) => {
                 if options.heading.is_some() {
-                    // A restarted pane should resume where reading stopped.
                     let mut reported = vec!["open".into()];
                     if options.format.is_some() {
                         reported.extend(["--type".into(), "md".into()]);
@@ -89,7 +86,6 @@ pub(crate) struct OpenOptions {
     pub heading: Option<String>,
 }
 
-/// Reader flags can go on either side of the file, with or without `=`.
 pub(crate) fn reader_open_args(args: &[String]) -> Result<(&str, OpenOptions), String> {
     let mut options = OpenOptions::default();
     let mut target = None;
@@ -220,9 +216,6 @@ pub(crate) fn load_file(path: &Path) -> Result<Doc, String> {
     text::open(path).map_err(|e| e.to_string())
 }
 
-/// Remembers the image mode, each document's highlights and bookmarks, and where each
-/// document (file or link) was left, so they come back next time. Progress that can't
-/// be read or saved is reported after the reader closes; reading goes on.
 fn resume(
     target: &str,
     page_count: Option<usize>,
@@ -284,7 +277,6 @@ fn resume(
         Err(e) => record(Err(e)),
     }
     match store.borrow().load_strokes(&key) {
-        // Like bookmarks, ink past the end was drawn on a longer copy of the file.
         Ok(strokes) => {
             options.strokes = strokes
                 .into_iter()
@@ -295,7 +287,6 @@ fn resume(
     }
     let paged = page_count.is_some();
     match store.borrow().load_bookmarks(&key, paged) {
-        // A page past the end was marked in a longer copy of the file.
         Ok(bookmarks) => {
             options.bookmarks = bookmarks
                 .into_iter()
@@ -387,9 +378,6 @@ pub(crate) fn open_with_ready(
     });
     let mut history = viewer::ReaderHistory::default();
     let mut seen = std::collections::HashSet::new();
-    // Moving along a folder of pictures opens the reader again on each one, so
-    // every picture keeps its own place, ink and bookmarks. Set while moving:
-    // the direction, and how many pictures may still be skipped if one won't open.
     let mut moving: Option<(i32, usize)> = None;
     loop {
         let source_path = path_override

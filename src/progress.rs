@@ -1,5 +1,3 @@
-//! Saved reading places, highlights and the image mode, in SQLite.
-
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,7 +9,6 @@ use crate::highlight::Highlight;
 use crate::hue::Hue;
 use crate::stroke::{Stroke, Trace};
 
-/// Where a reader is in a paged document. `page` is 1-based.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
     pub page: usize,
@@ -20,7 +17,6 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Progress after reading through `page`: the last page is 100%.
     pub fn of(page: usize, page_count: usize) -> Self {
         let percent = (page * 100).checked_div(page_count).unwrap_or(0);
         Progress {
@@ -31,17 +27,12 @@ impl Progress {
     }
 }
 
-/// Where a reader is in a document without pages (a markdown file or an
-/// article). `anchor` is the place in the page text of the line at the top of
-/// the screen, so the place holds at any window width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scroll {
     pub anchor: usize,
     pub percent: usize,
 }
 
-/// How figures draw: as the image itself, or painted in the terminal's text
-/// color on a transparent ground.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImageMode {
     Color,
@@ -65,9 +56,6 @@ impl ImageMode {
     }
 }
 
-/// How leaf's screens are drawn: with dithered bars, panels and margins in
-/// the theme's colors, or plain, as before the dither redesign. Plain until
-/// the dither is turned on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Ui {
     Dither,
@@ -118,8 +106,6 @@ pub struct StoreFailed {
     pub cause: String,
 }
 
-/// The page is saved on every turn; a write-ahead log makes that an append
-/// without waiting on the disk. A crash still keeps it; a power cut may lose the last few.
 const SCHEMA: &str = "PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 BEGIN;
@@ -188,39 +174,31 @@ CREATE TABLE IF NOT EXISTS diff_comments (
 CREATE INDEX IF NOT EXISTS diff_comments_key ON diff_comments (key);
 COMMIT";
 
-/// A place the reader marked to come back to. `position` is a 0-based page
-/// or a text anchor, depending on whether the document has pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bookmark {
     pub position: usize,
     pub label: String,
 }
 
-/// A review comment and the row it can be changed or removed by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedComment {
     pub id: i64,
     pub comment: Comment,
 }
 
-/// A saved comment plus the diff key it belongs to, for `leaf comments`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyedComment {
     pub key: String,
     pub saved: SavedComment,
 }
 
-/// `id, file, side, start_line, end_line, body, state` as stored in SQLite.
 type CommentRow = (i64, String, String, i64, i64, String, String);
 
-/// Saved reading places and highlights, per document key (a PDF's real path
-/// or a URL), plus the image mode for every document.
 pub struct Store {
     db: Connection,
     path: PathBuf,
 }
 
-/// `$XDG_DATA_HOME/leaf/leaf.db`, falling back to `~/.local/share`.
 pub fn default_path() -> PathBuf {
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
@@ -241,13 +219,11 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-/// A stored count, or `None` if it isn't one we wrote.
 fn count(value: i64) -> Option<usize> {
     usize::try_from(value).ok()
 }
 
 impl Store {
-    /// Opens (creating if needed) the store at `path`; `:memory:` keeps it in memory.
     pub fn open(path: &Path) -> Result<Self, StoreFailed> {
         let failed = |cause: String| StoreFailed {
             operation: Operation::Open,
@@ -266,8 +242,6 @@ impl Store {
         .map_err(|e| failed(e.to_string()))?;
         db.execute_batch(SCHEMA)
             .map_err(|e| failed(e.to_string()))?;
-        // Highlights saved before they had colors are yellow, and strokes
-        // saved before shapes were tidied are freehand, as they were drawn.
         for (table, column, declaration) in [
             ("highlights", "hue", "TEXT NOT NULL DEFAULT 'yellow'"),
             ("strokes", "trace", "TEXT NOT NULL DEFAULT 'freehand'"),
@@ -338,12 +312,10 @@ impl Store {
             .map_err(self.failed(Operation::Save))
     }
 
-    /// Documents read lately, newest first: paths and links, with how far in.
     pub fn recent(&self, limit: usize) -> Result<Vec<(String, usize)>, StoreFailed> {
         let mut statement = self
             .db
             .prepare(
-                // With MAX() in the result, SQLite takes `percent` from the newest row.
                 "SELECT key, percent, MAX(updated_at) AS at FROM (
                    SELECT key, percent, updated_at FROM progress
                    UNION ALL SELECT key, percent, updated_at FROM scroll)
@@ -420,7 +392,6 @@ impl Store {
         self.save_setting("image_mode", mode.as_str())
     }
 
-    /// The UI picked with `leaf ui`; classic when none was.
     pub fn load_ui(&self) -> Result<Ui, StoreFailed> {
         Ok(self
             .setting("ui")?
@@ -458,7 +429,6 @@ impl Store {
             .map_err(self.failed(Operation::Save))
     }
 
-    /// The diff layout `i` last switched to; `None` until it's been used.
     pub fn load_diff_layout(&self) -> Result<Option<Layout>, StoreFailed> {
         Ok(self
             .setting("diff_layout")?
@@ -470,7 +440,6 @@ impl Store {
         self.save_setting("diff_layout", layout.as_str())
     }
 
-    /// The leaf version whose "What's new" was last shown.
     pub fn load_seen_version(&self) -> Result<Option<String>, StoreFailed> {
         self.setting("seen_version")
     }
@@ -479,8 +448,6 @@ impl Store {
         self.save_setting("seen_version", version)
     }
 
-    /// Whether anything was ever read or reviewed with this store: a fresh
-    /// install has no update to catch up on.
     pub fn used_before(&self) -> Result<bool, StoreFailed> {
         self.db
             .query_row(
@@ -491,7 +458,6 @@ impl Store {
             .map_err(self.failed(Operation::Read))
     }
 
-    /// The voice that reads aloud, by its service name.
     pub fn load_voice(&self) -> Result<Option<String>, StoreFailed> {
         self.setting("voice")
     }
@@ -500,7 +466,6 @@ impl Store {
         self.save_setting("voice", voice)
     }
 
-    /// Whether the note that the translate command may send text out has been shown.
     pub fn load_translate_noted(&self, destination: &str) -> Result<bool, StoreFailed> {
         Ok(self.setting("translate_noted")?.as_deref() == Some(destination))
     }
@@ -509,14 +474,12 @@ impl Store {
         self.save_setting("translate_noted", destination)
     }
 
-    /// The unsent Margin notes on the plan `key`, as the review screen saved them.
     pub fn load_margin_draft(&self, key: &str) -> Result<Option<String>, StoreFailed> {
         Ok(self
             .setting(&format!("margin:{key}"))?
             .filter(|draft| !draft.is_empty()))
     }
 
-    /// Keeps the unsent notes on `key`, or forgets them (`None`) once sent.
     pub fn save_margin_draft(&self, key: &str, draft: Option<&str>) -> Result<(), StoreFailed> {
         let key = format!("margin:{key}");
         match draft {
@@ -529,7 +492,6 @@ impl Store {
         }
     }
 
-    /// The agent CLI questions go to, such as `claude`; `None` means any agent pane.
     pub fn load_agent(&self) -> Result<Option<String>, StoreFailed> {
         Ok(self.setting("agent")?.filter(|name| !name.is_empty()))
     }
@@ -538,7 +500,6 @@ impl Store {
         self.save_setting("agent", agent.unwrap_or(""))
     }
 
-    /// Adds `seconds` of use to `day` (`YYYY-MM-DD`, local).
     pub fn add_usage(&self, day: &str, seconds: u64) -> Result<(), StoreFailed> {
         self.db
             .execute(
@@ -549,7 +510,6 @@ impl Store {
             .map_err(self.failed(Operation::Save))
     }
 
-    /// Seconds of use on each day from `since` (`YYYY-MM-DD`) on.
     pub fn usage_since(&self, since: &str) -> Result<Vec<(String, u64)>, StoreFailed> {
         let mut statement = self
             .db
@@ -565,7 +525,6 @@ impl Store {
             .map_err(self.failed(Operation::Read))
     }
 
-    /// How fast reading aloud goes.
     pub fn load_speed(&self) -> Result<Option<f32>, StoreFailed> {
         Ok(self
             .setting("speed")?
@@ -598,7 +557,6 @@ impl Store {
         let mut highlights = Vec::new();
         for row in rows {
             let (page, start, end, text, hue) = row.map_err(self.failed(Operation::Read))?;
-            // Rows we didn't write are skipped rather than trusted.
             if let (Some(page), Some(start), Some(end), Some(hue)) =
                 (count(page), count(start), count(end), Hue::parse(&hue))
                 && end > start
@@ -615,7 +573,6 @@ impl Store {
         Ok(highlights)
     }
 
-    /// Replaces every highlight saved for `key`.
     pub fn save_highlights(
         &mut self,
         key: &str,
@@ -640,7 +597,6 @@ impl Store {
         tx.commit().map_err(failed)
     }
 
-    /// The strokes drawn on `key`, oldest first.
     pub fn load_strokes(&self, key: &str) -> Result<Vec<Stroke>, StoreFailed> {
         let mut query = self
             .db
@@ -662,7 +618,6 @@ impl Store {
         let mut strokes = Vec::new();
         for row in rows {
             let (page, anchor, hue, points, trace) = row.map_err(self.failed(Operation::Read))?;
-            // Rows we didn't write are skipped rather than trusted.
             if let (Some(page), Some(anchor), Some(hue), Some(points), Some(trace)) = (
                 count(page),
                 count(anchor),
@@ -682,7 +637,6 @@ impl Store {
         Ok(strokes)
     }
 
-    /// Replaces every stroke saved for `key`.
     pub fn save_strokes(&mut self, key: &str, strokes: &[Stroke]) -> Result<(), StoreFailed> {
         let path = self.path.clone();
         let failed = |e: rusqlite::Error| StoreFailed {
@@ -735,7 +689,6 @@ impl Store {
         Ok(bookmarks)
     }
 
-    /// Replaces the bookmarks for this document and kind of position.
     pub fn save_bookmarks(
         &mut self,
         key: &str,
@@ -799,7 +752,6 @@ impl Store {
         Ok(comments)
     }
 
-    /// Every saved comment with its diff key, oldest first per diff.
     pub fn load_all_diff_comments(&self) -> Result<Vec<KeyedComment>, StoreFailed> {
         let mut query = self
             .db
@@ -873,8 +825,6 @@ impl Store {
     }
 }
 
-/// Parses a diff_comments row. Rows written by another version are skipped,
-/// not guessed at.
 fn saved_comment(row: CommentRow) -> Option<SavedComment> {
     let (id, file, side, start, end, body, state) = row;
     let (Some(side), Some(state), Some(start), Some(end)) = (
@@ -1039,11 +989,7 @@ mod tests {
 
     #[test]
     fn a_store_that_cant_be_created_is_an_error() {
-        // A file where the folder should be: no one, root included, can
-        // create a directory there.
         let blocker = std::env::temp_dir().join(format!("leaf-blocker-{}", std::process::id()));
-        // create_new refuses an existing file or symlink, so the cleanup
-        // below only ever removes the file made here.
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

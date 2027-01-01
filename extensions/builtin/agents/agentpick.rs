@@ -1,6 +1,3 @@
-//! `leaf agents`: pick the agent CLI that questions about a selection go to,
-//! in a Rex-style list of the ones installed here.
-
 use std::io;
 
 use crossterm::event::{self, Event, KeyEventKind};
@@ -9,10 +6,8 @@ use crate::agent::Installed;
 use crate::popover::{self, Edit, Row, Section};
 use crate::textbox::TextBox;
 
-/// What a row of the list sets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
-    /// The focused agent pane, else one in the same tab: no default.
     Any,
     Agent(String),
 }
@@ -65,10 +60,8 @@ fn listing(
     )
 }
 
-/// Shows the installed agents until one is picked, or `None` when closed.
 pub fn pick(installed: &[Installed], current: Option<&str>) -> io::Result<Option<Pick>> {
     let mut typed = TextBox::default();
-    // Starts on the agent picked now.
     let mut selected = current
         .and_then(|name| installed.iter().position(|a| a.name == name))
         .map_or(0, |at| at + 1);

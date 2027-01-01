@@ -1,12 +1,6 @@
-//! What `leaf pr` does from a key, and the keys it does it from until
-//! `[keys.pr_list]` and `[keys.pr]` in `config.toml` say otherwise. The list's
-//! filter, the comment box and the merge, close and re-run menus keep their
-//! own keys: letters type or pick there.
-
 use crate::keymap::actions;
 
 actions! {
-    /// Letters filter the list, so its own keys are arrows, `tab`, `@` and `ctrl`.
     pub enum PrListAction in "pr_list", "The list of pull requests and issues (leaf pr)" {
         SwitchKind = "switch_kind" ["left", "right"] "pull requests or issues",
         SwitchStatus = "switch_status" ["tab", "backtab"] "open or done",
@@ -19,9 +13,6 @@ actions! {
 }
 
 actions! {
-    /// A key bound to several actions tries them in this order: on Checks,
-    /// `enter` opens a job's log before it replies, `r` re-runs before it
-    /// marks the pull request ready, and `o` opens the picked check.
     pub enum PrAction in "pr", "A pull request or issue (leaf pr)" {
         QuitNow = "quit_now" ["ctrl+c"] "quit at once",
         Escape = "escape" ["esc"] "drop the selection or close the log; then back to the list",

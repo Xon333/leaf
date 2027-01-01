@@ -1,10 +1,3 @@
-//! The audio player: a track playing in the terminal (`leaf play
-//! song.mp3`). From the top, the title, a live spectrum with its reflection,
-//! the caption being spoken with its word marked (macOS), the whole track's
-//! waveform as the seek bar, and the controls. The library of saved tracks
-//! (`audiolibrary`) opens in a sidebar beside it. It draws in the terminal
-//! theme's accent colors and follows the theme as it changes.
-
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -37,29 +30,22 @@ use crate::stream::Stream;
 use crate::theme::mix;
 use crate::waveform::Waveform;
 
-/// The widest the player gets; wider terminals center it.
 const WIDEST: u16 = 96;
-/// Partial blocks, an eighth of a cell apart.
 const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-/// Frames a second while something moves.
 const FRAME: Duration = Duration::from_millis(33);
 const STEP: f64 = 5.0;
 const FAR: f64 = 30.0;
 
-/// What to play.
 pub enum Source {
     File(PathBuf),
     Web(Request),
 }
 
-/// Plays `source` until the person quits.
 pub fn run(
     source: Source,
     keys: Keymap<AudioAction>,
     library_keys: Keymap<AudioLibraryAction>,
 ) -> Result<(), PlayerFailed> {
-    // A file opens before the screen does, so one that won't play says so
-    // plainly on the command line.
     let opened = match &source {
         Source::File(path) => Some(Player::open_file(path)?),
         Source::Web(request) => {
@@ -78,7 +64,6 @@ pub fn run(
     let result = (|| {
         let (player, title, artist, file, saving) = match (source, opened) {
             (Source::File(path), Some(player)) => {
-                // A track saved from the web has no tags, but its details are kept.
                 if let Some(meta) = online::kept_meta(&path) {
                     let artist = meta.artist.unwrap_or_default();
                     (player, meta.title, artist, Some(path), None)
@@ -155,8 +140,6 @@ pub fn run(
     result
 }
 
-/// Looks for `request` while showing that it's looking; `None` when the
-/// person quits first.
 fn find(
     request: &Request,
     keys: &Keymap<AudioAction>,
@@ -192,24 +175,16 @@ fn find(
     }
 }
 
-/// Where the player's rows go in a pane. From the top: title, spectrum and
-/// its reflection, caption, seek bar, times and controls, with the hint on
-/// the last row. A short pane leaves out the spectrum and caption.
 #[derive(Debug, PartialEq)]
 struct Rows {
     top: u16,
-    /// Bar and reflection heights, when there's room for them.
     spectrum: Option<(u16, u16)>,
 }
 
 impl Rows {
-    /// Title 3, caption 4, seek bar 2, times 2, controls 1, the gap under
-    /// the spectrum 1, and the hint with a row above it.
     const FULL: u16 = 15;
-    /// Title 3, seek bar 2, times 2, controls 1 and the hint.
     const COMPACT: u16 = 9;
 
-    /// `None` when the pane is too short for even the compact rows.
     fn fit(height: u16) -> Option<Rows> {
         let room = height.saturating_sub(Rows::FULL + 2);
         let bars = (room * 3 / 4).clamp(2, 16);
@@ -231,8 +206,6 @@ impl Rows {
     }
 }
 
-/// The screen while a track is being found: what was asked for, over a
-/// slow wave in the spectrum's colors.
 fn draw_finding(
     area: Rect,
     buf: &mut Buffer,
@@ -332,35 +305,26 @@ struct App {
     title: String,
     subtitle: String,
     player: Player,
-    /// Both start once there's a file: at once for a file, and for a track
-    /// from the web, when it's saved.
     waveform: Option<Waveform>,
     captions: Option<Captions>,
-    /// A track from the web being saved; dropping it stops the download.
     saving: Option<Saving>,
-    /// The file playing; `None` while a track from the web isn't saved yet.
     playing: Option<PathBuf>,
     keys: Keymap<AudioAction>,
     library_keys: Keymap<AudioLibraryAction>,
-    /// The sidebar of saved tracks, while it's open.
     library: Option<Library>,
     look: Look,
     spectrum: Spectrum,
-    /// Bands drawn last time, which the next update measures.
     bands: usize,
     last: Instant,
     show_captions: bool,
     help: bool,
     quit: bool,
-    /// Where the seek bar was drawn: its left edge, width and rows.
     seek_bar: Option<(u16, u16, u16, u16)>,
 }
 
-/// The colors the player draws in.
 struct Palette {
     text: Color,
     background: Rgb,
-    /// The spectrum's gradient runs from `low` (bass) to `high` (treble).
     low: Rgb,
     high: Rgb,
     accent: Rgb,
@@ -379,7 +343,6 @@ impl Palette {
             None if light => ([40, 110, 220], [150, 60, 200], [40, 110, 220]),
             None => ([110, 170, 255], [200, 130, 255], [110, 170, 255]),
         };
-        // An accent as light (or dark) as the background is pushed apart from it.
         let lift = |c: Rgb| {
             if crate::theme::is_light(c) == light {
                 mix(c, if light { [0; 3] } else { [255; 3] }, 0.35)
@@ -400,7 +363,6 @@ impl Palette {
         Color::Rgb(c[0], c[1], c[2])
     }
 
-    /// `c` faded toward the background by `amount`.
     fn faded(&self, c: Rgb, amount: f32) -> Color {
         Palette::rgb(mix(c, self.background, amount))
     }
@@ -411,7 +373,6 @@ impl Palette {
 }
 
 impl App {
-    /// Whether the screen changes on its own: playing, or bars still falling.
     fn moving(&self) -> bool {
         !self.player.paused()
             || self.spectrum.levels().iter().any(|l| *l > 0.0)
@@ -423,7 +384,6 @@ impl App {
             self.help = false;
             return;
         }
-        // The library hears its keys first; the rest still reach the player.
         if let Some(library) = &mut self.library
             && let Some(action) = self.library_keys.actions(&key).first().copied()
         {
@@ -475,8 +435,6 @@ impl App {
         }
     }
 
-    /// The track playing as the library lists it: for a track from the web,
-    /// its copy in the library rather than the temporary file playing.
     fn in_library(&self) -> Option<PathBuf> {
         self.saving
             .as_ref()
@@ -484,14 +442,10 @@ impl App {
             .or_else(|| self.playing.clone())
     }
 
-    /// Plays `kept` in place of the track playing, at the same speed and
-    /// volume. A track from the web still downloading stops saving, and
-    /// one not kept is deleted.
     fn switch(&mut self, kept: Kept) {
         if self.in_library().as_deref() == Some(kept.path.as_path()) {
             return;
         }
-        // Paused first, so two tracks never sound at once.
         let was_playing = !self.player.paused();
         if was_playing {
             self.player.toggle();
@@ -561,7 +515,6 @@ impl App {
     }
 
     fn draw(&mut self, area: Rect, buf: &mut Buffer) {
-        // A track from the web gets its waveform and captions once saved.
         if self.waveform.is_none()
             && let Some(saving) = &mut self.saving
             && let Some(path) = saving.saved.get().cloned()
@@ -576,7 +529,6 @@ impl App {
         let current = self.in_library();
         let area = match self.library.as_mut() {
             Some(library) => {
-                // Beside the player when both fit, else over it.
                 let side = (area.width * 2 / 5).clamp(26, 40);
                 let side = if area.width < side + 44 {
                     area.width
@@ -615,7 +567,6 @@ impl App {
         let width = area.width.saturating_sub(8).min(WIDEST);
         let x = area.x + (area.width - width) / 2;
         if area.width == 0 {
-            // The library covers the whole pane.
             if self.help {
                 self.draw_help(full, buf);
             }
@@ -663,9 +614,7 @@ impl App {
         }
     }
 
-    /// Bars rising from a floor line, with a faint reflection under it.
     fn draw_spectrum(&mut self, area: Rect, reflection: u16, buf: &mut Buffer, palette: &Palette) {
-        // A bar and a gap per band.
         let bands = usize::from(area.width / 2);
         let offset = area.x + (area.width - bands as u16 * 2) / 2 + 1;
         self.bands = bands;
@@ -681,14 +630,11 @@ impl App {
                 let filled = eighths.saturating_sub(row * 8).min(8);
                 let y = area.bottom() - 1 - row;
                 if filled > 0 {
-                    // Brighter toward the top of the bar.
                     let lift = 0.3 * (1.0 - f32::from(row + 1) / rows);
                     let style = Style::default().fg(palette.faded(hue, lift));
                     set(buf, col, y, EIGHTHS[usize::from(filled)], style);
                 }
             }
-            // The peak hangs a moment above the bar, then falls; shown only
-            // clear of the bar, so it reads as a mark and not as noise.
             if let Some(&peak) = peaks.get(band) {
                 let row = (peak * rows).floor() as u16;
                 if row < area.height && row >= eighths.div_ceil(8) && peak - level > 1.0 / rows {
@@ -702,7 +648,6 @@ impl App {
                     );
                 }
             }
-            // The reflection: the bar's foot, mirrored, fading out downward.
             for row in 0..reflection {
                 let filled = eighths.saturating_sub(row * 8).min(8);
                 if filled == 0 {
@@ -742,8 +687,6 @@ impl App {
         }
     }
 
-    /// The whole track's waveform; what's been heard in the accent, the
-    /// rest faint, and a dotted line where it isn't read yet.
     fn draw_seek_bar(&mut self, area: Rect, buf: &mut Buffer, palette: &Palette) {
         let columns = usize::from(area.width);
         let duration = self.player.info().duration;
@@ -773,7 +716,6 @@ impl App {
             match level {
                 None => set(buf, col, area.y + 1, '·', palette.dim()),
                 Some(level) => {
-                    // Up from the middle, and a shorter mirror under it.
                     let eighths = ((level * 8.0).round() as usize).clamp(1, 8);
                     set(buf, col, area.y, EIGHTHS[eighths], style);
                     let mirror = if eighths >= 6 { '▀' } else { '▔' };
@@ -791,7 +733,6 @@ impl App {
             let w = left.width() as u16;
             buf.set_string(x + width.saturating_sub(w), y, left, palette.dim());
         }
-        // Speed and volume between them, only when they're not the usual.
         let mut middle = Vec::new();
         let speed = self.player.speed();
         if (speed - 1.0).abs() > f32::EPSILON {
@@ -826,11 +767,8 @@ impl App {
     fn draw_hint(&self, x: u16, y: u16, width: u16, buf: &mut Buffer, palette: &Palette) {
         let k = |a| self.keys.first(a);
         let dim = palette.dim();
-        // Captions and keep in the accent while they're on, so the hint
-        // shows which.
         let accent = Style::default().fg(Palette::rgb(palette.accent));
         let captions = if self.show_captions { accent } else { dim };
-        // A track from the web says whether it's kept in the library.
         let keep = self.saving.as_ref().map(|saving| {
             if saving.keeps() {
                 (format!("{} kept", k(AudioAction::Keep)), accent)
@@ -838,7 +776,6 @@ impl App {
                 (format!("{} not kept", k(AudioAction::Keep)), dim)
             }
         });
-        // As many as fit, most used first.
         let parts: Vec<(String, Style)> = [
             Some((format!("{} play", k(AudioAction::PlayPause)), dim)),
             Some((
@@ -926,13 +863,9 @@ impl App {
     }
 }
 
-/// The phrase being spoken, wrapped and centered, at most two lines: the
-/// words said in the text color, the one being said in the accent, the
-/// rest faint.
 fn draw_words(now: &Now, area: Rect, buf: &mut Buffer, palette: &Palette) {
     let room = usize::from(area.width.min(72));
     let lines = wrap(&now.phrase.words, room);
-    // Placed by the last word reached, so a pause doesn't scroll back.
     let current_line = now
         .reached
         .and_then(|w| lines.iter().position(|line| line.contains(&w)))
@@ -975,7 +908,6 @@ fn draw_words(now: &Now, area: Rect, buf: &mut Buffer, palette: &Palette) {
     }
 }
 
-/// Word indexes of `words` broken into lines at most `room` wide.
 fn wrap(words: &[crate::captions::Word], room: usize) -> Vec<std::ops::Range<usize>> {
     let mut lines = Vec::new();
     let (mut start, mut used) = (0, 0);
@@ -994,11 +926,8 @@ fn wrap(words: &[crate::captions::Word], room: usize) -> Vec<std::ops::Range<usi
     lines
 }
 
-/// The speeds the speed key goes round.
 const CYCLE: [f32; 3] = [1.0, 1.5, 2.0];
 
-/// The speed after `speed` in `CYCLE`: the next one up, or back to 1×
-/// after the last.
 fn cycle_speed(speed: f32) -> f32 {
     CYCLE
         .iter()
@@ -1007,7 +936,6 @@ fn cycle_speed(speed: f32) -> f32 {
         .unwrap_or(CYCLE[0])
 }
 
-/// The next speed up (`1`) or down (`-1`) from `speed`.
 fn step_speed(speed: f32, direction: i32) -> f32 {
     let index = SPEEDS
         .iter()
@@ -1017,7 +945,6 @@ fn step_speed(speed: f32, direction: i32) -> f32 {
     SPEEDS[next]
 }
 
-/// `1.25` as `1.25`, `1.5` as `1.5`, `2.0` as `2`.
 fn trim_speed(speed: f32) -> String {
     let text = format!("{speed:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -1034,7 +961,6 @@ fn centered(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Sty
     buf.set_string(x + width.saturating_sub(w) / 2, y, text, style);
 }
 
-/// `text` cut to `width` cells, with an ellipsis when cut.
 pub(crate) fn fit(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
@@ -1077,7 +1003,6 @@ mod tests {
             let middle = rows
                 .spectrum
                 .map_or(0, |(bars, reflection)| bars + reflection + 1 + 4);
-            // Title, spectrum and caption, seek bar, times, controls.
             let bottom = rows.top + 3 + middle + 2 + 2 + 1;
             assert!(bottom < height, "{height}: {rows:?} ends at {bottom}");
         }

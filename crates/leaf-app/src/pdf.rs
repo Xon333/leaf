@@ -1,5 +1,3 @@
-//! Background document loader and runtime hook for the PDF/EPUB backend (`leaf-pdf`).
-
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -94,9 +92,6 @@ impl Source for Worker {
     }
 }
 
-/// What a background loader reads of the document itself and sends back to the
-/// reader: its title, page count and bookmarks. Its source stays on the
-/// loader's own thread.
 type Loaded = (String, Option<usize>, Vec<Bookmark>);
 
 pub struct Loading {
@@ -105,8 +100,6 @@ pub struct Loading {
 }
 
 impl Loading {
-    /// Loads `path` with `load` in the background, for any document whose
-    /// source must stay on the thread that made it.
     pub fn with(path: PathBuf, load: fn(&Path) -> Result<Doc, String>) -> Self {
         Self::spawn(move || load(&path).map_err(|message| PdfOpenFailed { message }))
     }

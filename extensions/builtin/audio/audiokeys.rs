@@ -1,7 +1,3 @@
-//! What the audio player (`audioview`) and its library of saved tracks
-//! (`audiolibrary`) do from a key, and the keys they do it from until
-//! `[keys.audio]` and `[keys.audio_library]` in `config.toml` say otherwise.
-
 use crate::keymap::actions;
 
 actions! {
@@ -27,8 +23,6 @@ actions! {
 }
 
 actions! {
-    /// Keys not listed here still reach the player, so `space` pauses
-    /// while the library is open.
     pub enum AudioLibraryAction in "audio_library", "The player's library of saved tracks (t)" {
         Close = "close" ["esc", "t"] "close the library",
         Down = "down" ["j", "down"] "next track",

@@ -1,6 +1,3 @@
-//! The diff reviewer: a virtualized patch view, line selection, comments, and
-//! sending them to an agent or a pull request.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -53,22 +50,13 @@ use crate::usage;
 const ACCENT: Color = Color::Indexed(12);
 const ADDED_FG: Color = Color::Indexed(2);
 const REMOVED_FG: Color = Color::Indexed(1);
-/// How many hunks may be lexed in one frame; the rest stay plain until the
-/// reader pauses. Keeps a fast scroll from spending the frame in the lexer.
 const HIGHLIGHT_BUDGET: u8 = 1;
-/// Hunks kept lexed before the whole cache is dropped.
 const HIGHLIGHT_CACHE: usize = 64;
-/// A hunk longer than this stays plain; lexing it would cost more than it adds.
 const HIGHLIGHT_BYTES: usize = 128 * 1024;
-/// How many rows one wheel notch moves.
 const WHEEL_ROWS: usize = 3;
 const OUTLINE_COLUMNS: u16 = 32;
 const OUTLINE_MIN_SCREEN: u16 = OUTLINE_COLUMNS + 40;
 
-/// Line tints: the theme's own green, red and blue mixed over its background
-/// when the theme is known, otherwise fixed shades. Exact RGB either way, not
-/// the 256-color palette: some terminals derive that palette from the theme,
-/// which turns the light shades dark on a light background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Palette {
     added: Color,
@@ -76,14 +64,11 @@ struct Palette {
     added_word: Color,
     removed_word: Color,
     focus: Color,
-    /// The cursor line: a faint wash on unchanged code, and stronger
-    /// added and removed tints so a changed line keeps its color.
     cursor: Color,
     added_cursor: Color,
     removed_cursor: Color,
 }
 
-/// How strongly each tint shows over the theme's background.
 const LINE_TINT: f32 = 0.2;
 const WORD_TINT: f32 = 0.4;
 const FOCUS_TINT: f32 = 0.3;
@@ -142,7 +127,6 @@ impl Palette {
         }
     }
 
-    /// The terminal's colors when it gave them, else the fixed shades.
     fn of_terminal(theme: Option<Theme>, light: bool) -> Self {
         theme.map_or_else(|| Palette::new(light), Palette::from_theme)
     }
@@ -152,34 +136,24 @@ impl Palette {
     }
 }
 
-/// Comments and the store they persist in.
 pub struct Options {
     pub comments: Vec<SavedComment>,
     pub store: Option<Store>,
-    /// Store failures are reported after the terminal is restored.
     pub failure: Rc<RefCell<Option<String>>>,
-    /// Opened as a pull request's Code tab: `1`, `2`, `3` and `5` go to its
-    /// other tabs, and the arrow keys switch tabs instead of scrolling sideways.
     pub tabs: bool,
     pub layout: Layout,
     pub wrap: bool,
     pub auto_refresh: bool,
-    /// The keys the diff answers to, as `[keys.diff]` sets them.
     pub keys: KeysConfig,
-    /// The outline sidebar's width when it first opens, as `[outline] width` sets it.
     pub outline_width: u16,
-    /// File and global notes, and where `S` sends the review.
     pub margin: Margin,
 }
 
-/// How changed lines are laid out; `i` switches between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Layout {
-    /// Old code on the left, new code on the right.
     #[default]
     Split,
-    /// One column, removed lines above added ones, as `git diff` shows them.
     Inline,
 }
 
@@ -203,7 +177,7 @@ impl Layout {
         match self {
             Layout::Inline => (width, width),
             Layout::Split => {
-                let space = width.saturating_sub(1); // split divider
+                let space = width.saturating_sub(1);
                 (space / 2, space - space / 2)
             }
         }
@@ -241,11 +215,9 @@ impl Default for Options {
     }
 }
 
-/// How the reviewer was left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Leave {
     Quit,
-    /// For a pull request's Code tab: to its Summary, Timeline, Comments or Checks.
     Summary,
     Timeline,
     Comments,
@@ -269,7 +241,6 @@ struct Confirm {
     body: String,
     anchor: Anchor,
     composer: Composer,
-    /// The saved comment being posted again, when it isn't new.
     edit: Option<usize>,
 }
 
@@ -281,17 +252,13 @@ enum Dialog {
         selected: usize,
     },
     Files {
-        /// The highlighted row, counted in filtered files.
         selected: usize,
-        /// What has been typed into the search bar.
         query: TextBox,
     },
     Error(String),
     Confirm(Confirm),
     Loading(String),
-    /// Picking the verdict the review goes out with.
     Verdict,
-    /// The tree stays in `outline`; this only holds the keys.
     Outline,
 }
 
@@ -336,16 +303,12 @@ impl Toast {
     }
 }
 
-/// What enter does with the text written in the box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Purpose {
-    /// Saves it as a review comment (`C`).
     Comment,
-    /// Sends it to the agent pane as a question about the lines (`@`).
     Ask,
 }
 
-/// The comment being written, and the lines it hangs off.
 #[derive(Clone)]
 struct Composer {
     text: Vec<char>,
@@ -384,11 +347,8 @@ enum Done {
     },
 }
 
-/// Sends comment text to an agent, returning the pane it reached.
 type Deliver = Box<dyn FnMut(&str) -> Result<agent::Agent, agent::AgentFailed>>;
 
-/// Rows fit in the patch's 32-bit offsets. Store index + 1 so a missing
-/// side and row zero (the first file heading) each fit in four bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct RowSlot(Option<NonZeroU32>);
 
@@ -414,10 +374,6 @@ impl RowSlot {
     }
 }
 
-/// One line on screen. In the split layout changed blocks are paired
-/// left-to-right; inline, each line holds one changed row, or a context row on
-/// both sides. Headings and notes span the width. A folded file is its
-/// heading alone, with `folded` set.
 #[derive(Debug, Clone, Copy)]
 struct SplitRow {
     left: RowSlot,
@@ -426,7 +382,6 @@ struct SplitRow {
     folded: bool,
 }
 
-/// What a split line is going through this frame.
 #[derive(Clone, Copy)]
 struct SideState {
     current: bool,
@@ -443,17 +398,14 @@ impl SplitRow {
         }
     }
 
-    /// A line of code, on either side.
     fn is_content(self) -> bool {
         self.band.is_none()
     }
 
-    /// A line the cursor can rest on: code, or a folded file's heading.
     fn is_stop(self) -> bool {
         self.is_content() || self.folded
     }
 
-    /// The side the cursor and a new comment prefer: the new side.
     fn focus_row(self) -> Option<usize> {
         self.right.get().or(self.left.get()).or(self.band.get())
     }
@@ -465,7 +417,6 @@ impl SplitRow {
     }
 }
 
-/// The displayed line and its counterpart, even when the two are drawn inline.
 #[derive(Clone, Copy, Default)]
 struct Placement {
     line: u32,
@@ -489,8 +440,6 @@ impl Split {
         self.lines.push(line);
     }
 
-    /// The lines for `diff`, with the files in `folded` shown as their
-    /// heading alone.
     fn new(diff: &Diff, layout: Layout, folded: &HashSet<usize>) -> Self {
         let rows = diff.rows();
         let mut split = Self {
@@ -596,14 +545,12 @@ impl Split {
         self.by_row.get(row).map(|at| at.line as usize)
     }
 
-    /// The display lines for a pair of diff rows, in reading order.
     fn lines_for_rows(&self, first: usize, last: usize) -> Option<(usize, usize)> {
         let first = self.line_for_row(first)?;
         let last = self.line_for_row(last)?;
         Some((first.min(last), first.max(last)))
     }
 
-    /// The diff rows a range of display lines covers.
     fn rows_between(&self, first: usize, last: usize) -> Option<(usize, usize)> {
         let (first, last) = (first.min(last), first.max(last));
         let mut rows = self
@@ -617,10 +564,6 @@ impl Split {
         }))
     }
 
-    /// The diff rows a comment on display lines `first..=last` covers. When
-    /// the rows between the lines' first and last reach a line outside them,
-    /// as a paired line's two rows do once a block's pairing shifts, it is
-    /// the new side's rows alone, or the old side's when no line shows a new one.
     fn comment_rows(&self, first: usize, last: usize) -> Option<(usize, usize)> {
         let (first, last) = (first.min(last), first.max(last));
         let all = self.rows_between(first, last)?;
@@ -668,17 +611,13 @@ impl Split {
     }
 }
 
-/// Patch order for partial staging. A paired replacement belongs before
-/// the next unchanged old line, even though Git prints all removals first.
 pub(crate) fn paired_rows(diff: &Diff) -> Vec<usize> {
     let split = Split::new(diff, Layout::Split, &HashSet::new());
     let mut order: Vec<_> = split.lines.iter().flat_map(|line| line.rows()).collect();
-    // Unchanged rows appear on both sides.
     order.dedup();
     order
 }
 
-/// One entry per matching row, even for a common search in a long line.
 struct MatchRow {
     row: usize,
     before: usize,
@@ -697,7 +636,6 @@ impl Search {
     fn index(&mut self, diff: &Diff, split: &Split) {
         self.current = None;
         self.rows.clear();
-        // Patch rows include folded files and count shared context just once.
         for (row, data) in diff.rows().iter().enumerate() {
             if data.kind.is_content() {
                 let count = self.pattern.find_iter(diff.content(row)).count();
@@ -713,7 +651,6 @@ impl Search {
         self.order(split);
     }
 
-    /// Keep the same occurrence when a fold or layout switch changes reading order.
     fn order(&mut self, split: &Split) {
         let selected = self.selected();
         self.rows
@@ -730,7 +667,6 @@ impl Search {
         }
     }
 
-    /// The patch row and the zero-based occurrence within it.
     fn selected(&self) -> Option<(usize, usize)> {
         let current = self.current?;
         let at = self.rows.partition_point(|r| r.before + r.count <= current);
@@ -748,7 +684,6 @@ impl Search {
         {
             current + usize::from(forward)
         } else {
-            // The cursor moved independently. Start on its line, on either side.
             let at = self.rows.partition_point(|r| {
                 let line = split.by_row[r.row].line as usize;
                 line < cursor || (!forward && line == cursor)
@@ -785,7 +720,6 @@ impl Search {
     }
 }
 
-/// Walk the matches once across all visible fragments of a row.
 struct Highlights<'a> {
     matches: std::iter::Peekable<std::iter::Enumerate<regex::Matches<'a, 'a>>>,
     current: Option<usize>,
@@ -817,9 +751,6 @@ impl Highlights<'_> {
     }
 }
 
-/// A continuation starts at a grapheme boundary, or inside the expansion
-/// of a tab. Keep the original character and column offsets for styling
-/// and tab stops.
 #[derive(Clone, Copy, Default)]
 struct TextOffset {
     byte: usize,
@@ -847,8 +778,6 @@ impl WrappedRow {
     }
 }
 
-/// Only rows with continuations need an entry. The pair's taller side
-/// determines the height; the next pair starts together.
 #[derive(Default)]
 struct WrapLayout {
     width: u16,
@@ -930,8 +859,6 @@ impl WrapLayout {
         &self.breaks[self.break_range(line, side)]
     }
 
-    /// The code column continuation `part` of `line` starts at, and its side.
-    /// Part 0, the line's first row, has none.
     fn fragment_column(&self, line: usize, part: usize) -> Option<(Side, usize)> {
         let part = part.checked_sub(1)?;
         [Side::New, Side::Old].into_iter().find_map(|side| {
@@ -941,15 +868,12 @@ impl WrapLayout {
         })
     }
 
-    /// The row of `line`, counted from its first, that shows `column`.
     fn fragment_for(&self, line: usize, (side, column): (Side, usize)) -> usize {
         self.line_breaks(line, side)
             .partition_point(|at| at.display_column() <= column)
     }
 }
 
-/// One color per character, indexed by patch row. A missing-newline marker
-/// occupies an empty line so it never colors the code beside it.
 struct HunkColors {
     first: usize,
     starts: Vec<u32>,
@@ -1010,42 +934,26 @@ impl HunkColors {
 struct App {
     loaded: Loaded,
     palette: Palette,
-    /// Time spent here, for the home screen's heat map.
     clock: usage::Clock,
     look: Look,
-    /// This version's notes, up once after an update until OK.
     news: Option<News>,
-    /// When the last key, click or paste came, so the terminal is asked
-    /// about its theme only once the reader has paused.
     last_input: Instant,
     polled: Instant,
     auto_refresh: bool,
     stale: bool,
-    /// The split line the cursor is on.
     cursor: usize,
-    /// First screen row, not necessarily the start of a split line.
     scroll: usize,
     left: usize,
-    /// Maximum old/new content widths, measured only on the first pan in a diff.
     content_widths: Option<(usize, usize)>,
-    /// The split line where a visual selection started.
     selection: Option<usize>,
-    /// Vim-style visual mode: movement extends the selection, and Escape leaves
-    /// visual mode and drops the range.
     visual: bool,
-    /// The split lines of the comment just jumped to, highlighted until the
-    /// reader moves.
     focus: Option<(usize, usize)>,
-    /// Where a mouse drag started: split line index and, in side-by-side mode,
-    /// which pane was grabbed so copying stays on that side.
     drag_origin: Option<(usize, Option<Side>)>,
     composer: Option<Composer>,
-    /// A command from Rex's command palette, being typed in after F12.
     rex_command: Option<String>,
     dialog: Dialog,
     search: Option<Search>,
     comments: Vec<SavedComment>,
-    /// Rows a saved comment marks, and its state, for the gutter.
     marks: HashMap<usize, State>,
     store: Option<Store>,
     failure: Rc<RefCell<Option<String>>>,
@@ -1055,7 +963,6 @@ struct App {
     copy: Option<String>,
     pending_edit: Option<diffedit::Target>,
     quit: bool,
-    /// Where `quit` goes, for a pull request's Code tab.
     leave: Leave,
     tabs: bool,
     keys: KeysConfig,
@@ -1063,38 +970,26 @@ struct App {
     split: Split,
     wrap: bool,
     wrapped: Option<WrapLayout>,
-    /// The paths of the files shown as their heading alone.
     folded: HashSet<String>,
-    /// The files marked viewed, kept so headings don't fingerprint a file
-    /// every frame.
     viewed: HashSet<usize>,
-    /// The diff's lines on screen.
     view: Rect,
-    /// Rows inside the comment box, for moving the cursor.
     composer_view: u16,
     highlight: HashMap<(u32, u32), Option<Rc<HunkColors>>>,
     new_highlights: u8,
     pending_highlight: bool,
     deliver: Deliver,
-    /// File and global notes and viewed marks.
     notes: FileNotes,
     save_notes: SaveNotes,
     reopen_notes: Option<Reopen>,
     sends: Sends,
-    /// The overview of every file, with the row picked: 0 is the global
-    /// note, then one row per file. `None` while reading a file.
     overview: Option<usize>,
     outline: Option<OpenOutline>,
-    /// How wide the outline's sidebar is asked to be; `<` and `>` change it for the session.
     outline_columns: u16,
     note_editor: Option<NoteEditor>,
-    /// How the review ended, for `leaf review`.
     outcome: Option<Outcome>,
-    /// Set by a first `q` with notes unsent, so a second one quits.
     quit_armed: bool,
 }
 
-/// A file or global note being written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NoteTarget {
     File(String),
@@ -1198,9 +1093,6 @@ impl App {
             self.receive_job();
             self.poll();
             self.expire_toast();
-            // The reply is read straight from stdin, so a key typed meanwhile
-            // could be taken with it: ask only while the reader is idle (no
-            // key waiting, none in the last second, not writing a comment).
             let idle = self.composer.is_none()
                 && self.last_input.elapsed() >= scheme::EVERY
                 && !event::poll(Duration::ZERO)?;
@@ -1214,7 +1106,6 @@ impl App {
             if let Some(text) = self.copy.take() {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(text);
                 let mut out = io::stdout();
-                // A terminal that refuses the clipboard write only loses the copy.
                 let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
             }
             if self.quit {
@@ -1257,7 +1148,6 @@ impl App {
         target: diffedit::Target,
     ) -> io::Result<()> {
         let mut command = match target.launch() {
-            // Keep drawing and polling for changes while the editor runs.
             Ok(diffedit::Launch::Pane) => return Ok(()),
             Ok(diffedit::Launch::Terminal(command)) => command,
             Err(error) => {
@@ -1271,8 +1161,6 @@ impl App {
         terminal.show_cursor()?;
         ratatui::try_restore()?;
 
-        // Restore the same terminal even when the editor couldn't start.
-        // Calling ratatui::init again would stack a panic hook on every edit.
         let result = command.status();
         enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen)?;
@@ -1286,7 +1174,6 @@ impl App {
                     self.fail(format!("Editor failed ({status}). Check $EDITOR."));
                 }
                 if self.auto_refresh {
-                    // Replace any refresh that started before the edit.
                     self.start_load(self.loaded.request.clone(), None);
                 }
             }
@@ -1454,8 +1341,6 @@ impl App {
                     };
                     let previous_cursor = self.cursor;
                     let offset = self.screen_cursor().saturating_sub(self.scroll);
-                    // The top of the screen can be partway down the cursor's
-                    // wrapped line. Keep the code column it shows.
                     let top_column = self.wrapped.as_ref().and_then(|wrap| {
                         let first = wrap.screen_line(self.cursor);
                         let part = self.scroll.checked_sub(first)?;
@@ -1468,8 +1353,6 @@ impl App {
                         .filter(|at| *at > 0)
                         .and_then(|at| self.loaded.diff.file(at - 1))
                         .map(|file| file.path().to_owned());
-                    // A folded file that changed opens again, so the change
-                    // isn't hidden under its heading.
                     let changed: Vec<String> = if same_key {
                         self.folded
                             .iter()
@@ -1507,7 +1390,6 @@ impl App {
                     if let Some(open) = self.outline.as_mut() {
                         open.retarget(outline::from_diff_files(self.loaded.diff.files()), false);
                     }
-                    // The remembered line, when a background reload still has it.
                     let exact = remember
                         .as_ref()
                         .filter(|_| background)
@@ -1612,8 +1494,6 @@ impl App {
         self.rebuild_marks();
     }
 
-    /// The file and global notes kept for the current key, which also become
-    /// where later changes are saved.
     fn load_notes(&mut self) {
         let Some(reopen) = self.reopen_notes.as_mut() else {
             return;
@@ -1698,11 +1578,7 @@ impl App {
     }
 }
 
-// PART2
 
-/// The Git workspace owns the terminal, navigation and write permissions.
-/// Reuse the reviewer's split layout, scrolling and selection without
-/// starting another event loop or treating a static patch as a live file.
 pub(crate) struct PatchView(Box<App>);
 
 impl PatchView {
@@ -1783,8 +1659,6 @@ impl PatchView {
     pub fn selecting(&self) -> bool {
         self.0.visual
     }
-    /// The theme's selection and cursor tints, so a list beside the patch
-    /// highlights its rows in the same colors.
     pub fn tints(&self) -> (Color, Color) {
         (self.0.palette.focus, self.0.palette.cursor)
     }
@@ -1800,7 +1674,6 @@ impl PatchView {
         &self.0.loaded.diff
     }
 
-    /// The file under the cursor, as an index into the diff's files.
     pub fn file(&self) -> Option<usize> {
         let diff = &self.0.loaded.diff;
         diff.file_index(self.0.current_row()?)
@@ -1847,8 +1720,6 @@ impl PatchView {
         let at = self.0.current_row()?;
         let row = diff.rows().get(at)?;
         let hunk = diff.file(row.file as usize)?.hunks.get(row.hunk as usize)?;
-        // A comparison and the live diff have different old sides. Locate
-        // the nearest added line on the one side they do have in common.
         let added = (hunk.first..hunk.end)
             .filter(|&i| diff.rows()[i].kind == RowKind::Added)
             .min_by_key(|&i| i.abs_diff(at));
@@ -1908,13 +1779,10 @@ impl PatchView {
     }
 }
 
-/// Opens the reviewer on a loaded patch, and says how it was left.
 pub fn run(loaded: Loaded, options: Options) -> io::Result<Leave> {
     open(loaded, options).map(|app| app.leave)
 }
 
-/// Opens the reviewer for a Margin round: on the overview of every file, with
-/// `S` closing it and handing the review back.
 pub fn review(loaded: Loaded, mut options: Options) -> io::Result<Outcome> {
     options.margin.sends = Sends::Return;
     options.margin.overview_first = true;
@@ -1929,7 +1797,6 @@ fn setup_diff(title: &str) -> io::Result<()> {
         SetTitle(title)
     )?;
     crate::keyboard::enhance()?;
-    // Lets Rex's command palette find this diff; Rex drops it if leaf dies.
     remote::announce(remote::Kind::Diff, title);
     Ok(())
 }
@@ -1951,8 +1818,6 @@ fn open(loaded: Loaded, options: Options) -> io::Result<App> {
     result.map(|()| app)
 }
 
-/// The text sent to an agent or posted as a comment: the file and line range,
-/// the hunk around that range, then the comment.
 fn payload(diff: &Diff, anchor: &Anchor, first: usize, last: usize, body: &str) -> String {
     let side = match anchor.side {
         Side::New => "new side",
@@ -2074,8 +1939,6 @@ impl Composer {
         self.cursor = at;
     }
 
-    /// The text split into visual lines of at most `width` columns, and the
-    /// visual line holding the cursor.
     fn wrap(&self, width: usize) -> (Vec<(usize, usize)>, usize) {
         let width = width.max(1);
         let mut lines = Vec::new();
@@ -2194,7 +2057,6 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) {
-        // Before dialogs and the comment box, which would take it as typing.
         if key.code == remote::WAKE {
             self.rex_command = Some(String::new());
             return;
@@ -2239,13 +2101,11 @@ impl App {
             .actions(&key)
             .into_iter()
             .find(|action| self.perform(*action));
-        // `q` quits on the second press; any other key between starts over.
         if done != Some(DiffAction::Quit) {
             self.quit_armed = false;
         }
     }
 
-    /// Drops whatever is highlighted before it quits.
     fn escape(&mut self) {
         if self.visual {
             self.visual = false;
@@ -2260,8 +2120,6 @@ impl App {
         }
     }
 
-    /// Does what `action` asks, and says whether it did anything. One that
-    /// can't act now lets the next action bound to the same key have it.
     fn perform(&mut self, action: DiffAction) -> bool {
         let tab = |leave| (self.tabs).then_some(leave);
         let leave = match action {
@@ -2354,7 +2212,6 @@ impl App {
             Some(DialogKind::Files) => self.files_key(key),
             Some(DialogKind::Find) => self.find_key(key),
             Some(DialogKind::Confirm) => self.confirm_key(key),
-            // Every key is the window's.
             Some(DialogKind::Outline) => {
                 self.outline_key(key);
             }
@@ -2477,7 +2334,6 @@ impl App {
                 return;
             }
         }
-        // A click or a scroll on the sidebar moves the outline.
         if self.form() == Some(OutlineForm::Sidebar)
             && mouse.column < self.view.x
             && mouse.row >= self.view.y
@@ -2493,7 +2349,6 @@ impl App {
                 .unwrap_or((false, None));
             if let Some(node) = node {
                 self.outline_go(node);
-                // The next queued event must not step from the stale selection.
                 if let Some(open) = self.outline.as_mut() {
                     open.follows(Some(node));
                 }
@@ -2503,7 +2358,6 @@ impl App {
             }
         }
         match self.form() {
-            // A release is let through, so a drag begun in the diff still ends.
             Some(OutlineForm::Sidebar)
                 if mouse.column < self.view.x
                     && !matches!(
@@ -2597,8 +2451,6 @@ impl App {
         }
     }
 
-    /// Plain text of the dragged lines, ready for the clipboard. In
-    /// side-by-side mode, sticks to the pane where the drag started.
     fn selected_lines_text(&self, side: Option<Side>) -> Option<(String, usize)> {
         let (start, end) = self.range();
         let diff = &self.loaded.diff;
@@ -2699,7 +2551,6 @@ impl App {
         self.cursor = self.snap(self.logical_line(target));
     }
 
-    /// Scrolls when a drag reaches past the top or bottom of the view.
     fn drag_edge(&mut self, y: u16) {
         let bottom = self.view.y + self.view.height.saturating_sub(1);
         if y <= self.view.y {
@@ -2740,7 +2591,6 @@ impl App {
             .map_or(screen, |wrap| wrap.logical_line(screen))
     }
 
-    /// A cursor on a line taller than the viewport follows its visible part.
     fn screen_cursor(&self) -> usize {
         let first = self.screen_line(self.cursor);
         let last = self.screen_line(self.cursor + 1) - 1;
@@ -2757,7 +2607,6 @@ impl App {
         ))
     }
 
-    /// Scroll far enough to show `end - 1`, including room for a pinned name.
     fn bottom_aligned(&self, end: usize) -> usize {
         let top = end.saturating_sub(self.view.height as usize);
         top + usize::from(self.wrap && self.pinned_header_at(top).is_some())
@@ -2767,7 +2616,6 @@ impl App {
         self.bottom_aligned(self.screen_len())
     }
 
-    /// The diff row the cursor is anchored to.
     fn current_row(&self) -> Option<usize> {
         let line = self.split.lines().get(self.cursor)?;
         if let Some((row, _)) = self.search.as_ref().and_then(Search::selected)
@@ -2787,8 +2635,6 @@ impl App {
         self.split.snap(line)
     }
 
-    /// A retained selection ends when the reader moves on; in visual mode the
-    /// selection stays and the movement extends it.
     fn clear_selection_on_move(&mut self) {
         self.focus = None;
         if !self.visual {
@@ -2848,7 +2694,6 @@ impl App {
             return;
         }
         let current = self.current_file().unwrap_or(0);
-        // Reviewing, the files come round through the overview.
         let last = diff.files().len() - 1;
         if self.sends == Sends::Return
             && ((forward && current == last) || (!forward && current == 0))
@@ -2880,7 +2725,6 @@ impl App {
         }
     }
 
-    /// Jumps to file `index`, opening it when it's folded.
     fn open_file(&mut self, index: usize) {
         self.set_folded(index, false);
         self.jump_file(index);
@@ -2933,7 +2777,6 @@ impl App {
             return true;
         };
         if self.split.lines()[self.split.by_row[row].line as usize].folded {
-            // Unfolding can reorder the two sides. Keep the match number in display order.
             let target = search.current.take();
             self.set_folded(self.loaded.diff.rows()[row].file as usize, false);
             if let Some(search) = &mut self.search {
@@ -2998,7 +2841,6 @@ impl App {
         };
     }
 
-    /// The files the picker lists, in diff order, filtered by the search bar.
     fn picker_files(&self) -> Vec<usize> {
         match &self.dialog {
             Dialog::Files { query, .. } => filtered_files(&self.loaded.diff, &query.text()),
@@ -3009,7 +2851,6 @@ impl App {
     fn files_key(&mut self, key: KeyEvent) {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            // A search is the closest thing to dismiss, so Escape empties it first.
             KeyCode::Esc => {
                 if self.files_searching() {
                     let keep = self
@@ -3038,8 +2879,6 @@ impl App {
                     self.open_file(index);
                 }
             }
-            // `home` and `end` already go to the first and last file, so the
-            // query's cursor moves with `ctrl+a` and `ctrl+e`.
             _ => {
                 if let Dialog::Files { selected, query } = &mut self.dialog
                     && query.line_key(&key)
@@ -3057,7 +2896,6 @@ impl App {
         }
     }
 
-    /// Whether the file picker has a search worth clearing.
     fn files_searching(&self) -> bool {
         match &self.dialog {
             Dialog::Files { query, .. } => !query.is_empty(),
@@ -3090,7 +2928,6 @@ impl App {
         let first = self.screen_line(self.cursor);
         if self.screen_line(self.cursor + 1) <= self.scroll || (!self.wrap && first == self.scroll)
         {
-            // Leave room for the file and hunk headings when scrolling back up.
             self.scroll = self.screen_line(self.heading_start(self.cursor));
         } else if first >= self.scroll + self.screen_room(self.scroll) {
             self.scroll = self.bottom_aligned(first + 1);
@@ -3098,8 +2935,6 @@ impl App {
         self.scroll = self.scroll.min(self.max_scroll());
     }
 
-    /// The file header pinned above the lines that are on screen, when the
-    /// file it belongs to is scrolled under its own name.
     fn pinned_header(&self) -> Option<usize> {
         self.pinned_header_at(self.scroll)
     }
@@ -3117,12 +2952,9 @@ impl App {
         (header < top).then_some(header)
     }
 
-    /// The line a scroll can stop at when bringing `line` to the top: the
-    /// line itself, plus the file and hunk headings directly above it.
     fn heading_start(&self, line: usize) -> usize {
         let diff = &self.loaded.diff;
         let lines = self.split.lines();
-        // A file's own name is as far up as its headings go: above it is another file.
         let is_file = |at: usize| {
             lines.get(at).is_some_and(|line| {
                 line.band
@@ -3143,7 +2975,6 @@ impl App {
         top
     }
 
-    /// Keeps a whole highlighted range on screen, not only its cursor.
     fn follow_focus(&mut self, first: usize, last: usize) {
         let first = self.screen_line(first);
         let end = self.screen_line(last + 1);
@@ -3159,11 +2990,8 @@ impl App {
         self.scroll = self.scroll.min(self.max_scroll());
     }
 
-    /// Switches between split and inline, keeping the cursor, selection and
-    /// focused comment on the same diff rows.
     fn toggle_layout(&mut self) {
         self.layout = self.layout.toggled();
-        // Remembered, so the next diff opens the same way.
         match self
             .store
             .as_ref()
@@ -3198,8 +3026,6 @@ impl App {
         });
     }
 
-    /// Lays wrapped lines out for the current width. Returns whether the
-    /// screen rows changed.
     fn update_wrap(&mut self) -> bool {
         if !self.wrap {
             let Some(wrap) = self.wrapped.take() else {
@@ -3220,8 +3046,6 @@ impl App {
         let line = self.logical_line(self.scroll);
         let part = self.scroll - self.screen_line(line);
         let mut wrap = self.wrapped.take().unwrap_or_default();
-        // Anchor the top to the same code on resize, not to a fragment number
-        // that now starts at a different column.
         let anchor = wrap.fragment_column(line, part);
         wrap.reflow(
             &self.loaded.diff,
@@ -3236,7 +3060,6 @@ impl App {
         true
     }
 
-    /// The indices of the folded files in this diff.
     fn folded_files(&self) -> HashSet<usize> {
         if self.folded.is_empty() {
             return HashSet::new();
@@ -3251,7 +3074,6 @@ impl App {
             .collect()
     }
 
-    /// Works out again which files are marked viewed.
     fn refresh_viewed(&mut self) {
         let diff = &self.loaded.diff;
         self.viewed = (0..diff.files().len())
@@ -3259,7 +3081,6 @@ impl App {
             .collect();
     }
 
-    /// Folds every file marked viewed.
     fn fold_viewed(&mut self) {
         let files = self.loaded.diff.files();
         for &index in &self.viewed {
@@ -3267,8 +3088,6 @@ impl App {
         }
     }
 
-    /// Lays the lines out again after a layout switch or a fold, keeping the
-    /// cursor, selection and focused comment on the same diff rows.
     fn rebuild_split(&mut self) {
         let row_of =
             |split: &Split, line: usize| split.lines().get(line).and_then(|l| l.focus_row());
@@ -3309,8 +3128,6 @@ impl App {
         }
     }
 
-    /// Folds file `file` to its heading, or opens it, leaving the cursor on
-    /// its heading or its first line. Returns whether anything changed.
     fn set_folded(&mut self, file: usize, fold: bool) -> bool {
         let Some(info) = self.loaded.diff.file(file) else {
             return false;
@@ -3331,14 +3148,12 @@ impl App {
         self.rebuild_split();
         if let Some(line) = self.split.line_for_row(header) {
             self.cursor = self.split.snap(line);
-            // Keep the heading on screen.
             self.scroll = self.scroll.min(self.screen_line(line));
         }
         self.follow_cursor();
         true
     }
 
-    /// `h` folds the file under the cursor, `l` opens it.
     fn fold_current(&mut self, fold: bool) {
         if let Some(file) = self.current_file() {
             self.set_folded(file, fold);
@@ -3361,7 +3176,6 @@ impl App {
         (anchor.min(self.cursor), anchor.max(self.cursor))
     }
 
-    /// Carries out what Rex's command palette asked for.
     fn obey_rex(&mut self, command: Result<remote::Command, String>) {
         match command {
             Ok(remote::Command::Ask(question)) => {
@@ -3540,7 +3354,6 @@ impl App {
         }
     }
 
-    /// A saved comment's text, found by its anchor rather than a row selection.
     fn anchor_payload(&self, anchor: &Anchor, body: &str) -> String {
         let first = self
             .loaded
@@ -3692,8 +3505,6 @@ impl App {
     fn edit_line(&mut self) {
         let diff = &self.loaded.diff;
         let row = self.current_row().map(|at| {
-            // A replacement's old line in inline view has the same destination
-            // as its partner on the right in split view.
             if diff.rows()[at].kind == RowKind::Removed {
                 self.split.partner(at).unwrap_or(at)
             } else {
@@ -3773,7 +3584,6 @@ impl App {
     }
 }
 
-// PART3
 
 impl App {
     fn draw(&mut self, f: &mut Frame) {
@@ -3801,7 +3611,6 @@ impl App {
             area.height.saturating_sub(1),
         );
         self.prepare_rows(body);
-        // The cursor also moves without a key: by a reload.
         self.sync_outline();
         if let Some(selected) = self.overview {
             self.draw_overview(f, body, selected);
@@ -4012,7 +3821,6 @@ impl App {
             self.left = self.left.min(self.max_left());
         }
         match self.focus {
-            // A reflow can push a highlighted range's last line off screen.
             Some((first, last)) if reflowed => self.follow_focus(first, last),
             _ => self.follow_cursor(),
         }
@@ -4033,14 +3841,11 @@ impl App {
             );
             return;
         }
-        // The file header stays pinned at the top while its lines scroll under
-        // it, so a file's name is always visible no matter how the view moved.
         let pinned = self.pinned_header();
         let offset = usize::from(pinned.is_some());
         let height = (area.height as usize).saturating_sub(offset);
         let end = (self.scroll + height).min(self.screen_len());
         let mut lines = Vec::with_capacity(end.saturating_sub(self.scroll) + offset);
-        // File headers, by screen row and the width of their text.
         let mut headers = Vec::new();
         if let Some(index) = pinned
             && let Some(row) = self.split.lines()[index].band.get()
@@ -4072,8 +3877,6 @@ impl App {
                     fold_heading(&mut drawn);
                 }
                 if index == self.cursor {
-                    // The cursor on a folded heading: a full-width bar, drawn
-                    // over the ink so it shows.
                     let width = drawn.width();
                     drawn.spans.push(Span::raw(
                         " ".repeat((area.width as usize).saturating_sub(width)),
@@ -4087,7 +3890,6 @@ impl App {
         }
         let drawn = lines.len() as u16;
         f.render_widget(Paragraph::new(lines), area);
-        // Each file opens with a tinted bar whose text trails off in dither.
         let Some(ink) = self.look.ink() else {
             return;
         };
@@ -4118,7 +3920,6 @@ impl App {
                 let (added, removed) = file.map_or((0, 0), |file| (file.added, file.removed));
                 let path = file.map(|file| file.display()).unwrap_or_default();
                 let note = file.and_then(|file| file.note.clone());
-                // A viewed file's heading is muted, folded or not.
                 let viewed = self.viewed.contains(&(row.file as usize));
                 let (path_style, added_style, removed_style) = if viewed {
                     let muted = Style::default().fg(DIM);
@@ -4205,7 +4006,6 @@ impl App {
             highlighted: focused || selected,
         };
         if self.layout == Layout::Inline {
-            // A context row is on both sides: draw it once, with both numbers.
             let drawn = if row.right.is_none() {
                 Side::Old
             } else {
@@ -4229,8 +4029,6 @@ impl App {
         self.draw_side(lines, line_index, part, Side::New, right_width, side);
     }
 
-    /// Draws a pane's visible fragments. Only the first gets a number and
-    /// comment marker; keep the gutter width on continuations.
     fn draw_side(
         &mut self,
         lines: &mut [Line<'static>],
@@ -4361,7 +4159,6 @@ impl App {
                 .and_then(|at| breaks.get(at).copied())
                 .unwrap_or_default();
             let end = breaks.get(part).map_or(text.len(), |at| {
-                // A tab can occupy cells on both sides of the break.
                 at.byte + usize::from(at.tab_skip > 0)
             });
             let used = text_spans(
@@ -4417,8 +4214,6 @@ impl App {
         colors
     }
 
-    /// The changed text of a removed or added line, as character ranges,
-    /// against the line it is paired with. Empty when it has no partner.
     fn emphasis(&self, row_index: usize) -> Vec<std::ops::Range<usize>> {
         let diff = &self.loaded.diff;
         let Some(partner) = self.split.partner(row_index) else {
@@ -4553,8 +4348,6 @@ impl App {
         }
     }
 
-    /// A minimal list of the changed files. Typing filters it, the cursor picks
-    /// one, and enter opens it.
     fn draw_files(&self, f: &mut Frame, area: Rect) {
         let Dialog::Files { selected, query } = &self.dialog else {
             return;
@@ -4725,7 +4518,6 @@ impl App {
     }
 }
 
-/// Key hints, `key action` apart, as many as fit `room` columns.
 fn hints(keys: &[(&str, &str)], room: usize) -> Vec<Span<'static>> {
     let mut spans = vec![Span::raw(" ")];
     let mut used = 1;
@@ -4750,7 +4542,6 @@ fn totals(diff: &Diff) -> (u32, u32) {
     })
 }
 
-/// The one-letter change marker the file picker shows.
 fn file_status(file: &File) -> (char, Color) {
     match (&file.old_path, &file.new_path) {
         (None, Some(_)) => ('A', ADDED_FG),
@@ -4760,7 +4551,6 @@ fn file_status(file: &File) -> (char, Color) {
     }
 }
 
-/// The files the picker lists for a search. An empty search keeps every file.
 fn filtered_files(diff: &Diff, query: &str) -> Vec<usize> {
     let needle = query.to_lowercase();
     diff.files()
@@ -4771,7 +4561,6 @@ fn filtered_files(diff: &Diff, query: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The function or context Git prints after a hunk header.
 fn hunk_note(text: &str) -> Option<&str> {
     let rest = text.strip_prefix("@@")?;
     let at = rest.find("@@")?;
@@ -4794,10 +4583,8 @@ fn cells(text: &str) -> usize {
         .fold(0, |col, symbol| col + cell_width(symbol, col))
 }
 
-/// Find the continuation starts without copying text or flattening styles.
 fn wrap_line(breaks: &mut Vec<TextOffset>, text: &str, width: usize) -> std::ops::Range<usize> {
     let first = breaks.len();
-    // Bytes bound display cells except for tab expansion.
     if width == 0 || (text.len() <= width && !text.as_bytes().contains(&b'\t')) {
         return first..first;
     }
@@ -4839,8 +4626,6 @@ fn wrap_line(breaks: &mut Vec<TextOffset>, text: &str, width: usize) -> std::ops
     first..breaks.len()
 }
 
-/// Appends the visible part of a fragment to `spans`, skipping `start`
-/// columns from its origin and stopping after `avail` columns.
 #[allow(clippy::too_many_arguments)]
 fn text_spans(
     spans: &mut Vec<Span<'static>>,
@@ -4890,10 +4675,8 @@ fn text_spans(
             style = highlights.paint(style, byte, byte + symbol.len());
         }
         if symbol != "\t" && visible < width && avail < width {
-            // The pane is narrower than this glyph, so no scroll can reveal it.
             push_text(spans, style, &"…".repeat(visible));
         } else if symbol == "\t" || visible < width {
-            // A clipped wide glyph can't be drawn in half. Keep its visible cells in place.
             push_text(spans, style, &" ".repeat(visible));
         } else {
             push_text(spans, style, symbol);
@@ -4914,14 +4697,12 @@ fn push_text(spans: &mut Vec<Span<'static>>, style: Style, text: &str) {
     spans.push(Span::styled(text.to_owned(), style));
 }
 
-/// Marks a file heading as folded: its bar turns into a closed arrow.
 fn fold_heading(line: &mut Line<'static>) {
     if let Some(bar) = line.spans.first_mut() {
         bar.content = " ▸ ".into();
     }
 }
 
-/// Pads a band row to the full width with its background still drawn.
 fn clip(text: &str, width: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
@@ -4956,7 +4737,6 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The keys as `[keys.diff]` binds them, so a rebound key shows here too.
 fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig) {
     let keymap = &all.diff;
     use DiffAction as A;
@@ -5035,7 +4815,6 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
             "other side of the diff, or reload",
         ),
         (keys(&[A::Layout]), "split or inline layout"),
-        // One row for both, so the help still fits a 24-row terminal.
         (
             keys(&[A::Wrap, A::ScrollLeft, A::ScrollRight]),
             "wrap long lines, or scroll sideways (wheel too)",
@@ -5054,7 +4833,6 @@ fn draw_help(f: &mut Frame, area: Rect, ink: Option<art::Ink>, all: &KeysConfig)
         .max(16);
     let mut lines: Vec<Line> = rows
         .into_iter()
-        // An action left with no key has nothing to show.
         .filter(|(key, _)| !key.is_empty())
         .map(|(key, what)| {
             Line::from(vec![
@@ -5127,8 +4905,6 @@ fn panel(
     rect
 }
 
-// The outline: the diff's files as a tree beside the diff or over it, and the
-// way between its entries.
 
 impl App {
     fn form(&self) -> Option<OutlineForm> {
@@ -5148,8 +4924,6 @@ impl App {
         }
     }
 
-    /// `t`/`T`: toggle the outline beside the diff or over it. The form
-    /// already shown closes; the other form switches to it, tree and all.
     fn toggle_outline(&mut self, form: OutlineForm) {
         if self.form() == Some(form) {
             self.close_outline();
@@ -5169,16 +4943,12 @@ impl App {
                 OpenOutline::new(outline::Outline::new(nodes)).with_keys(self.keys.outline.clone()),
             );
         }
-        // Only the outline's own window can be open here: any other dialog
-        // would have taken the key.
         self.dialog = match form {
             OutlineForm::Sidebar => Dialog::None,
             OutlineForm::Window => Dialog::Outline,
         };
     }
 
-    /// The cursor also moves without a key: by a reload. The tree itself is brought
-    /// in where the reload lands.
     fn sync_outline(&mut self) {
         let here = self.outline_here();
         if let Some(open) = self.outline.as_mut() {
@@ -5186,7 +4956,6 @@ impl App {
         }
     }
 
-    /// The cursor's file; with no file under it, the first entry that goes somewhere.
     fn outline_here(&self) -> Option<usize> {
         let open = self.outline.as_ref()?;
         self.current_file()
@@ -5207,13 +4976,11 @@ impl App {
         if let Some(outline::Locator::Diff(index)) = locator {
             self.overview = None;
             self.open_file(index);
-            // The file starts at the top of the diff, its name and first hunk above the cursor.
             self.scroll = self.heading_start(self.cursor).min(self.max_scroll());
         }
     }
 
     fn outline_key(&mut self, key: KeyEvent) -> bool {
-        // Before the next draw: a jump earlier in this batch of keys must be seen by the next.
         self.sync_outline();
         let rows = match self.form() {
             Some(OutlineForm::Window) => self.view.height.saturating_sub(7),
@@ -5289,7 +5056,6 @@ impl App {
         )
     }
 
-    /// The notes come from the file's own index, not from a row on the panel.
     fn file_spans(
         &self,
         index: usize,
@@ -5361,11 +5127,8 @@ impl App {
     }
 }
 
-// Margin: the overview of every file, file and global notes, viewed marks,
-// and the one review `S` sends.
 
 impl App {
-    /// How many notes the review would send now.
     fn unsent(&self) -> usize {
         self.notes.count()
             + self
@@ -5380,21 +5143,17 @@ impl App {
         (self.save_notes)(json.as_deref());
     }
 
-    /// Keeps file notes under the paths the diff shows now.
     fn follow_renames(&mut self) {
         if self.notes.follow_renames(&self.loaded.diff) {
             self.persist_notes();
         }
     }
 
-    /// `q` reviewing with notes unsent asks for a second `q`, so they aren't
-    /// left behind by accident. They're kept either way.
     fn ask_quit(&mut self) {
         let unsent = self.unsent();
         if self.sends == Sends::Return && unsent > 0 && !self.quit_armed {
             self.quit_armed = true;
             let notes = if unsent == 1 { "1 note" } else { "notes" };
-            // The overview has keys of its own; the hint names the ones in force.
             let (send, quit) = if self.overview.is_some() {
                 let keys = &self.keys.diff_overview;
                 (
@@ -5429,7 +5188,6 @@ impl App {
         self.loaded.diff.files().len() + 1
     }
 
-    /// The file the overview row picks, or `None` on the global row.
     fn overview_file(&self) -> Option<usize> {
         self.overview.and_then(|row| row.checked_sub(1))
     }
@@ -5487,8 +5245,6 @@ impl App {
             OverviewAction::SendReview => self.open_verdict(),
             OverviewAction::Comments => self.show_comments(),
             OverviewAction::Help => self.dialog = Dialog::Help,
-            // A review opened from `leaf review` starts on the overview, so
-            // escape there asks to quit rather than show the diff.
             OverviewAction::Close => {
                 if self.sends == Sends::Return && key.code == KeyCode::Esc {
                     self.ask_quit();
@@ -5500,7 +5256,6 @@ impl App {
         }
     }
 
-    /// Writes the note on file `file`, or the file under the cursor.
     fn edit_file_note(&mut self, file: Option<usize>) {
         let Some(file) = file.or_else(|| self.current_file()) else {
             self.toast("Move to a file first");
@@ -5576,7 +5331,6 @@ impl App {
         let viewed = self.notes.toggle_viewed(&self.loaded.diff, file);
         self.persist_notes();
         self.refresh_viewed();
-        // A viewed file folds out of the way; unmarked, it opens again.
         self.set_folded(file, viewed);
         let count = self.loaded.diff.files().len();
         let seen = self.viewed.len();
@@ -5648,7 +5402,6 @@ impl App {
         }
     }
 
-    /// The draft comments and the notes went out with the review.
     fn mark_sent(&mut self) {
         let drafts: Vec<usize> = self
             .comments
@@ -5728,7 +5481,6 @@ impl App {
             .max()
             .unwrap_or(0)
             .min(width.saturating_sub(34).max(12));
-        // Rows for files, scrolled to keep the picked one on screen.
         let room = (area.height as usize).saturating_sub(lines.len());
         let first = selected
             .saturating_sub(1)
@@ -5790,7 +5542,6 @@ impl App {
             NoteTarget::Global => " Global note on the whole change ".to_owned(),
             NoteTarget::File(path) => format!(" Note on {path} "),
         };
-        // One cell short of the inside, so a cursor at the end of a full line fits.
         let inner_width = area.width.saturating_sub(3).max(1) as usize;
         let rows = editor.text.wrap(inner_width).0.len();
         let height = (rows as u16 + 2)
@@ -5864,7 +5615,6 @@ impl App {
     }
 }
 
-// PART4
 
 #[cfg(test)]
 mod tests {
@@ -5889,8 +5639,6 @@ mod tests {
         };
         let palette = Palette::of_terminal(Some(theme), true);
         assert_eq!(palette, Palette::from_theme(theme));
-        // A fifth of the theme's green over its background; the changed words
-        // twice as strong, so they stand out within the line.
         assert_eq!(palette.added, Color::Rgb(0x30, 0x34, 0x2c));
         assert_eq!(palette.added_word, Color::Rgb(0x4b, 0x52, 0x42));
         assert_eq!(palette.removed, Color::Rgb(0x3d, 0x27, 0x21));
@@ -6209,7 +5957,6 @@ diff --git a/a.rs b/a.rs
     fn editing_a_patch_or_pull_request_never_opens_a_local_file() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.rs"), "new\n").unwrap();
-        // Starting leaf inside a checkout can give even a patch a repository.
         let mut app = local_diff(TWO_FILES, dir.path());
         for origin in [
             Origin::Patch {
@@ -6487,7 +6234,6 @@ diff --git a/a.rs b/a.rs
 
     #[test]
     fn a_window_over_the_diff_holds_off_a_reload_under_it() {
-        // A sidebar is the live view: the diff goes on being reloaded beside it.
         let mut side = app();
         side.polled -= Duration::from_secs(2);
         press(&mut side, KeyCode::Char('t'));
@@ -6502,7 +6248,6 @@ diff --git a/a.rs b/a.rs
             ),
             "the sidebar keeps the diff live"
         );
-        // A window is a snapshot, and nothing is reloaded under it.
         let mut window = app();
         window.polled -= Duration::from_secs(2);
         press(&mut window, KeyCode::Char('T'));
@@ -6688,7 +6433,6 @@ diff --git a/a.rs b/a.rs
         press(&mut app, KeyCode::Char('2'));
         assert_eq!(app.leave, Leave::Timeline);
 
-        // Outside a pull request, tab is not a way out.
         let mut app = App::new(loaded(PATCH), Options::default());
         press(&mut app, KeyCode::Tab);
         assert!(!app.quit);
@@ -7053,7 +6797,6 @@ diff --git a/a.rs b/a.rs
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.loaded.diff.file_index(app.cursor), Some(1));
 
-        // A search with no matches keeps the picker open and enter does nothing.
         press(&mut app, KeyCode::Char('f'));
         type_text(&mut app, "zzz");
         let screen = draw(&mut app, 100, 16);
@@ -7061,7 +6804,6 @@ diff --git a/a.rs b/a.rs
         press(&mut app, KeyCode::Enter);
         assert!(matches!(app.dialog, Dialog::Files { .. }));
 
-        // Escape empties the search first, then closes the picker.
         press(&mut app, KeyCode::Esc);
         assert!(matches!(app.dialog, Dialog::Files { .. }));
         let screen = draw(&mut app, 100, 16);
@@ -7107,7 +6849,6 @@ diff --git a/a.rs b/a.rs
         assert!(screen.contains("/ ▏rs"), "{screen}");
         assert!(screen.contains("1 of 2 · 2 total"), "{screen}");
 
-        // The arrows and home still pick a row; moving the cursor leaves it.
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Right);
         assert!(matches!(app.dialog, Dialog::Files { selected: 1, .. }));
@@ -7213,7 +6954,6 @@ diff --git a/a.rs b/a.rs
         assert!(app.selection.is_none(), "escape drops the highlight");
         assert!(app.focus.is_none());
 
-        // Escape only quits once nothing is highlighted any more.
         press(&mut app, KeyCode::Esc);
         assert!(app.quit);
     }
@@ -7294,7 +7034,6 @@ diff --git a/a.rs b/a.rs
         let text = sent.borrow().clone().expect("the payload");
         assert!(text.contains("> src/main.rs L11"));
         assert!(text.ends_with("is this safe?\n"));
-        // ctrl+enter outside the box opens the same question box.
         press_ctrl(&mut app, KeyCode::Enter);
         assert_eq!(app.composer.as_ref().map(|c| c.purpose), Some(Purpose::Ask));
     }
@@ -7318,7 +7057,6 @@ diff --git a/a.rs b/a.rs
         let text = sent.borrow().clone().expect("the payload");
         assert!(text.contains("> src/main.rs L11"));
         assert!(text.ends_with("why this change?\n"));
-        // Without a question it opens the box to type one.
         press(&mut app, remote::WAKE);
         type_text(&mut app, "ask");
         press(&mut app, KeyCode::Enter);
@@ -7385,8 +7123,6 @@ diff --git a/a.rs b/a.rs
             body: confirm.body,
             state: State::Draft,
         });
-        // Substitute only the network worker's response; use the real receiver
-        // and completion handler that the event loop calls.
         let (tx, rx) = mpsc::channel();
         app.job = Some(Job::Post {
             rx,
@@ -7506,7 +7242,6 @@ diff --git a/a.rs b/a.rs
         assert_eq!(app.scroll, 0, "the file heading scrolls back into view");
         assert_eq!(app.cursor, app.split.first_content().unwrap());
 
-        // Plain d and u are the half-page keys the help has always shown.
         let first = app.cursor;
         press(&mut app, KeyCode::Char('d'));
         assert!(app.cursor > first);
@@ -7529,8 +7264,6 @@ diff --git a/a.rs b/a.rs
         assert!(app.scroll > 0);
         for _ in 0..80 {
             wheel(&mut app, MouseEventKind::ScrollUp);
-            // Each frame follows the cursor, which must not pull the view back
-            // down onto the cursor while the wheel is still going up.
             app.follow_cursor();
         }
         assert_eq!(app.scroll, 0, "the file heading scrolls back into view");
@@ -7744,7 +7477,6 @@ diff --git a/a.rs b/a.rs
                 .collect::<String>()
         };
         assert_eq!(spans("界x", 1), "…");
-        // A glyph cut at the edge of a wide enough pane can be scrolled into view.
         assert_eq!(spans("a界", 2), "a ");
     }
 
@@ -7823,7 +7555,6 @@ diff --git a/a.rs b/a.rs
 
     #[test]
     fn horizontal_scroll_stops_at_the_last_content_column() {
-        // 14 display columns: the tab after "ab" occupies two, as does 界.
         let patch = PATCH.replace("let b = 3;", "ab\t界12345END");
         for (layout, width, limit) in [(Layout::Split, 26, 6), (Layout::Inline, 18, 5)] {
             let mut app = App::new(
@@ -8437,7 +8168,6 @@ rename to new.rs
         );
         assert!(!screen.contains("old"), "{screen}");
         assert!(screen.contains("two"), "{screen}");
-        // j moves from the folded heading into the next file.
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(on_file(&app).as_deref(), Some("b.rs"));
         press(&mut app, KeyCode::Char('k'));
@@ -8461,7 +8191,6 @@ rename to new.rs
         assert!(app.folded.contains("a.rs"));
         let screen = draw(&mut app, 80, 12);
         assert!(screen.contains("▸ a.rs +1 −1  ✓ viewed"), "{screen}");
-        // Opened again, it still says viewed.
         press(&mut app, KeyCode::Char('l'));
         let screen = draw(&mut app, 80, 12);
         assert!(screen.contains("▎ a.rs +1 −1  ✓ viewed"), "{screen}");
@@ -8470,7 +8199,6 @@ rename to new.rs
         assert!(!app.notes.is_viewed(&app.loaded.diff, 0));
         assert!(app.folded.is_empty());
         assert!(!draw(&mut app, 80, 12).contains("✓ viewed"));
-        // From the overview too.
         let mut app = reviewing(TWO_FILES);
         press(&mut app, KeyCode::Char('j'));
         press(&mut app, KeyCode::Char('w'));
@@ -8557,7 +8285,6 @@ rename to new.rs
         assert_eq!(again.notes.global.as_deref(), Some("kept"));
     }
 
-    /// Three files under two directories, two of them a directory deep.
     const TREE: &str = "\
 diff --git a/src/core/a.rs b/src/core/a.rs
 --- a/src/core/a.rs
@@ -8585,7 +8312,6 @@ diff --git a/docs/links.md b/docs/links.md
         app
     }
 
-    /// The outline's own columns of the screen, above the footer.
     fn beside(frame: &str) -> String {
         let rows: Vec<&str> = frame.lines().collect();
         rows[..rows.len().saturating_sub(1)]
@@ -8599,8 +8325,6 @@ diff --git a/docs/links.md b/docs/links.md
             .join("\n")
     }
 
-    /// The entry the outline marks as the one the cursor is in, as far as the
-    /// row goes.
     fn picked(frame: &str) -> String {
         beside(frame)
             .lines()
@@ -8648,19 +8372,16 @@ diff --git a/docs/links.md b/docs/links.md
         for entry in ["src/", "core/", "a.rs", "main.rs", "docs/", "links.md"] {
             assert!(side.contains(entry), "{entry} missing:\n{screen}");
         }
-        // The diff keeps a column of its own beside it, and still shows.
         assert!(app.view.x >= OUTLINE_COLUMNS);
         assert!(screen.contains("new main"), "{screen}");
         assert!(picked(&screen).contains("a.rs"), "{screen}");
     }
 
-    /// `src` left for `docs` and met again: the directory is one entry.
     #[test]
     fn an_outline_move_opens_that_file() {
         let mut app = tree_app();
         press(&mut app, KeyCode::Char('t'));
         draw(&mut app, 120, 20);
-        // Down the tree: a directory holds no file, so the move goes past it.
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.current_file(), Some(1));
         let screen = draw(&mut app, 120, 20);
@@ -8720,7 +8441,6 @@ diff --git a/docs/links.md b/docs/links.md
 
     #[test]
     fn an_outline_move_to_a_file_with_no_hunks_puts_its_own_name_at_the_top() {
-        // Pure renames have no hunks, so their headers sit one under the other.
         let patch: String = (0..30)
             .map(|n| {
                 format!(
@@ -8750,8 +8470,6 @@ diff --git a/docs/links.md b/docs/links.md
 
     #[test]
     fn an_outline_move_brings_that_file_to_the_top_of_the_diff() {
-        // Three files, each taller than the screen, so a jump down lands the
-        // next file's first line at the bottom unless the view is moved to it.
         let patch: String = ["a.rs", "b.rs", "c.rs"]
             .iter()
             .map(|name| {
@@ -8784,14 +8502,12 @@ diff --git a/docs/links.md b/docs/links.md
         let mut app = tree_app();
         press(&mut app, KeyCode::Char('t'));
         draw(&mut app, 120, 20);
-        // The cursor is in `src/core`: h folds that, and the files under it go.
         press(&mut app, KeyCode::Char('h'));
         let side = beside(&draw(&mut app, 120, 20));
         assert!(!side.contains("a.rs"), "{side}");
         assert!(side.contains("main.rs"), "{side}");
         press(&mut app, KeyCode::Char('l'));
         assert!(beside(&draw(&mut app, 120, 20)).contains("a.rs"));
-        // h again goes up a directory; l opens them from the inside out.
         press(&mut app, KeyCode::Char('h'));
         press(&mut app, KeyCode::Char('h'));
         let side = beside(&draw(&mut app, 120, 20));
@@ -8808,8 +8524,6 @@ diff --git a/docs/links.md b/docs/links.md
         assert!(side.contains("main.rs"), "{side}");
     }
 
-    /// `src` holds the files the cursor walks to, and `docs` has one of its
-    /// own before them.
     const DEEP: &str = "\
 diff --git a/docs/c.md b/docs/c.md
 --- a/docs/c.md
@@ -8843,7 +8557,6 @@ diff --git a/src/d.rs b/src/d.rs
         app.view = Rect::new(0, 1, 120, 20);
         press(&mut app, KeyCode::Char('t'));
         draw(&mut app, 120, 20);
-        // Past `docs/c.md` and the first two files of `src`, to `src/d.rs`.
         for _ in 0..3 {
             press(&mut app, KeyCode::Char('j'));
             draw(&mut app, 120, 20);
@@ -8887,12 +8600,10 @@ diff --git a/src/d.rs b/src/d.rs
         assert!(!beside(&frame).contains("links.md"), "{frame}");
         press(&mut app, KeyCode::Char('k'));
         assert_eq!(app.current_file(), Some(1));
-        // A fold holds nothing back from a search.
         press(&mut app, KeyCode::Char('/'));
         type_text(&mut app, "links");
         let frame = draw(&mut app, 120, 20);
         assert!(beside(&frame).contains("links.md"), "{frame}");
-        // The match is gone to, and its directory shows around it.
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current_file(), Some(2));
         let frame = draw(&mut app, 120, 20);
@@ -8907,7 +8618,6 @@ diff --git a/src/d.rs b/src/d.rs
         assert!(app.outline.is_none());
         press(&mut app, KeyCode::Char('T'));
         assert_eq!(app.form(), Some(OutlineForm::Window));
-        // A fold made in one form is kept in the other.
         press(&mut app, KeyCode::Char('h'));
         let shown = |app: &App| -> Vec<String> {
             let open = app.outline.as_ref().expect("the outline is open");
@@ -8936,8 +8646,6 @@ diff --git a/src/d.rs b/src/d.rs
             app.current_file(),
             app.toast.as_ref().map(|toast| toast.text.clone()),
         );
-        // Nothing reaches the diff behind the window: not its overview, its
-        // reloads, nor its next file.
         for key in ['O', 'r', 'o', ']'] {
             press(&mut app, KeyCode::Char(key));
         }
@@ -8945,7 +8653,6 @@ diff --git a/src/d.rs b/src/d.rs
         assert_eq!(app.current_file(), before.0);
         assert_eq!(app.toast.as_ref().map(|toast| toast.text.clone()), before.1);
         assert_eq!(app.form(), Some(OutlineForm::Window));
-        // `q` closes the window and leaves the diff open.
         press(&mut app, KeyCode::Char('q'));
         assert_eq!(app.form(), None);
         assert!(!app.quit);
@@ -8986,15 +8693,12 @@ diff --git a/src/d.rs b/src/d.rs
         press(&mut app, KeyCode::Char('t'));
         draw(&mut app, 120, 20);
         click(&mut app, 3, 6);
-        // The click follows the outline entry; it starts no diff selection or drag.
         assert!(app.drag_origin.is_none() && app.selection.is_none());
         let on_entry = (app.cursor, app.scroll);
-        // The diff itself still takes a click.
         click(&mut app, 100, 6);
         assert_ne!((app.cursor, app.scroll), on_entry);
     }
 
-    /// Files of `lines` rows each, so the diff is taller than the screen.
     fn tall_tree(lines: usize) -> String {
         let mut patch = String::new();
         for name in ["a", "b"] {
@@ -9014,8 +8718,6 @@ diff --git a/src/d.rs b/src/d.rs
         app.view = Rect::new(0, 1, 120, 20);
         press(&mut app, KeyCode::Char('t'));
         assert!(picked(&draw(&mut app, 120, 20)).contains("a.rs"));
-        // The cursor is the authority: a wheel over the panel scrolls the
-        // diff, and the panel marks the file the cursor came to.
         for _ in 0..10 {
             wheel(&mut app, MouseEventKind::ScrollDown);
         }

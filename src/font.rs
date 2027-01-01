@@ -1,5 +1,3 @@
-//! The two-row "tiny" block font OpenTUI draws large headings in (from cfonts).
-
 const GLYPHS: &[(char, [&str; 2])] = &[
     ('0', ["▞█▚", "▚█▞"]),
     ('1', ["▄█", " █"]),
@@ -68,8 +66,6 @@ fn glyph(c: char) -> Option<[&'static str; 2]> {
         .map(|(_, rows)| *rows)
 }
 
-/// Whether the font has a letter for every character of `text`, so none
-/// would show as a gap.
 pub fn covers(text: &str) -> bool {
     text.chars().all(|c| {
         let mut upper = c.to_uppercase();
@@ -78,13 +74,10 @@ pub fn covers(text: &str) -> bool {
     })
 }
 
-/// Width in columns of `text` set in the font. Letters are a column apart;
-/// a character the font lacks takes a space's width.
 pub fn width(text: &str) -> usize {
     render(text)[0].chars().count()
 }
 
-/// The two rows of `text` set in the font.
 pub fn render(text: &str) -> [String; 2] {
     let mut rows = [String::new(), String::new()];
     let chars: Vec<char> = text.chars().collect();

@@ -1,17 +1,7 @@
-//! The program status record (OSC 7501) `leaf pr` keeps for the pull request
-//! it shows, so Rex's tab header and session picker say whether its checks
-//! are running or failed and whether it's ready to merge.
-//!
-//! The record's id is `leaf/pr`. `prview` works out a [`Report`] from each
-//! detail it reads, sends it when it changes, and clears it when no open
-//! pull request is on screen or leaf quits.
-
 use crate::pr::{CheckStatus, Detail, Kind, Mergeability, State};
 
-/// The record's id, beside `leaf/reader` and `leaf/diff`.
 const RECORD: &str = "leaf/pr";
 
-/// What the protocol's `state` says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Idle,
@@ -33,22 +23,16 @@ impl Phase {
     }
 }
 
-/// One record: the phase, how far the checks are, and a line saying why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub phase: Phase,
-    /// Finished checks as a percentage, while some run.
     pub progress: Option<u8>,
     pub msg: String,
 }
 
 impl Report {
-    /// What to report for `detail`, or `None` for an issue or a pull request
-    /// that's merged or closed.
     pub fn of(detail: &Detail) -> Option<Report> {
         let statuses: Vec<CheckStatus> = detail.checks.iter().map(|c| c.status).collect();
-        // leaf doesn't load a read-only forge's checks (Forgejo), so its
-        // empty list says nothing about them.
         let checks = if detail.pr.read_only() {
             Checks::Unread
         } else {
@@ -63,8 +47,6 @@ impl Report {
         )
     }
 
-    /// Failed checks come first, then running ones, then whether the forge
-    /// would merge it now.
     fn from_parts(
         kind: Kind,
         state: State,
@@ -77,7 +59,6 @@ impl Report {
         }
         let checks = match checks {
             Checks::Read(checks) => checks,
-            // Only conflicts are known, so "ready" would claim too much.
             Checks::Unread => {
                 let msg = match mergeability {
                     Mergeability::Ready => "No merge conflicts reported".to_owned(),
@@ -144,7 +125,6 @@ impl Report {
     }
 }
 
-/// The checks behind a report, when leaf reads them from the forge.
 #[derive(Debug, Clone, Copy)]
 enum Checks<'a> {
     Read(&'a [CheckStatus]),
@@ -152,7 +132,6 @@ enum Checks<'a> {
 }
 
 impl Report {
-    /// The OSC 7501 sequence for this report, labelled `title`.
     pub fn sequence(&self, title: &str) -> String {
         let title = crate::remote::encoded_text(title, 190);
         let msg = crate::remote::encoded_text(&self.msg, 2000);
@@ -171,7 +150,6 @@ fn checks_word(total: usize) -> &'static str {
     if total == 1 { "check" } else { "checks" }
 }
 
-/// Removes the record.
 pub fn clearing() -> String {
     format!("\x1b]7501;id={RECORD}:state=clear\x1b\\")
 }
@@ -287,7 +265,6 @@ mod tests {
     #[test]
     fn the_sequence_carries_the_record_state_progress_and_app() {
         let report = open(&[Passed, Running], Mergeability::Unknown).expect("an open pull request");
-        // "#7 t" and "1 of 2 checks running" in base64.
         assert_eq!(
             report.sequence("#7 t"),
             "\x1b]7501;id=leaf/pr:state=working:progress=50:app=leaf:title=IzcgdA==:msg=MSBvZiAyIGNoZWNrcyBydW5uaW5n\x1b\\"

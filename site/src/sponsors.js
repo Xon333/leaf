@@ -1,13 +1,3 @@
-// The sponsor wall. Dodo calls POST /api/dodo-webhook when a payment clears;
-// each sponsor payment is kept in the SPONSORS KV namespace, keyed by payment
-// id so a retried webhook can't count twice. GET /api/sponsors lists them as
-// { people, companies }. Companies are described in company.js.
-//
-// Secret (wrangler secret put):
-//   DODO_WEBHOOK_SECRET  signing secret from Dashboard → Developer → Webhooks
-// Binding:
-//   SPONSORS             a KV namespace (see wrangler.jsonc)
-
 import { isDomain } from "./company.js";
 
 const GITHUB_LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
@@ -19,7 +9,6 @@ const json = (status, body, headers = {}) =>
 const fromBase64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const toBase64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 
-/** Standard Webhooks check: HMAC-SHA256 over "id.timestamp.body", any v1 signature may match. */
 const verify = async (headers, body, secret) => {
   const id = headers.get("webhook-id");
   const ts = headers.get("webhook-timestamp");
@@ -44,7 +33,6 @@ export const webhook = async (request, env) => {
   if (request.method !== "POST") return json(405, { error: "Use POST." });
   if (!env.DODO_WEBHOOK_SECRET || !env.SPONSORS) {
     console.error("webhook: missing config", { secret: Boolean(env.DODO_WEBHOOK_SECRET), kv: Boolean(env.SPONSORS) });
-    // A 5xx makes Dodo retry, so payments that land before setup still count.
     return json(503, { error: "Sponsor storage isn't configured." });
   }
   const body = await request.text();
@@ -62,7 +50,6 @@ export const webhook = async (request, env) => {
   }
   const data = event?.data;
   const meta = data?.metadata;
-  // Only sponsor payments go on the wall; acknowledge everything else.
   const company = meta?.kind === "company";
   if (event?.type !== "payment.succeeded" || (meta?.kind !== "sponsor" && !company)) {
     return json(200, { ok: true, skipped: true });
@@ -80,7 +67,6 @@ export const webhook = async (request, env) => {
     ? { kind: "company", name, domain, cents, at: event.timestamp ?? null }
     : { name, github, cents, at: event.timestamp ?? null };
   await env.SPONSORS.put(`payment:${data.payment_id}`, "", { metadata: payment });
-  // KV listings lag new writes, so this payment is passed in rather than trusted to show up.
   await rebuild(env, { [`payment:${data.payment_id}`]: payment });
   return json(200, { ok: true });
 };
@@ -93,16 +79,6 @@ const companyProfile = (profile) => {
   return logo ? { url: url.href, logo } : { url: url.href };
 };
 
-/**
- * The wall: { people, companies }, kept under one key so a page view costs a
- * single KV read. People are one entry each (by GitHub login, else by name),
- * biggest total first. Companies are one entry each by domain, the first to
- * sponsor first, so a new one joins at the end. Built from every payment key. To
- * remove a sponsor, delete their payment keys and the "wall" key; the next
- * visit rebuilds it.
- * Optional company profiles in KV ("company-profiles") are keyed by payment
- * key. They keep a company with a custom URL separate from others on that host.
- */
 const rebuild = async (env, fresh = {}) => {
   const profiles = await env.SPONSORS.get("company-profiles", "json");
   const payments = new Map(Object.entries(fresh));
@@ -113,7 +89,6 @@ const rebuild = async (env, fresh = {}) => {
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
 
-  // Totals add up; the name from the latest payment wins.
   const byKey = new Map();
   for (const [paymentKey, m] of payments) {
     if (!m || typeof m.name !== "string") continue;
@@ -152,7 +127,6 @@ const LIST_HEADERS = { "cache-control": "public, max-age=30" };
 export const list = async (env) => {
   if (!env.SPONSORS) return json(200, { people: [], companies: [] }, LIST_HEADERS);
   const stored = await env.SPONSORS.get("wall", "json");
-  // A wall saved before companies existed is a bare array; rebuild it in the new shape.
   const wall = stored && !Array.isArray(stored) ? stored : await rebuild(env);
   return json(200, wall, LIST_HEADERS);
 };

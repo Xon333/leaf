@@ -1,19 +1,3 @@
-# Installs leaf on Windows from its GitHub releases:
-#
-#   irm https://leaf.dipxsy.app/install.ps1 | iex
-#
-# Settings, as environment variables:
-#   $env:LEAF_VERSION = "0.22.0"        a release other than the newest
-#   $env:LEAF_INSTALL_DIR = "C:\tools"  where leaf.exe goes (default %LOCALAPPDATA%\Programs\leaf)
-#   $env:LEAF_PROFILE = "standard"      standard, reader or custom (no bundled extensions)
-#
-# The staged leaf checks its providers and replaces the host before it
-# changes the active profile.
-# Runs in Windows PowerShell 5.1 and PowerShell 7.
-#
-# Everything runs inside Install-Leaf, called on the last line, so a download
-# cut short never runs half a script.
-
 function Install-Leaf {
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
@@ -32,14 +16,12 @@ function Install-Leaf {
     Fail 'set $env:LEAF_PROFILE to standard, reader or custom.'
   }
 
-  # Windows on ARM runs the x64 build under emulation.
   if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
     Fail "there's no prebuilt leaf for $env:PROCESSOR_ARCHITECTURE Windows. Build it from source: $sourceInstall"
   }
 
   $version = $env:LEAF_VERSION
   if (-not $version) {
-    # The newest release's version, from where /releases/latest redirects.
     try {
       $latest = Invoke-WebRequest -UseBasicParsing -Method Head "https://github.com/$repo/releases/latest"
     } catch {
@@ -65,7 +47,6 @@ function Install-Leaf {
   $dest = Join-Path $dir 'leaf.exe'
   if (-not $env:LEAF_PROFILE -and (Test-Path -LiteralPath $dest -PathType Leaf)) {
     $provision = '--upgrade'
-    # Older releases have no profile command. Keep their self-contained build.
     try {
       $installProfile = & $dest extension profile 2>$null
       if ($LASTEXITCODE -ne 0) { $installProfile = $null }
@@ -90,8 +71,6 @@ function Install-Leaf {
     }
   }
 
-  # Only releases without profiles use the old archive. Do not retry a
-  # broken or missing profile download as a different build.
   $release = "https://github.com/$repo/releases/download/v$version"
   try {
     $sums = (Invoke-WebRequest -UseBasicParsing "$release/SHA256SUMS").Content
@@ -168,7 +147,6 @@ function Install-Leaf {
   }
   Write-Host "Installed leaf $version to $dest"
 
-  # Put the folder on the user's PATH, for new terminals and this one.
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   $parts = @()
   if ($userPath) { $parts = $userPath -split ';' | Where-Object { $_ } }

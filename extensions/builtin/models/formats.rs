@@ -1,12 +1,9 @@
-//! File formats recognized by the host and the 3D model importer.
-
 use std::path::Path;
 
 pub(super) const NATIVE: &[&str] = &[
     "abc", "dae", "obj", "ply", "scn", "stl", "usd", "usda", "usdc", "usdz",
 ];
 
-/// Assimp 6.0.6's import list, so leaf can identify models without linking Assimp.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) const IMPORTED: &[&str] = &[
     "3d",
@@ -91,8 +88,6 @@ pub fn recognizes(path: &Path) -> bool {
     let Some(ext) = extension(path) else {
         return false;
     };
-    // `.abc` also names ABC music notation, which is text. Only binary
-    // Alembic archives open as models.
     if ext == "abc" {
         return is_alembic(path);
     }
@@ -105,7 +100,6 @@ pub fn recognizes(path: &Path) -> bool {
                 == Some("mesh")
             && is_ogre_mesh(path);
     }
-    // These extensions can also name everyday text or data files.
     !matches!(ext.as_str(), "raw" | "txt" | "json" | "x")
         && (NATIVE.contains(&ext.as_str()) || imported_format(&ext))
 }
@@ -156,7 +150,6 @@ fn is_ogre_mesh(path: &Path) -> bool {
     }
 }
 
-// Alembic archives are Ogawa files or, in old exports, HDF5 files.
 fn is_alembic(path: &Path) -> bool {
     use std::io::Read;
 

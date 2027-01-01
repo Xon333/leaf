@@ -1,5 +1,3 @@
-//! Giving memory back from MuPDF's store cache.
-
 use std::ffi::c_void;
 
 unsafe extern "C" {
@@ -7,9 +5,6 @@ unsafe extern "C" {
     fn fz_shrink_store(ctx: *mut c_void, percent: u32);
 }
 
-/// mupdf-rs keeps its context pointer to itself, and its `Debug` output
-/// (`Context { inner: 0x… }`) is the one place that shows it. `None` if that
-/// output ever changes shape; the cache then just isn't trimmed.
 fn mupdf_context() -> Option<*mut c_void> {
     let shown = format!("{:?}", mupdf::Context::get());
     let hex: String = shown
@@ -22,13 +17,8 @@ fn mupdf_context() -> Option<*mut c_void> {
     Some(std::ptr::with_exposed_provenance_mut(address))
 }
 
-/// mupdf caches what it reads (fonts, objects, decoded images) up to a
-/// quarter gigabyte before it lets anything go. This evicts the least
-/// recently used items until the cache is at `percent` of its size; 0 empties it.
 pub fn shrink_mupdf_cache(percent: u32) {
     let Some(ctx) = mupdf_context() else { return };
-    // SAFETY: `ctx` is this thread's live mupdf context, and evicting from the
-    // store neither throws nor touches anything still in use.
     unsafe {
         if percent == 0 {
             fz_empty_store(ctx);

@@ -1,5 +1,3 @@
-//! The host's extension picker, shared by the terminal and remote Rex panes.
-
 use std::io::{self, IsTerminal};
 use std::process::Command;
 

@@ -1,10 +1,3 @@
-//! A Word document, read by leaf itself. Shown as designed, it's laid out
-//! on the document's own page size and margins, in its own fonts, sizes,
-//! colors, indents, lists, tables and pictures, and drawn page by page.
-//! Shown in the terminal's font, each page's words read as markdown:
-//! headings, emphasis, lists, tables and pictures. Both looks share the
-//! same pages, so switching keeps the reader's place.
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -22,28 +15,20 @@ use crate::ooxml::{
 use crate::typeset::{self, Line, Run, Style};
 use roxmltree::{Document, Node};
 
-/// Width pages are measured at before the screen picks the real one.
 const MEASURE_WIDTH: u32 = crate::render::PAGE_PIXELS;
-/// Widest a page is drawn, in pixels.
 const MAX_WIDTH: u32 = 3200;
-/// A tab, as the room it takes.
 const TAB: &str = "    ";
-/// Room between a cell's border and its text, left and right, in points.
 const CELL_PAD_X: f32 = 5.4;
-/// The same, above and below.
 const CELL_PAD_Y: f32 = 2.0;
 
 fn twips(value: &str) -> Option<f32> {
     value.parse::<f32>().ok().map(|v| v / 20.0)
 }
 
-/// Whether an on/off property such as `<w:b/>` is on.
 fn on(node: Node) -> bool {
     !matches!(node.attr("val"), Some("0" | "false" | "off" | "none"))
 }
 
-// ---------------------------------------------------------------------------
-// Formatting, as styles and direct formatting set it. Unset fields inherit.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Align {
@@ -55,11 +40,8 @@ enum Align {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Spacing {
-    /// A multiple of the font's line height.
     Auto(f32),
-    /// Exactly this many points.
     Exact(f32),
-    /// At least this many points.
     AtLeast(f32),
 }
 
@@ -149,7 +131,6 @@ impl RunFmt {
     }
 }
 
-/// A Word theme color name, such as `accent1` or `text1`, as a color.
 fn theme_color(theme: &Theme, name: &str) -> Option<Color> {
     let slot = match name {
         "dark1" | "text1" => "dk1",
@@ -171,10 +152,8 @@ struct ParaFmt {
     line: Option<Spacing>,
     left: Option<f32>,
     right: Option<f32>,
-    /// The first line's indent from `left`; negative for a hanging indent.
     first: Option<f32>,
     outline: Option<u8>,
-    /// The list (`numId`) and level the paragraph is numbered with.
     num: Option<(String, u8)>,
     break_before: Option<bool>,
     shade: Option<Color>,
@@ -269,8 +248,6 @@ impl ParaFmt {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Styles and numbering.
 
 #[derive(Debug, Default)]
 struct StyleDef {
@@ -278,7 +255,6 @@ struct StyleDef {
     based_on: Option<String>,
     para: ParaFmt,
     run: RunFmt,
-    /// For a table style: whether it draws cell borders.
     borders: bool,
 }
 
@@ -291,7 +267,6 @@ struct Styles {
     default_table: Option<String>,
 }
 
-/// Whether a `tblBorders` element draws any border.
 fn has_borders(borders: Node) -> bool {
     borders
         .children()
@@ -350,7 +325,6 @@ impl Styles {
         styles
     }
 
-    /// A style and those it's based on, the base first.
     fn chain(&self, id: Option<&str>) -> Vec<&StyleDef> {
         let mut out = Vec::new();
         let mut next = id;
@@ -366,7 +340,6 @@ impl Styles {
         out
     }
 
-    /// A paragraph style's formatting, over the document's defaults.
     fn paragraph(&self, id: Option<&str>) -> (ParaFmt, RunFmt) {
         let (mut para, mut run) = (self.para.clone(), self.run.clone());
         for def in self.chain(id.or(self.default_para.as_deref())) {
@@ -376,7 +349,6 @@ impl Styles {
         (para, run)
     }
 
-    /// A character style's run formatting.
     fn character(&self, id: &str) -> RunFmt {
         let mut run = RunFmt::default();
         for def in self.chain(Some(id)) {
@@ -385,7 +357,6 @@ impl Styles {
         run
     }
 
-    /// The heading level a style's name gives: 0 for a title, 1 for Heading 1.
     fn heading(&self, id: Option<&str>) -> Option<u8> {
         let name = &self.defs.get(id?)?.name;
         if name == "title" {
@@ -409,8 +380,6 @@ struct Level {
     para: ParaFmt,
 }
 
-/// A list (`w:num`): the abstract definition it counts with, and the levels
-/// it restarts at a given number the first time it's used.
 #[derive(Debug, Clone)]
 struct List {
     definition: String,
@@ -418,15 +387,10 @@ struct List {
     restarts: HashMap<usize, u32>,
 }
 
-/// Lists and their counts. As in Word, lists sharing a definition share a
-/// count, so a list continues the one before it unless it restarts
-/// (`startOverride`), which is how Word writes "Restart at 1".
 #[derive(Debug, Default)]
 struct Numbering {
     lists: HashMap<String, List>,
-    /// Counts by abstract definition.
     counters: HashMap<String, [u32; 9]>,
-    /// The list levels whose restart has been applied.
     restarted: std::collections::HashSet<(String, usize)>,
 }
 
@@ -504,7 +468,6 @@ impl Numbering {
         self.lists.get(id)?.levels.get(level as usize)
     }
 
-    /// The next label for a list item, counting it.
     fn label(&mut self, id: &str, level: u8) -> Option<Mark> {
         let list = self.lists.get(id)?;
         let levels = &list.levels;
@@ -547,7 +510,6 @@ impl Numbering {
     }
 }
 
-/// A Word number format's digits for `n`.
 fn number(format: &str, n: u32) -> String {
     let scheme = match format {
         "lowerLetter" => "alphaLcPlain",
@@ -559,8 +521,6 @@ fn number(format: &str, n: u32) -> String {
     drawing::number_label(scheme, n)
 }
 
-/// A bullet as a character every font has: Word's often come from Symbol
-/// or Wingdings, whose private-use characters draw as boxes elsewhere.
 fn bullet(text: &str) -> String {
     match text.chars().next() {
         Some('o') => "◦".into(),
@@ -574,8 +534,6 @@ fn bullet(text: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The document, as blocks.
 
 #[derive(Debug, Clone, PartialEq)]
 enum Mark {
@@ -601,7 +559,6 @@ enum Inline {
 #[derive(Debug, Clone)]
 struct Para {
     fmt: ParaFmt,
-    /// The paragraph mark's style: an empty paragraph is this tall.
     mark: Rc<Style>,
     heading: Option<u8>,
     list: Option<(Mark, u8)>,
@@ -613,7 +570,6 @@ struct TableCell {
     paras: Vec<Para>,
     span: usize,
     shade: Option<Color>,
-    /// Continues the merged cell above it.
     continued: bool,
 }
 
@@ -629,8 +585,6 @@ enum Block {
     Para(Para),
     Table(Table),
     PageBreak,
-    /// The end of a section laid out on `geo`; the next section starts on a
-    /// new page unless it's continuous.
     Section {
         geo: Geometry,
         new_page: bool,
@@ -642,7 +596,6 @@ struct Reader<'a> {
     numbering: Numbering,
     theme: &'a Theme,
     rels: &'a [Rel],
-    /// For each open field, whether its code (not its result) is being read.
     fields: Vec<bool>,
 }
 
@@ -703,8 +656,6 @@ impl Reader<'_> {
             list,
             items,
         }));
-        // A section break inside a paragraph ends a section with its own page
-        // size and margins; the next starts a new page, unless continuous.
         if let Some(sect) = ppr.and_then(|n| n.child("sectPr")) {
             let continuous = sect
                 .child("type")
@@ -817,7 +768,6 @@ impl Reader<'_> {
         })
     }
 
-    /// A picture in older VML markup, sized by its shape's CSS.
     fn vml(&self, pict: Node) -> Option<Inline> {
         let data = pict
             .descendants()
@@ -902,7 +852,6 @@ impl Reader<'_> {
     }
 }
 
-/// A cell's blocks as paragraphs: a table nested in it gives its cells'.
 fn flatten(blocks: Vec<Block>) -> Vec<Para> {
     let mut out = Vec::new();
     for block in blocks {
@@ -919,8 +868,6 @@ fn flatten(blocks: Vec<Block>) -> Vec<Para> {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Laying the document out on pages.
 
 #[derive(Debug, Clone, Copy)]
 struct Geometry {
@@ -954,7 +901,6 @@ impl Geometry {
             g.left = get("left", g.left);
             g.right = get("right", g.right);
         }
-        // A page too small to hold text would lay out forever.
         g.width = g.width.max(g.left + g.right + 72.0);
         g.height = g.height.max(g.top + g.bottom + 72.0);
         g
@@ -995,13 +941,10 @@ impl Item {
     }
 }
 
-/// One line of a paragraph (or a picture), with what's drawn on it relative
-/// to its top left.
 #[derive(Debug, Clone, Default)]
 struct Row {
     height: f32,
     items: Vec<Item>,
-    /// Starts a new page.
     page_break: bool,
 }
 
@@ -1014,8 +957,6 @@ fn line_height(natural: f32, spacing: Option<Spacing>) -> f32 {
     }
 }
 
-/// A paragraph's rows in a column `width` points wide, with the room it
-/// keeps above and below.
 fn lay_para(para: &Para, width: f32) -> (f32, Vec<Row>, f32) {
     let fmt = &para.fmt;
     let left = fmt.left.unwrap_or(0.0);
@@ -1031,7 +972,6 @@ fn lay_para(para: &Para, width: f32) -> (f32, Vec<Row>, f32) {
             _ => None,
         })
         .unwrap_or_else(|| para.mark.clone());
-    // A list label hangs at the first line's indent; the text starts after it.
     let label = para.list.as_ref().map(|(mark, _)| {
         let style = Rc::new(Style {
             underline: false,
@@ -1171,8 +1111,6 @@ fn lay_para(para: &Para, width: f32) -> (f32, Vec<Row>, f32) {
         row.page_break = std::mem::take(&mut break_next);
         rows.push(row);
     }
-    // A break after the last words: an empty row that starts the next page,
-    // so what follows the paragraph begins there.
     if break_next {
         rows.push(Row {
             height: 0.0,
@@ -1200,7 +1138,6 @@ fn lay_para(para: &Para, width: f32) -> (f32, Vec<Row>, f32) {
     (fmt.before.unwrap_or(0.0), rows, fmt.after.unwrap_or(0.0))
 }
 
-/// Paragraphs stacked in a column, as items and their total height.
 fn stack(paras: &[Para], width: f32) -> (Vec<Item>, f32) {
     let mut items = Vec::new();
     let mut y = 0.0;
@@ -1220,7 +1157,6 @@ fn stack(paras: &[Para], width: f32) -> (Vec<Item>, f32) {
     (items, y)
 }
 
-/// A laid-out page: its section's size and margins, and what's drawn on it.
 #[derive(Debug, Clone)]
 struct Page {
     geo: Geometry,
@@ -1228,7 +1164,6 @@ struct Page {
 }
 
 struct Pager {
-    /// The current section's size and margins.
     geo: Geometry,
     pages: Vec<Page>,
     y: f32,
@@ -1246,8 +1181,6 @@ impl Pager {
         }
     }
 
-    /// Starts the next section on `geo`: on a new page, or on this one when
-    /// it's still empty or the section is continuous.
     fn section(&mut self, geo: Geometry, new_page: bool) {
         self.geo = geo;
         if self.at_top_of_empty_page() {
@@ -1297,7 +1230,6 @@ impl Pager {
         if !self.at_top() {
             self.y += before;
         }
-        // Keep a heading with the lines after it.
         let first = rows.first().map_or(0.0, |r| r.height);
         if para.heading.is_some() && !self.at_top() && self.y + first * 3.0 > self.bottom() {
             self.new_page();
@@ -1422,8 +1354,6 @@ impl Pager {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Markdown, for the terminal look.
 
 fn inline_markdown(items: &[Inline], emphasis: bool) -> String {
     let mut out = String::new();
@@ -1500,8 +1430,6 @@ fn para_markdown(para: &Para) -> String {
 fn plain(paras: &[Para]) -> String {
     paras
         .iter()
-        // A table row is one line: line breaks, and the blank lines around a
-        // picture, become single spaces.
         .map(|p| {
             inline_markdown(&p.items, true)
                 .split_whitespace()
@@ -1555,7 +1483,6 @@ fn block_markdown(block: &Block) -> String {
     }
 }
 
-/// Markdown blocks joined, with list items kept together.
 fn join_markdown(blocks: &[&Block]) -> String {
     let mut out = String::new();
     let mut last_list = false;
@@ -1578,8 +1505,6 @@ fn picture_id(part: &str) -> String {
     format!("pic:{part}")
 }
 
-// ---------------------------------------------------------------------------
-// The document as a source.
 
 struct Words {
     package: Package,
@@ -1599,7 +1524,6 @@ impl Words {
             canvas.body,
             r##"<rect x="0" y="0" width="{w:.2}" height="{h:.2}" fill="#ffffff"/>"##
         );
-        // Fills first, so text and rules sit on top of them.
         for item in items {
             if let Item::Fill { rect, color } = item {
                 let _ = write!(
@@ -1757,10 +1681,6 @@ pub fn open(path: &Path) -> Result<Doc, PackageFailed> {
     })
 }
 
-/// The blocks laid out on pages, and each page's markdown: the blocks that
-/// start on it.
-/// `last` is the final section's geometry, from the body's own `sectPr`;
-/// each earlier section's comes from the break that ends it.
 fn paginate(blocks: &[Block], last: Geometry) -> (Vec<Page>, Vec<String>) {
     let sections: Vec<Geometry> = blocks
         .iter()
@@ -2005,7 +1925,6 @@ mod tests {
     #[test]
     fn each_section_keeps_its_own_page_size() {
         let dir = tempdir("sections");
-        // A landscape section, then the body's own letter-size one.
         let body = format!(
             r#"{}<w:p><w:pPr><w:sectPr><w:pgSz w:w="15840" w:h="12240"/></w:sectPr></w:pPr><w:r><w:t>Wide end</w:t></w:r></w:p>{}"#,
             para("Wide"),

@@ -1,13 +1,3 @@
-//! `leaf upgrade`: replaces this binary with the newest GitHub release.
-//!
-//! The release workflow publishes a portable archive and three profiles
-//! per platform, each beside a `.sha256` file. Asset
-//! names carry no version, and the newest version is read from where
-//! `releases/latest` redirects, so no GitHub API call (or its rate limit) is
-//! involved. The download is checked against its checksum and run once before
-//! it replaces the binary, and the swap is a rename, so a failure at any step
-//! leaves the installed leaf as it was.
-
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -19,10 +9,8 @@ use crate::spinner;
 
 const REPO: &str = "DeepanshuMishraa/leaf";
 const USER_AGENT: &str = concat!("leaf/", env!("CARGO_PKG_VERSION"));
-/// A release archive larger than this is refused rather than held in memory.
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 
-/// The release target this binary was built for, as the workflow names its archive.
 pub const TARGET: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
     Some("aarch64-apple-darwin")
 } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
@@ -43,7 +31,6 @@ pub const TARGET: Option<&str> = if cfg!(all(target_os = "macos", target_arch = 
     None
 };
 
-/// A release version: `major.minor.patch`, compared in that order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
     major: u64,
@@ -52,7 +39,6 @@ pub struct Version {
 }
 
 impl Version {
-    /// Reads `1.2.3` or `v1.2.3`; anything else (a pre-release suffix too) is `None`.
     pub fn parse(text: &str) -> Option<Version> {
         let text = text.trim();
         let text = text.strip_prefix('v').unwrap_or(text);
@@ -69,8 +55,6 @@ impl Version {
         parts.next().is_none().then_some(version)
     }
 
-    /// The version this binary was built as; `None` for a pre-release
-    /// (`1.2.0-rc.1`), which `leaf upgrade` leaves alone.
     pub fn current() -> Option<Version> {
         Version::parse(env!("CARGO_PKG_VERSION"))
     }
@@ -134,15 +118,12 @@ pub enum UpgradeFailed {
     Replace { path: PathBuf, cause: String },
 }
 
-/// What `leaf upgrade` found or did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Already the newest, or a local build ahead of it.
     Current {
         installed: Version,
         newest: Version,
     },
-    /// `--check` only: a newer release is out.
     Available {
         from: Version,
         to: Version,
@@ -177,7 +158,6 @@ impl fmt::Display for Outcome {
     }
 }
 
-/// Finds the newest release and, unless `check_only`, installs it over this binary.
 pub fn run(check_only: bool) -> Result<Outcome, UpgradeFailed> {
     let target = TARGET.ok_or(UpgradeFailed::UnsupportedPlatform)?;
     let current = Version::current().ok_or(UpgradeFailed::PreRelease(env!("CARGO_PKG_VERSION")))?;
@@ -194,7 +174,6 @@ pub fn run(check_only: bool) -> Result<Outcome, UpgradeFailed> {
             to: newest,
         });
     }
-    // Found first, so an unwritable install fails before anything is downloaded.
     let exe = installed_path()?;
     let profile = profile()?;
     let archive_name = archive_name(target, profile);
@@ -248,8 +227,6 @@ pub fn run(check_only: bool) -> Result<Outcome, UpgradeFailed> {
     })
 }
 
-/// The newest release's version, from where `releases/latest` redirects
-/// (`…/releases/tag/v1.2.3`). Drafts and pre-releases are never "latest".
 fn latest() -> Result<Version, UpgradeFailed> {
     let response = ureq::get(&format!("https://github.com/{REPO}/releases/latest"))
         .config()
@@ -269,21 +246,17 @@ fn latest() -> Result<Version, UpgradeFailed> {
                 response.status()
             ))
         })?;
-    // With no release yet, GitHub sends `latest` to the releases list instead.
     if location.trim_end_matches('/').ends_with("/releases") {
         return Err(UpgradeFailed::NoRelease);
     }
     tag_version(location).ok_or_else(|| UpgradeFailed::UnreadableRelease(location.to_owned()))
 }
 
-/// The version in a release page's link: `…/releases/tag/v1.2.3`.
 fn tag_version(location: &str) -> Option<Version> {
     let (_, tag) = location.rsplit_once("/releases/tag/")?;
     Version::parse(tag.split(['?', '#']).next()?)
 }
 
-/// Downloads `url`, telling `progress` the bytes so far and the size, when
-/// the server says it.
 fn download(url: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Vec<u8>, UpgradeFailed> {
     let failed = |cause: String| UpgradeFailed::Download {
         url: url.to_owned(),
@@ -308,7 +281,6 @@ fn download(url: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Vec<u8>, U
     }
 }
 
-/// The checksum in a `sha256sum`-style line: `<64 hex digits>  <file>`.
 fn checksum_of(text: &str) -> Option<String> {
     let digest = text.split_whitespace().next()?.to_ascii_lowercase();
     (digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then_some(digest)
@@ -318,8 +290,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The binary to replace: this one, with symlinks followed, so a link in a
-/// `bin` folder keeps pointing at the upgraded file.
 fn installed_path() -> Result<PathBuf, UpgradeFailed> {
     let exe = std::env::current_exe().map_err(|e| UpgradeFailed::NoSelf(e.to_string()))?;
     let exe = exe
@@ -331,7 +301,6 @@ fn installed_path() -> Result<PathBuf, UpgradeFailed> {
     let dir = exe
         .parent()
         .ok_or_else(|| UpgradeFailed::NoSelf(format!("{} has no folder", exe.display())))?;
-    // Writing the folder is what the swap needs; probe it before downloading.
     let probe = dir.join(format!(".leaf-upgrade-probe-{}", std::process::id()));
     std::fs::write(&probe, b"")
         .and_then(|()| std::fs::remove_file(&probe))
@@ -342,7 +311,6 @@ fn installed_path() -> Result<PathBuf, UpgradeFailed> {
     Ok(exe)
 }
 
-/// Whether `exe` is a Homebrew keg's, which only `brew upgrade` should replace.
 fn is_homebrew(exe: &Path) -> bool {
     let parts: Vec<_> = exe.components().map(|part| part.as_os_str()).collect();
     parts
@@ -446,8 +414,6 @@ fn install_profile(
     std::fs::rename(&staged, exe).map_err(|e| replace(e.to_string()))
 }
 
-/// Makes the staged binary executable and runs it, so one that can't run
-/// here (wrong architecture, too old a glibc) is never installed.
 fn prepare(staged: &Path, version: Version) -> Result<(), UpgradeFailed> {
     let broken = |cause: String| UpgradeFailed::Broken { version, cause };
     #[cfg(unix)]
@@ -610,14 +576,12 @@ if [ "$1" = version ]; then echo leaf 9.9.9; exit; fi
         std::fs::write(&exe, b"old").expect("old binary");
         let version = Version::parse("9.9.9").expect("version");
 
-        // Not a gzip at all.
         let result = install(b"not an archive", &exe, version);
         assert!(
             matches!(result, Err(UpgradeFailed::Unpack(_))),
             "{result:?}"
         );
 
-        // An archive whose leaf prints the wrong version.
         let src = dir.join("src");
         std::fs::create_dir_all(&src).expect("src");
         std::fs::write(src.join("leaf"), "#!/bin/sh\necho leaf 0.0.1\n").expect("script");
@@ -639,7 +603,6 @@ if [ "$1" = version ]; then echo leaf 9.9.9; exit; fi
         );
         assert_eq!(std::fs::read(&exe).expect("still there"), b"old");
 
-        // One that answers with the right version replaces it.
         std::fs::write(src.join("leaf"), "#!/bin/sh\necho leaf 9.9.9\n").expect("script");
         let status = Command::new("tar")
             .arg("-czf")

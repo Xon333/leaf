@@ -1,12 +1,6 @@
-//! What `leaf board` does from a key, and the keys it does it from until
-//! `[keys.board]` in `config.toml` says otherwise. Text being written and a
-//! question being typed keep their own keys: letters type there.
-
 use crate::keymap::actions;
 
 actions! {
-    /// A key with `ctrl` finds its own action before the plain key's, so
-    /// `ctrl+c` quits while `c` asks, and `ctrl+v` pastes while `v` selects.
     pub enum BoardAction in "board", "The whiteboard (leaf board)" {
         QuitNow = "quit_now" ["ctrl+c"] "quit",
         Quit = "quit" ["q"] "quit",
@@ -74,7 +68,6 @@ actions! {
 }
 
 impl BoardAction {
-    /// The color a `color_N` action gives the selection and what's drawn next.
     pub fn hue(self) -> Option<crate::hue::Hue> {
         let n = match self {
             BoardAction::Color1 => 0,

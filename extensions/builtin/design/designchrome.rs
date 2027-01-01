@@ -1,14 +1,3 @@
-//! The design canvas's panels, drawn as terminal text around the picture
-//! of the canvas: a title row, a status row, and a panel above the status
-//! row for the selected layer, its CSS, the keys, messages and the comment
-//! box. They take the terminal's font and theme because the terminal draws
-//! them, while WebKit draws only the designs (`browserview`).
-//!
-//! The canvas page (`src/design/canvas.html`) still decides what they say:
-//! it sends its state as a `ui` message whenever that changes. The comment
-//! box is the one part leaf runs itself, since the terminal takes the
-//! typing. Saving or cancelling it goes back to the page as a reply.
-
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -27,27 +16,21 @@ use crate::mono::Rgb;
 use crate::render::DIM;
 use crate::textbox::{Edit, TextBox};
 
-/// Rows above and below the picture that always hold text.
 pub const TOP: u16 = 1;
 pub const BOTTOM: u16 = 1;
 
 const ACCENT: Color = Color::Indexed(12);
-/// How long a message stays, and an error message.
 const TOAST: Duration = Duration::from_secs(4);
 const TOAST_BAD: Duration = Duration::from_secs(9);
-/// The most comment lines the box shows at once.
 const BOX_LINES: usize = 6;
 
-/// What the page shows, as it last said.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Ui {
     title: String,
     live: bool,
-    /// Beside the title: "offline", "file missing", "Connecting…".
     state: String,
     zoom: u32,
-    /// Comments not yet sent.
     open: usize,
     agent: Option<String>,
     card: Option<Card>,
@@ -64,9 +47,7 @@ struct Card {
     size: String,
     path: String,
     rows: Vec<CardRow>,
-    /// The CSS that applies, when the person asked for it with `i`.
     css: Option<Vec<CssLine>>,
-    /// Comments already on this layer.
     notes: usize,
 }
 
@@ -76,7 +57,6 @@ struct CardRow {
     k: String,
     v: String,
     token: Option<String>,
-    /// A CSS color to show a swatch of.
     color: Option<String>,
 }
 
@@ -84,7 +64,6 @@ struct CardRow {
 #[serde(default)]
 struct CssLine {
     text: String,
-    /// A selector line, or a declaration another one beats.
     selector: bool,
     over: bool,
 }
@@ -99,7 +78,6 @@ struct Banner {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct Toast {
-    /// New for each message, so the same words said twice show twice.
     id: u64,
     text: String,
     bad: bool,
@@ -108,53 +86,37 @@ struct Toast {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct Compose {
-    /// New each time the page opens the box.
     id: u64,
-    /// What the comment is on, such as "On Bio · Take 1".
     on: String,
     text: String,
-    /// Editing a saved comment, which an empty box deletes.
     existing: bool,
 }
 
-/// The terminal's own colors, for the canvas behind the designs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Colors {
     pub background: Rgb,
     pub foreground: Rgb,
 }
 
-/// What a key did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
-    /// Not the panels' key: it goes to the page.
     Page,
-    /// The panels took it.
     Taken,
-    /// The panels took it and have this reply for the page.
     Reply(String),
 }
 
 #[derive(Debug, Default)]
 pub struct Chrome {
     ui: Ui,
-    /// The comment box, by the page's `compose.id`.
     editing: Option<(u64, TextBox)>,
     toast: Option<(Toast, Instant)>,
     seen_toast: Option<u64>,
     colors: Option<Colors>,
-    /// The colors went to the page.
     themed: bool,
-    /// Rows the panel covered when last drawn, to clear when it shrinks.
     covered: u16,
     changed: bool,
-    /// Every row gets drawn next time, the picture's as blanks, so text
-    /// left from an earlier size goes.
     full: bool,
-    /// Lines of the layer card scrolled past, when it's taller than the
-    /// panel can be.
     scroll: usize,
-    /// The pane's size when last drawn, for scrolling by key.
     size: (u16, u16),
 }
 
@@ -167,9 +129,6 @@ impl Chrome {
         }
     }
 
-    /// Takes a `ui` message from the page, `{"design":{"ui":{…}}}`. Returns
-    /// `None` for any other request, which leaf answers as before. The
-    /// `Some` holds a reply for the page, when there's one to send.
     pub fn take(&mut self, line: &str) -> Option<Option<String>> {
         #[derive(Deserialize)]
         struct Message {
@@ -179,7 +138,6 @@ impl Chrome {
         struct Inner {
             ui: Ui,
         }
-        // Cheap test first: most requests aren't this one.
         if !line.contains("\"ui\"") {
             return None;
         }
@@ -188,7 +146,6 @@ impl Chrome {
         Some(self.theme())
     }
 
-    /// The terminal's colors for the page, once, after it first speaks.
     fn theme(&mut self) -> Option<String> {
         if self.themed {
             return None;
@@ -218,7 +175,6 @@ impl Chrome {
             self.toast = (!toast.text.is_empty()).then(|| (toast.clone(), Instant::now()));
         }
         if ui != self.ui {
-            // Another layer, or its CSS shown or hidden, starts at the top.
             let card = |ui: &Ui| {
                 ui.card
                     .as_ref()
@@ -236,13 +192,11 @@ impl Chrome {
         self.colors = colors;
     }
 
-    /// Draw everything again, as after a resize.
     pub fn touch(&mut self) {
         self.changed = true;
         self.full = true;
     }
 
-    /// Whether the comment box has the keys.
     pub fn typing(&self) -> bool {
         self.editing.is_some()
     }
@@ -268,8 +222,6 @@ impl Chrome {
         match text.key(key) {
             Edit::Typed => Key::Taken,
             Edit::Save => {
-                // The page closes the box once it has kept the comment, or
-                // leaves it open with a message when it can't.
                 Key::Reply(json!({"design": {"note": {"text": text.text()}}}).to_string())
             }
             Edit::Cancel => {
@@ -279,7 +231,6 @@ impl Chrome {
         }
     }
 
-    /// Pasted text, which the comment box takes while it's open.
     pub fn paste(&mut self, pasted: &str) -> bool {
         let Some((_, text)) = self.editing.as_mut() else {
             return false;
@@ -289,7 +240,6 @@ impl Chrome {
         true
     }
 
-    /// Whether the panels need drawing: they changed, or a message ran out.
     pub fn due(&mut self) -> bool {
         if let Some((toast, at)) = &self.toast {
             let shown = if toast.bad { TOAST_BAD } else { TOAST };
@@ -301,8 +251,6 @@ impl Chrome {
         self.changed
     }
 
-    /// Rows above the status row that the panel covers, which the picture
-    /// leaves free.
     pub fn covers(&self, cols: u16, rows: u16) -> u16 {
         let lines = self.panel(cols, rows);
         u16::try_from(lines.len())
@@ -310,13 +258,10 @@ impl Chrome {
             .min(self.most_panel_rows(rows))
     }
 
-    /// Whether the panel shows the layer card, the one panel that scrolls.
     fn scrollable(&self) -> bool {
         !self.typing() && !self.ui.help && self.ui.card.is_some()
     }
 
-    /// Scrolls the layer card three lines when it's cut short. False when
-    /// there's nothing to scroll, so the key or wheel goes to the page.
     pub fn scroll_panel(&mut self, down: bool, cols: u16, rows: u16) -> bool {
         if !self.scrollable() {
             return false;
@@ -339,13 +284,9 @@ impl Chrome {
     }
 
     fn most_panel_rows(&self, rows: u16) -> u16 {
-        // The picture keeps at least a few rows, and half the pane at most
-        // goes to the panel.
         (rows.saturating_sub(TOP + BOTTOM) / 2).max(3)
     }
 
-    /// Draws the title row, the status row and the panel. Rows the panel
-    /// covered last time and doesn't now are cleared for the picture.
     pub fn draw(&mut self, out: &mut impl Write, cols: u16, rows: u16) -> io::Result<()> {
         if cols == 0 || rows < TOP + BOTTOM + 1 {
             return Ok(());
@@ -363,8 +304,6 @@ impl Chrome {
         let shown = usize::from(height);
         let hidden = panel.len().saturating_sub(shown);
         let lines: Vec<Line<'static>> = if hidden > 0 && self.scrollable() {
-            // The layer card scrolls from its heading down, with a line
-            // saying how much is below.
             self.scroll = self.scroll.min(hidden);
             let below = hidden - self.scroll;
             let mut lines: Vec<_> = panel.into_iter().skip(self.scroll).take(shown).collect();
@@ -377,13 +316,9 @@ impl Chrome {
             }
             lines
         } else {
-            // Cut short otherwise, the first lines go: the comment box and
-            // the keys keep their last lines, which hold the cursor.
             panel.into_iter().skip(hidden).collect()
         };
         Paragraph::new(lines).render(Rect::new(0, top, cols, height), &mut buffer);
-        // Rows the panel let go of are blanked; the picture covers them
-        // again on its next flush.
         let freed = self.covered.saturating_sub(height);
         self.covered = height;
         let drawn: Vec<u16> = if std::mem::take(&mut self.full) {
@@ -410,8 +345,6 @@ impl Chrome {
         Ok(())
     }
 
-    /// The design's name on the left; on the right, how many comments wait
-    /// to be sent, when some do.
     fn title_row(&self, cols: u16) -> Line<'static> {
         let ui = &self.ui;
         let dot = Style::new().fg(if ui.live { Color::Green } else { DIM });
@@ -441,7 +374,6 @@ impl Chrome {
         spread(left, right, cols)
     }
 
-    /// The keys for what's in front of the person, and the zoom.
     fn status_row(&self, cols: u16) -> Line<'static> {
         let hint = |text: &str| Span::styled(format!(" {text}"), Style::new().fg(DIM));
         let left = match &self.ui.banner {
@@ -473,8 +405,6 @@ impl Chrome {
         spread(vec![left], vec![zoom], cols)
     }
 
-    /// The panel's lines, top to bottom: a message, then the comment box,
-    /// the keys or the selected layer.
     fn panel(&self, cols: u16, rows: u16) -> Vec<Line<'static>> {
         let width = usize::from(cols);
         let mut lines = Vec::new();
@@ -493,8 +423,6 @@ impl Chrome {
                 format!(" {}", fit(&compose.on, width.saturating_sub(2))),
                 Style::new().fg(DIM),
             )));
-            // The box gets the rows the panel has left, so none of its
-            // lines, the cursor's included, is cut off the top.
             let room = usize::from(self.most_panel_rows(rows))
                 .saturating_sub(lines.len())
                 .clamp(1, BOX_LINES);
@@ -532,8 +460,6 @@ const HELP: [(&str, &str); 13] = [
     ("q", "close"),
 ];
 
-/// The selected layer: its name and size, then its properties on as few
-/// lines as fit, each showing its token where it has one.
 fn card_lines(card: &Card, width: usize) -> Vec<Line<'static>> {
     let mut head = vec![
         Span::styled(
@@ -569,8 +495,6 @@ fn card_lines(card: &Card, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-/// One property as `name value`: a swatch for a color, and the token in
-/// place of the value when one sets it.
 fn property(row: &CardRow) -> Vec<Span<'static>> {
     let mut spans = vec![Span::styled(
         format!("{} ", row.k.to_lowercase()),
@@ -586,8 +510,6 @@ fn property(row: &CardRow) -> Vec<Span<'static>> {
     spans
 }
 
-/// `items` side by side, three spaces apart, starting a new line when the
-/// next one doesn't fit in `width`.
 fn pack(items: Vec<Vec<Span<'static>>>, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mut line: Vec<Span<'static>> = Vec::new();
@@ -609,7 +531,6 @@ fn pack(items: Vec<Vec<Span<'static>>>, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-/// `left` and `right` on one line of `cols`, with the space between.
 fn spread(mut left: Vec<Span<'static>>, right: Vec<Span<'static>>, cols: u16) -> Line<'static> {
     let width =
         |spans: &[Span<'static>]| -> usize { spans.iter().map(|s| s.content.width()).sum() };
@@ -625,7 +546,6 @@ fn spread(mut left: Vec<Span<'static>>, right: Vec<Span<'static>>, cols: u16) ->
     Line::from(left)
 }
 
-/// The comment box's text, with the cursor drawn as a reversed cell.
 fn box_lines(text: &TextBox, width: usize, rows: usize) -> Vec<Line<'static>> {
     text.lines(width, rows)
         .into_iter()
@@ -637,7 +557,6 @@ fn box_lines(text: &TextBox, width: usize, rows: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// `text` on one line of at most `width` columns, cut with … at the end.
 fn fit(text: &str, width: usize) -> String {
     let text = text.replace(['\n', '\t'], " ");
     if text.width() <= width {
@@ -654,8 +573,6 @@ fn fit(text: &str, width: usize) -> String {
     out
 }
 
-/// `text` broken into lines of at most `width` columns, at spaces where it
-/// can be.
 fn textwrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
@@ -671,8 +588,6 @@ fn textwrap(text: &str, width: usize) -> Vec<String> {
             }
             line.push_str(word);
             while line.width() > width {
-                // The longest start that fits, and at least one character,
-                // so a word wider than the line always moves on.
                 let mut used = 0;
                 let mut end = 0;
                 for (at, c) in line.char_indices() {
@@ -692,8 +607,6 @@ fn textwrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The color in a computed CSS color, `rgb(…)` or `rgba(…)`, when it's
-/// opaque enough to show.
 fn css_rgb(color: &str) -> Option<Rgb> {
     let inner = color
         .trim()
@@ -758,7 +671,6 @@ mod tests {
             panic!("enter saves");
         };
         assert_eq!(reply, r#"{"design":{"note":{"text":"hi there"}}}"#);
-        // The page saying the same box is open keeps what was typed.
         ui(
             &mut chrome,
             json!({"compose": {"id": 1, "on": "On Bio", "text": ""}}),
@@ -846,7 +758,6 @@ mod tests {
         assert!(last.contains("a59:"), "the last declaration can be reached");
         assert!(!last.contains("more"));
         assert!(chrome.scroll_panel(false, 80, 40));
-        // Another layer starts at the top again.
         ui(&mut chrome, json!({"card": {"title": "Name", "css": []}}));
         assert_eq!(chrome.scroll, 0);
     }

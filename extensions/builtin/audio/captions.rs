@@ -1,9 +1,3 @@
-//! Live captions for the audio player. On macOS a helper (src/captions.swift)
-//! transcribes the file on the device with Apple's SpeechTranscriber, faster
-//! than it plays, and prints each phrase with the time of every word. The
-//! player shows the phrase being heard and marks the word being said.
-//! Elsewhere there are no captions, and the player says why.
-
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -13,7 +7,6 @@ pub struct Word {
     pub text: String,
 }
 
-/// Words heard together, as the transcriber hands them over.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Phrase {
     pub words: Vec<Word>,
@@ -29,31 +22,21 @@ impl Phrase {
     }
 }
 
-/// How the transcription is going.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
-    /// Reading the file; phrases arrive as they're heard.
     Listening,
-    /// Fetching the speech model for the language first.
     Preparing(String),
-    /// Every phrase is in.
     Done,
-    /// There are no captions, and why.
     Off(String),
 }
 
-/// The phrase being heard and how far into it the speaker is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Now {
     pub phrase: Phrase,
-    /// The word being said; `None` in a pause.
     pub word: Option<usize>,
-    /// The last word that has started, which a pause keeps on screen;
-    /// `None` before the first.
     pub reached: Option<usize>,
 }
 
-/// One line the helper prints.
 #[derive(Debug, PartialEq, serde::Deserialize)]
 #[serde(untagged)]
 enum Line {
@@ -62,7 +45,6 @@ enum Line {
     Error { error: String },
 }
 
-/// How long a phrase stays up after its last word, and shows before its first.
 const LINGER: f64 = 1.6;
 const LEAD: f64 = 0.25;
 
@@ -76,7 +58,6 @@ impl Heard {
     fn take(&mut self, line: &str) {
         match serde_json::from_str::<Line>(line) {
             Ok(Line::Phrase(phrase)) if !phrase.words.is_empty() => {
-                // Phrases come in order; keep them sorted all the same.
                 let at = self
                     .phrases
                     .partition_point(|p| p.start() <= phrase.start());
@@ -101,7 +82,6 @@ impl Heard {
             return None;
         }
         let reached = phrase.words.iter().rposition(|w| w.start <= seconds);
-        // In a pause, or past the last word, nothing is being said.
         let word = reached.filter(|&i| seconds <= phrase.words[i].end + 0.15);
         Some(Now {
             phrase: phrase.clone(),
@@ -121,7 +101,6 @@ pub struct Captions {
 const HELPER: &[u8] = leaf_assets::CAPTIONS_HOST;
 
 impl Captions {
-    /// Starts transcribing the file at `path`.
     #[cfg(target_os = "macos")]
     pub fn start(path: &std::path::Path) -> Captions {
         use std::io::BufRead;
@@ -209,12 +188,10 @@ impl Captions {
             .unwrap_or(Status::Listening)
     }
 
-    /// What's being said `seconds` into the track, if anything.
     pub fn at(&self, seconds: f64) -> Option<Now> {
         self.heard.lock().ok()?.at(seconds)
     }
 
-    /// Whether any phrase has been heard yet.
     pub fn any(&self) -> bool {
         self.heard.lock().is_ok_and(|h| !h.phrases.is_empty())
     }

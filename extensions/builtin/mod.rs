@@ -1,5 +1,3 @@
-//! The first-party registry. Only these providers can claim commands and open files automatically.
-
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -123,11 +121,6 @@ impl Feature {
         }
     }
 
-    /// Whether `args`, as dispatched to this feature, open something a
-    /// terminal may start again after it restarts (see `resume`). A feature
-    /// resumes by default. It opts out commands an agent waits on, which
-    /// would come back without the agent, and commands that change
-    /// something, which shouldn't run twice.
     pub fn resumes(self, args: &[String]) -> bool {
         let command = args.first().map(String::as_str);
         let sub = args.get(1).map(String::as_str);

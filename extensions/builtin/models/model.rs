@@ -1,7 +1,3 @@
-//! Opens local models in Rex or a Kitty graphics terminal. SceneKit and Model I/O read
-//! their own formats directly. Assimp imports the rest, and supplies meshes
-//! directly to the software renderer on Linux.
-
 use std::path::Path;
 
 #[path = "formats.rs"]
@@ -102,8 +98,6 @@ pub(crate) fn import(
             ]));
             triangles > 0 && metadata.len() == 84 + triangles * 50
         });
-    // Binary STL has no magic string. Supply the suffix Assimp uses to
-    // select the importer, without copying or renaming the original.
     let temp;
     let alias;
     let file = if binary_stl {
@@ -224,8 +218,6 @@ mod mac {
                 return Err(unreadable.into());
             }
         }
-        // The Collada exporter can also write textures. Keep them next to
-        // the converted scene until the viewer closes.
         let converted = tempfile::Builder::new()
             .prefix("leaf-model-")
             .tempdir()

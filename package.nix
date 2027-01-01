@@ -32,7 +32,6 @@ rustPlatform.buildRustPackage (finalAttrs: {
     installShellFiles
     cmake
   ]
-  # build.rs compiles the native pane helpers with `xcrun swiftc`.
   ++ lib.optionals stdenv.hostPlatform.isDarwin [ swiftPackages.swift ];
 
   dontUseCmakeConfigure = true;
@@ -42,7 +41,6 @@ rustPlatform.buildRustPackage (finalAttrs: {
     sqlite
   ]
   ++ lib.optionals stdenv.hostPlatform.isLinux [ alsa-lib zlib ]
-  # The audio captions helper needs the macOS 26 SDK (SpeechAnalyzer).
   ++ lib.optionals stdenv.hostPlatform.isDarwin [ apple-sdk_26 ];
 
   postInstall = ''
@@ -51,7 +49,6 @@ rustPlatform.buildRustPackage (finalAttrs: {
         --fish completions/leaf.fish \
         --zsh completions/_leaf      \
         --nushell completions/leaf.nu
-    # The pinned nixpkgs predates installShellCompletion --powershell.
     install -Dm644 completions/leaf.ps1 $out/share/powershell/${program}.Completion.ps1
     install -Dm644 LICENSE.assimp $out/share/doc/leaf/LICENSE.assimp
   '';

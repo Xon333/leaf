@@ -1,8 +1,3 @@
-//! Lists for Rex's own command palette. Rex 17 and later can ask a question
-//! in the palette from a Lua action (`rex.ui.pick`), so the plugin shows
-//! leaf's pickers there instead of in a terminal popover. leaf prints the
-//! rows as JSON; the plugin asks, then acts on the id that comes back.
-
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -12,41 +7,32 @@ use crate::agent::Installed;
 use crate::edge::Voice;
 use crate::picker::{self, Entry};
 
-/// Rex shows at most this many rows in one question.
 const MOST: usize = 2000;
-/// Recent documents listed above the folder.
 const RECENT: usize = 8;
 
-/// One row of a `rex.ui.pick` question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Item {
     pub id: String,
     pub title: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub subtitle: String,
-    /// One of Rex's icon names; any other is dropped with a warning.
     #[serde(skip_serializing_if = "str::is_empty")]
     pub icon: &'static str,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub detail: String,
 }
 
-/// What a path typed or picked in the document picker turned out to be.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Listing {
-    /// A folder to browse. Ids are `dir:<path>` to go in, `open:<target>` to read.
     Folder {
         dir: String,
         title: String,
         items: Vec<Item>,
     },
-    /// A file to read as it is.
     Document { target: String },
 }
 
-/// What `path` holds: its folders and documents, after the recent documents
-/// when `recent` is given.
 pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listing, String> {
     let expanded = picker::expand(path.trim());
     let dir = std::fs::canonicalize(&expanded).map_err(|e| {
@@ -57,7 +43,6 @@ pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listi
     })?;
     #[cfg(windows)]
     let dir = plain(dir);
-    // Rex ids are text, so a path that isn't UTF-8 couldn't come back intact.
     let Some(shown_dir) = dir.to_str().map(str::to_owned) else {
         return Err(format!(
             "{} has a name that isn't UTF-8, which Rex's palette can't pass back. Open it with leaf open in a terminal.",
@@ -74,8 +59,6 @@ pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listi
         if items.len() == RECENT {
             break;
         }
-        // Recents are kept under the canonical name, which starts with `\\?\`
-        // on Windows. The folder's rows don't, so a file would show twice.
         #[cfg(windows)]
         let target = &plain(target.into()).to_string_lossy().into_owned();
         if (!picker::is_link(target) && !Path::new(target).is_file())
@@ -132,8 +115,6 @@ pub fn documents(path: &str, recent: Option<&[(String, usize)]>) -> Result<Listi
     })
 }
 
-/// `path` without the `\\?\` that canonicalize puts before a drive on
-/// Windows, so the palette shows `C:\Users` and a `/` joined to it works.
 #[cfg(windows)]
 fn plain(path: std::path::PathBuf) -> std::path::PathBuf {
     match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
@@ -142,8 +123,6 @@ fn plain(path: std::path::PathBuf) -> std::path::PathBuf {
     }
 }
 
-/// A folder or document row; `None` for a path that isn't UTF-8, since the
-/// id Rex sends back couldn't name it.
 fn row(kind: &str, path: &Path, icon: &'static str) -> Option<Item> {
     let text = path.to_str()?;
     Some(Item {
@@ -159,7 +138,6 @@ fn row(kind: &str, path: &Path, icon: &'static str) -> Option<Item> {
     })
 }
 
-/// The voices, the one reading now first. Ids are voice names.
 pub fn voices(voices: &[Voice], current: &str) -> Vec<Item> {
     let mut items: Vec<Item> = voices
         .iter()
@@ -183,10 +161,8 @@ pub fn voices(voices: &[Voice], current: &str) -> Vec<Item> {
     items
 }
 
-/// The id of the "Any agent pane" row, which clears the default.
 pub const ANY_AGENT: &str = "any";
 
-/// Any agent pane, then each installed agent. Ids are `any` or agent names.
 pub fn agents(installed: &[Installed], current: Option<&str>) -> Vec<Item> {
     let mark = |picked: bool| if picked { "current" } else { "" }.to_owned();
     std::iter::once(Item {
@@ -212,7 +188,6 @@ pub fn agents(installed: &[Installed], current: Option<&str>) -> Vec<Item> {
     .collect()
 }
 
-/// Installed simulators, with booted devices first.
 pub fn simulators(devices: &[crate::simulator::Device]) -> Vec<Item> {
     devices
         .iter()

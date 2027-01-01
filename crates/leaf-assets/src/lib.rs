@@ -1,5 +1,3 @@
-//! Embedded build artifacts: compressed bundled scripts and macOS native pane helpers.
-
 pub const TARGET: &str = env!("LEAF_TARGET");
 pub const RELEASE_KEY: &str = concat!(env!("CARGO_PKG_VERSION"), "/", env!("LEAF_TARGET"));
 

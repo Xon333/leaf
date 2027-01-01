@@ -1,13 +1,3 @@
-// The iPhone Duo's hinge, from inside its simulator. Runs in the simulated
-// iOS (`simctl spawn`) and reads one hinge angle in degrees per line on
-// stdin: 0 folded shut, 180 open flat.
-//
-// iOS learns the hinge angle from locationd, which listens for vendor-defined
-// HID events on usage page 0xff61, usage 0x5b: a serialized dictionary naming
-// the control that moved. Xcode's Device Hub sends the same dictionary through
-// CoreDevice to dtuhidd, which posts it from a HID virtual service; this posts
-// it from its own. Built for the iOS Simulator by build.rs.
-
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #include <dlfcn.h>
@@ -19,7 +9,6 @@ extern CFDataRef IOCFSerialize(CFTypeRef object, uint32_t options);
 static const uint32_t kSerializeToBinary = 1;
 static const uint16_t kAVPUsagePage = 0xff61, kAVPUsage = 0x5b;
 
-/// Answers HID's questions about the service: what it is and what it sends.
 @interface LeafHingeService : NSObject
 @end
 
@@ -49,7 +38,6 @@ static void send(double degrees) {
         @"type": @"range",
         @"value": @(MAX(0, MIN(180, degrees))),
     };
-    // Kept alive to the end: HID reads `data.bytes` after its last mention.
     __attribute__((objc_precise_lifetime)) NSData *data =
         CFBridgingRelease(IOCFSerialize((__bridge CFTypeRef)control, kSerializeToBinary));
     if (data == nil) {
@@ -81,7 +69,6 @@ int main(void) {
                 double degrees = atof(line);
                 dispatch_async(dispatch_get_main_queue(), ^{ send(degrees); });
             }
-            // The pane closed: stop with it.
             dispatch_async(dispatch_get_main_queue(), ^{ exit(0); });
         });
         dispatch_main();

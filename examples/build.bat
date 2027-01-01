@@ -1,5 +1,4 @@
 @echo off
-REM Builds the project and copies the output.
 setlocal enabledelayedexpansion
 
 set CONFIG=Release

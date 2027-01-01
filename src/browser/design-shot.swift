@@ -1,7 +1,3 @@
-// `leaf design shot`: renders the design canvas page off screen and saves a
-// PNG. The page (src/design/canvas.html, with the design built in) posts
-// `{shot: {width, height}}` once fonts and pictures have settled; the view is
-// sized to that, drawn, and saved to LEAF_DESIGN_SHOT.
 import AppKit
 import WebKit
 
@@ -21,15 +17,10 @@ final class DesignShot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         super.init()
         configuration.userContentController.add(self, name: "leafDesign")
         web.navigationDelegate = self
-        // An off-screen window counts as hidden, and WebKit stops drawing
-        // and animation frames for it. The switch is private API, looked up
-        // by name, as `Surface` does.
         let occlusion = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
         if web.responds(to: occlusion) { web.perform(occlusion, with: false) }
         window.contentView = web
         window.orderFrontRegardless()
-        // Pictures beside the design are read from anywhere on disk. The page
-        // never runs a design's scripts.
         web.loadFileURL(page, allowingReadAccessTo: URL(fileURLWithPath: "/"))
     }
 
@@ -83,8 +74,6 @@ final class DesignShot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             DesignShot.fail("leaf: the \(name) has nothing to draw: it measures less than 1 pixel on a side. No picture was saved. Give the artboard a `height`, or add content to it.")
         }
         taken = true
-        // WebKit can't draw a bigger picture in one piece; a cropped one
-        // would pass for the whole artboard.
         let limit: CGFloat = 16000
         if width > limit || height > limit {
             DesignShot.fail("leaf: the artboard is \(Int(width))x\(Int(height)) pixels, and `leaf design shot` saves up to \(Int(limit)) pixels on a side. No picture was saved. Make the artboard smaller, or split it into several.")
@@ -92,9 +81,6 @@ final class DesignShot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let size = NSSize(width: width, height: height)
         window.setContentSize(size)
         web.frame = NSRect(origin: .zero, size: size)
-        // Artboards sized by the viewport move and grow when it does. Once the
-        // page has the new size, it puts the camera back on its artboard,
-        // measures it again, and gets a turn to draw.
         let settle = """
             const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
             await frames();
@@ -108,8 +94,6 @@ final class DesignShot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             if case .success(let value) = result { measured = value as? [String: Any] }
             let nowWidth = (measured?["width"] as? NSNumber).map { CGFloat(truncating: $0) }
             let nowHeight = (measured?["height"] as? NSNumber).map { CGFloat(truncating: $0) }
-            // An artboard's picture is right only if the artboard still
-            // measures the size the window took. A canvas shot has no anchor.
             if let artboard, nowWidth == nil || nowHeight == nil {
                 DesignShot.fail("leaf: the canvas couldn't measure artboard \"\(artboard)\" again after resizing to it, so the picture could be cut off. No picture was saved. Run `leaf design check` on the file, then try again.")
             }

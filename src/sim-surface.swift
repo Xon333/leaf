@@ -1,5 +1,3 @@
-// SceneKit renders the phone straight into a Metal render target. The terminal
-// owns focus and placement, and the simulator window is never ordered onscreen.
 import AppKit
 import Metal
 import SceneKit
@@ -25,7 +23,7 @@ final class SimSurface {
     private var rendering = false
     private var sending = 0
     private var resizeGeneration: UInt64 = 0
-    private var lastFrame: (generation: UInt64, bytes: Data)?  // Only on packing.
+    private var lastFrame: (generation: UInt64, bytes: Data)?
     private var pressed: ToolButton?
     private weak var hovered: ToolButton?
     private var lastClick: (CGPoint, TimeInterval)?
@@ -98,8 +96,6 @@ final class SimSurface {
     private func capture() {
         let now = CACurrentMediaTime()
         guard !closing, !rendering, sending < 2, width > 0, height > 0, now >= nextCapture else { return }
-        // Poll a settled screen at 30 Hz. Paint at the full cadence as soon
-        // as its pixels change, including animation started inside the app.
         nextCapture = now - lastChange > 0.25 ? now + 1.0 / 30.0 : 0
         let sceneHeight = max(1, Int((simulator.phoneView.bounds.height * scale).rounded()))
         if target?.width != width || target?.height != sceneHeight {
@@ -115,7 +111,6 @@ final class SimSurface {
         let background = simulator.root.layer?.backgroundColor?.converted(to: space, intent: .defaultIntent, options: nil)
             ?? NSColor.darkGray.cgColor
         let rgb = NSColor(cgColor: background)?.usingColorSpace(.sRGB) ?? .darkGray
-        // SceneKit expects a linear clear color for an sRGB render target.
         let linear = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
         target.pass.colorAttachments[0].clearColor = MTLClearColorMake(linear[0], linear[1], linear[2], 1)
         if renderer.scene != nil {
@@ -143,8 +138,6 @@ final class SimSurface {
             self.packing.async {
                 let frame = rendered ? self.pack(target, width: width, height: height, scale: scale,
                                                  background: background, layers: layers) : nil
-                // The GPU buffer is now free for the next render. The packed
-                // frame can be written while Metal draws it.
                 DispatchQueue.main.async { self.rendering = false }
                 guard let frame else { return self.sent() }
                 if let lastFrame = self.lastFrame, lastFrame.generation == generation, lastFrame.bytes == frame {
@@ -214,8 +207,6 @@ final class SimSurface {
             let w = number("width"), h = number("height"), s = number("scale")
             guard w >= 1, h >= 1, w <= 8192, h <= 8192,
                   w * h <= 6144 * 3456, s > 0 else { return }
-            // Leaf can have cleared the terminal even if two resizes bring
-            // us back to the last frame before another capture completes.
             resizeGeneration &+= 1
             simulator.cancelDrag()
             width = Int(w)

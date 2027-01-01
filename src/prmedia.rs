@@ -1,9 +1,3 @@
-//! Pictures in a pull request's description, drawn the way the reader draws
-//! figures: straight onto the screen with the Kitty graphics protocol. Images
-//! show as they are; a video shows its first frame (taken with ffmpeg when
-//! it's installed) under a play button, and a click opens it. A terminal
-//! without Kitty graphics keeps a one-line placeholder for each.
-
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -24,29 +18,18 @@ use crate::render::Figure;
 use crate::video::{self, PlayFailed, Playback};
 
 const USER_AGENT: &str = "Mozilla/5.0 (leaf reader)";
-/// An image larger than this is left as a placeholder rather than held in memory.
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const UNPLAYABLE: &str = "The video couldn't be played: it didn't load, or ffmpeg can't read it. Click it to try again, or press o to open the pull request in the browser.";
-/// Frames kept of one GIF; the rest are left out of the loop.
 const MAX_GIF_FRAMES: usize = 600;
-/// Bytes of decoded frames kept of one GIF.
 const MAX_GIF_BYTES: usize = 192 * 1024 * 1024;
-/// Bytes of decoded GIF frames one gallery holds at once, across all its GIFs.
 const GALLERY_GIF_BYTES: usize = 512 * 1024 * 1024;
-/// How often the screen is drawn while a video starts or plays.
 const VIDEO_REDRAW: Duration = Duration::from_millis(30);
-/// How long the signed upload links in a rendered body are trusted; GitHub's
-/// last about five minutes.
 pub const SIGNED_LINKS_LAST: Duration = Duration::from_secs(4 * 60);
-/// A GIF frame asking for less than this shows for `GIF_DEFAULT_DELAY`, as browsers do.
 const GIF_MIN_DELAY: Duration = Duration::from_millis(20);
 const GIF_DEFAULT_DELAY: Duration = Duration::from_millis(100);
-/// How long the loading ring takes per step, of `RING_STEPS` a turn.
 const RING_STEP: Duration = Duration::from_millis(80);
 const RING_STEPS: u64 = 12;
-/// An SVG's longer side is drawn at most this many pixels.
 pub(crate) const MAX_SVG_SIDE: f32 = 4096.0;
-/// The card a video gets when no frame of it can be taken.
 const CARD: (u32, u32) = (640, 360);
 
 static IMG: LazyLock<Regex> =
@@ -56,13 +39,10 @@ static VIDEO: LazyLock<Regex> =
 static ATTR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(src|alt|width|height)\s*=\s*["']([^"']*)["']"#).expect("pattern is valid")
 });
-/// A link on a line of its own to an upload or a video file: GitHub shows these as players.
-/// An upload's id: the UUID in both its github.com link and its signed link.
 static UPLOAD_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         .expect("pattern is valid")
 });
-/// A signed link to an upload in a private repository, as the rendered body has it.
 static SIGNED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"https://private-user-images\.githubusercontent\.com/[^"'\s<>()]+"#)
         .expect("pattern is valid")
@@ -74,10 +54,8 @@ static BARE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("pattern is valid")
 });
 
-/// A description ready for layout: every image and video is a markdown image.
 pub struct Prepared {
     pub markdown: String,
-    /// Sizes the HTML gave (`width`, `height`), so space is held before the pixels arrive.
     pub hints: HashMap<String, (u32, u32)>,
     pub videos: HashSet<String>,
 }
@@ -93,8 +71,6 @@ fn figure(alt: &str, src: &str) -> String {
     format!("\n\n![{alt}]({})\n\n", src.replace(' ', "%20"))
 }
 
-/// A signed upload link, as a quoted reply copies it, expires within minutes;
-/// the upload's own github.com link signs a fresh one each time it's fetched.
 fn lasting(signed: &str) -> String {
     match UPLOAD_ID.find(signed) {
         Some(id) => format!("https://github.com/user-attachments/assets/{}", id.as_str()),
@@ -121,9 +97,6 @@ fn is_table_rule(line: &str) -> bool {
         && line.chars().all(|c| matches!(c, '|' | ':' | '-' | ' '))
 }
 
-/// Pictures can't sit in a table's cells, so rows that hold them come out of
-/// the table: each picture stacks under its column's heading ("Before",
-/// "After"). Rows of plain text stay a table.
 fn untable(body: &str) -> String {
     let lines: Vec<&str> = body.lines().collect();
     let is_row = |line: &str| line.trim_start().starts_with('|');
@@ -171,7 +144,6 @@ pub fn prepare(body: &str) -> Prepared {
     let mut hints = HashMap::new();
     let mut videos = HashSet::new();
     let body = untable(body);
-    // In tags, Markdown images and plain links alike.
     let body = SIGNED.replace_all(&body, |c: &Captures| lasting(&c[0]));
     let text = VIDEO.replace_all(&body, |c: &Captures| {
         let found = attrs(&c[0]);
@@ -205,18 +177,14 @@ pub fn prepare(body: &str) -> Prepared {
     }
 }
 
-/// What a link turned out to be, ready to draw.
 enum Slot {
     Loading,
     Image(RgbaImage),
-    /// A GIF with more than one frame, which plays on its own and loops.
     Animation(Animation),
-    /// A frame of the video under a play button, or a card with one.
     Video(RgbaImage),
     Failed,
 }
 
-/// A video started in place: its link being signed, then playing.
 enum Play {
     Signing {
         rx: Receiver<String>,
@@ -225,15 +193,12 @@ enum Play {
     Running(Playback),
 }
 
-/// An animated GIF's frames and how long each shows.
 struct Animation {
     frames: Vec<(RgbaImage, Duration)>,
     length: Duration,
-    /// The frames' bytes, taken from the gallery's GIF budget until dropped.
     _held: Held,
 }
 
-/// Bytes taken from a shared budget, given back when dropped.
 struct Held {
     bytes: usize,
     budget: Arc<AtomicUsize>,
@@ -247,7 +212,6 @@ impl Held {
         }
     }
 
-    /// Takes `bytes` more when the budget has them.
     fn take(&mut self, bytes: usize) -> bool {
         let taken = self
             .budget
@@ -269,7 +233,6 @@ impl Drop for Held {
 }
 
 impl Animation {
-    /// `None` unless there are at least two frames to play.
     fn new(frames: Vec<(RgbaImage, Duration)>, held: Held) -> Option<Self> {
         if frames.len() < 2 {
             return None;
@@ -282,7 +245,6 @@ impl Animation {
         })
     }
 
-    /// The frame showing `elapsed` into the loop, its index, and how long it shows on.
     fn at(&self, elapsed: Duration) -> (usize, &RgbaImage, Duration) {
         let mut into = elapsed.as_millis() % self.length.as_millis().max(1);
         for (index, (frame, delay)) in self.frames.iter().enumerate() {
@@ -300,7 +262,6 @@ impl Animation {
     }
 }
 
-/// What's known of one figure, for what to show in its place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
     Loading,
@@ -315,8 +276,6 @@ struct Upload {
     cols: u16,
     from: u16,
     to: u16,
-    /// What is drawn: 0 for a still picture, else a video frame, a GIF frame
-    /// or a step of the loading ring.
     frame: Frame,
 }
 
@@ -325,40 +284,27 @@ enum Frame {
     Still,
     Video(u64),
     Gif(usize),
-    /// The poster under a loading ring, at this step of its turn.
     Buffering(u64),
 }
 
-/// The description's media, and what of it the terminal holds.
 pub struct Gallery {
-    /// `None` when the terminal can't show Kitty graphics, or runs in tmux.
     kitty: Option<Kitty>,
-    /// A cell's size in pixels.
     cell: (u16, u16),
     slots: HashMap<String, Slot>,
     hints: HashMap<String, (u32, u32)>,
     videos: HashSet<String>,
-    /// Signed links to uploads, by upload id, from the rendered body, and when
-    /// they were taken: they expire after `SIGNED_LINKS_LAST`.
     signed: HashMap<String, (String, Instant)>,
-    /// The fetch each figure is waiting on; a result from any other is stale.
     requests: HashMap<String, u64>,
     next_request: u64,
-    /// Bytes of GIF frames the gallery may still decode, shared by its fetches.
     gif_budget: Arc<AtomicUsize>,
     tx: Sender<(String, u64, Slot)>,
     rx: Receiver<(String, u64, Slot)>,
     uploads: HashMap<Upload, kitty::Image>,
     used: HashSet<Upload>,
     placements: Vec<(kitty::Image, Rect)>,
-    /// The video playing in place, and its link.
     playing: Option<(String, Play)>,
-    /// When the gallery was made: GIFs and the loading ring run on this clock.
     epoch: Instant,
-    /// When something placed last frame changes next (a GIF's frame, the
-    /// loading ring's step), so the screen is redrawn then and not sooner.
     next_change: Option<Duration>,
-    /// Bumped when media arrives or a video starts or stops, so layouts and labels are redone.
     pub generation: u64,
 }
 
@@ -387,16 +333,12 @@ impl Gallery {
         }
     }
 
-    /// Plays a video in its figure, `width` pixels across.
-    /// The loading ring shows at once, while the link is signed and the
-    /// first frame arrives; signing goes over the network, so it's done aside.
     pub fn play(&mut self, href: &str, width: u32) -> Result<(), PlayFailed> {
         let native = match self.slots.get(href) {
             Some(Slot::Video(poster)) => poster.dimensions(),
             _ => CARD,
         };
         self.stop();
-        // Known now, so the caller can open the browser instead.
         if !video::has_ffmpeg() {
             return Err(PlayFailed::NoFfmpeg);
         }
@@ -417,7 +359,6 @@ impl Gallery {
         Ok(())
     }
 
-    /// Stops the video playing, leaving its poster.
     pub fn stop(&mut self) {
         if self.playing.take().is_some() {
             self.generation += 1;
@@ -432,11 +373,7 @@ impl Gallery {
         self.playing.is_some()
     }
 
-    /// How soon the screen should be drawn again for what's moving on it: a
-    /// playing video's next frame, a GIF's next frame, or the loading ring's
-    /// next step. `None` when nothing on screen moves.
     pub fn next_redraw(&self) -> Option<Duration> {
-        // A video starting or playing is polled often, for its link and its frames.
         let video = self.playing.is_some().then_some(VIDEO_REDRAW);
         match (video, self.next_change) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -444,7 +381,6 @@ impl Gallery {
         }
     }
 
-    /// Whether the video at `href` was started and has no frame to show yet.
     pub fn is_buffering(&self, href: &str) -> bool {
         match &self.playing {
             Some((at, play)) if at == href => match play {
@@ -455,8 +391,6 @@ impl Gallery {
         }
     }
 
-    /// Takes the playing video's newest frame, and stops it when it has
-    /// ended. Says why when it ended before showing anything.
     pub fn tick(&mut self) -> Option<String> {
         let Some((_, play)) = &mut self.playing else {
             return None;
@@ -481,7 +415,6 @@ impl Gallery {
         let Play::Running(playback) = play else {
             return None;
         };
-        // The first frame turns the loading ring into the video, and its label too.
         if playback.poll() && playback.frame == 1 {
             self.generation += 1;
         }
@@ -493,7 +426,6 @@ impl Gallery {
         never_played.then(|| UNPLAYABLE.to_owned())
     }
 
-    /// Asks the terminal what it can draw. Call it once the terminal is in raw mode.
     pub fn detect() -> Self {
         let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
         let kitty = picker.protocol_type() == ProtocolType::Kitty && !picker.tmux_detected();
@@ -501,18 +433,15 @@ impl Gallery {
         Gallery::new(kitty, (font.width.max(1), font.height.max(1)))
     }
 
-    /// A gallery that draws nothing, for a terminal not asked yet.
     pub fn plain() -> Self {
         Gallery::new(false, (8, 16))
     }
 
-    /// A gallery that draws, as a terminal with Kitty graphics has it.
     #[cfg(test)]
     pub fn drawing() -> Self {
         Gallery::new(true, (8, 16))
     }
 
-    /// Whether images are drawn; without Kitty graphics they're placeholders.
     pub fn shows_media(&self) -> bool {
         self.kitty.is_some()
     }
@@ -521,10 +450,6 @@ impl Gallery {
         self.cell
     }
 
-    /// Takes the cell size from the window's pixel size, which follows the
-    /// pane: the size asked for at startup can be a placeholder a split
-    /// answers before its window lays it out. `true` when the size changed,
-    /// so figures are laid out and drawn again.
     pub fn observe(&mut self, window: &crossterm::terminal::WindowSize) -> bool {
         let cell = window
             .width
@@ -536,7 +461,6 @@ impl Gallery {
                 self.cell = cell;
                 true
             }
-            // A terminal that reports no pixel size keeps the size it answered.
             Some(_) | None => false,
         }
     }
@@ -547,7 +471,6 @@ impl Gallery {
         self.videos.extend(prepared.videos.iter().cloned());
     }
 
-    /// The size to hold for a figure: what the HTML asked for, else the pixels' own.
     pub fn size(&self, href: &str) -> Option<(u32, u32)> {
         if let Some(size) = self.hints.get(href) {
             return Some(*size);
@@ -572,9 +495,6 @@ impl Gallery {
         self.videos.contains(href) || self.shown(href) == Shown::Video
     }
 
-    /// Takes the rendered body's signed links. An upload that failed, or is
-    /// still loading on an older link, is fetched again with the new one (the
-    /// older fetch's result is dropped), so a reload recovers expired links.
     pub fn sign(&mut self, links: &HashMap<String, String>) {
         let now = Instant::now();
         let mut changed = Vec::new();
@@ -604,7 +524,6 @@ impl Gallery {
         self.generation += 1;
     }
 
-    /// The rendered body's signed link for a github.com upload, while it's fresh.
     fn presigned(&self, href: &str) -> Option<String> {
         if !href.starts_with("https://github.com/") {
             return None;
@@ -616,8 +535,6 @@ impl Gallery {
             .map(|(link, _)| link.clone())
     }
 
-    /// Takes pixels drawn here rather than fetched, such as a diagram, to show
-    /// as `href`. Whatever was shown as `href` before is dropped.
     pub fn hold(&mut self, href: &str, pixels: RgbaImage) {
         if self.kitty.is_none() {
             return;
@@ -626,7 +543,6 @@ impl Gallery {
         self.slots.insert(href.to_owned(), Slot::Image(pixels));
     }
 
-    /// Lets go of what `href` shows: its pixels, and its uploads to the terminal.
     pub fn release(&mut self, href: &str) {
         let Some(kitty) = &mut self.kitty else { return };
         self.uploads.retain(|key, image| {
@@ -640,7 +556,6 @@ impl Gallery {
         self.slots.remove(href);
     }
 
-    /// Starts fetching a figure the first time it's asked for.
     pub fn want(&mut self, href: &str) {
         if self.kitty.is_none() || self.slots.contains_key(href) {
             return;
@@ -657,8 +572,6 @@ impl Gallery {
         });
     }
 
-    /// Takes in media that arrived; `true` when any did. A result from a
-    /// fetch that was since replaced is dropped.
     pub fn receive(&mut self) -> bool {
         let mut any = false;
         while let Ok((href, request, slot)) = self.rx.try_recv() {
@@ -679,20 +592,15 @@ impl Gallery {
         self.slots.values().any(|s| matches!(s, Slot::Loading))
     }
 
-    /// Starts a frame's placements.
     pub fn begin(&mut self) {
         self.placements.clear();
         self.used.clear();
         self.next_change = None;
     }
 
-    /// Places the part of `figure` that's on screen. `area` is where the body
-    /// is drawn, showing its rows from `scroll`.
     pub fn place(&mut self, figure: &Figure, area: Rect, scroll: usize) {
         let Some(kitty) = &mut self.kitty else { return };
         let elapsed = self.epoch.elapsed();
-        // A playing video shows its newest frame over the poster, and its
-        // poster under a loading ring until the first frame comes.
         let playing = self
             .playing
             .as_ref()
@@ -703,8 +611,6 @@ impl Gallery {
                 }
                 Play::Signing { .. } => None,
             });
-        // The pixels to show, and which frame they are; the loading ring is
-        // drawn only when its step isn't uploaded already.
         let (source, frame) = match (playing, self.slots.get(&figure.href)) {
             (Some(Some((pixels, frame))), _) => (pixels, Frame::Video(frame)),
             (Some(None), Some(Slot::Video(poster))) => {
@@ -744,13 +650,11 @@ impl Gallery {
                 Frame::Still | Frame::Video(_) | Frame::Gif(_) => Cow::Borrowed(source),
             };
             let pixels = pixels.as_ref();
-            // Only the rows on screen are sent: a placement can't clip an image's top.
             let (w, h) = pixels.dimensions();
             let rows = u32::from(figure.rows.max(1));
             let y0 = h * u32::from(from) / rows;
             let y1 = (h * u32::from(to) / rows).max(y0 + 1).min(h);
             let slice = image::imageops::crop_imm(pixels, 0, y0, w, y1 - y0);
-            // Placements never scale up, so the slice is sized to fill its cells first.
             let (cw, ch) = (f32::from(self.cell.0), f32::from(self.cell.1));
             let (box_w, box_h) = (f32::from(figure.cols) * cw, f32::from(to - from) * ch);
             let scale = (box_w / slice.width() as f32).min(box_h / slice.height() as f32);
@@ -775,7 +679,6 @@ impl Gallery {
         let x = area.x + figure.x + figure.cols.saturating_sub(image.cols) / 2;
         let visible = to - from;
         let start = area.y + (top + from as usize - scroll) as u16;
-        // A figure cut off at the top sits against the bottom of its visible rows.
         let y = if from > 0 {
             start + visible - image.rows.min(visible)
         } else {
@@ -786,7 +689,6 @@ impl Gallery {
         self.used.insert(key);
     }
 
-    /// Frees uploads this frame didn't use, then puts this frame's on screen.
     pub fn flush(&mut self) -> io::Result<()> {
         let Some(kitty) = &mut self.kitty else {
             return Ok(());
@@ -802,19 +704,16 @@ impl Gallery {
         kitty.flush(&mut io::stdout(), &self.placements)
     }
 
-    /// Leaves out this frame's images that `panel` would overlap.
     pub fn uncover(&mut self, panel: Rect) {
         self.placements.retain(|(_, rect)| !rect.intersects(panel));
     }
 
-    /// Takes every image off the screen, as before handing the terminal over.
     pub fn clear(&mut self) -> io::Result<()> {
         self.placements.clear();
         self.used.clear();
         self.flush()
     }
 
-    /// The screen was cleared: place everything again on the next flush.
     pub fn reset(&mut self) {
         if let Some(kitty) = &mut self.kitty {
             kitty.reset();
@@ -834,20 +733,17 @@ fn is_video_file(url: &str) -> bool {
         .any(|ext| path.ends_with(ext))
 }
 
-/// FNV-1a, to name a link's file in the cache.
 fn hash(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
 
-/// Where a link's picture is kept: an image's own bytes, or a video's poster as PNG.
 fn kept(url: &str, video: bool) -> Option<std::path::PathBuf> {
     let kind = if video { "video" } else { "image" };
     crate::pr::cache_file(&format!("media-{:016x}.{kind}", hash(url)))
 }
 
-/// Saves bytes for next time; a cache that can't be written only means fetching again.
 fn keep(path: Option<std::path::PathBuf>, bytes: &[u8]) {
     let Some(path) = path else { return };
     let Some(dir) = path.parent() else { return };
@@ -860,9 +756,6 @@ fn keep(path: Option<std::path::PathBuf>, bytes: &[u8]) {
     }
 }
 
-/// A link's picture: from the cache when it was fetched before, which links
-/// to uploads allow, since an upload never changes. `presigned` is the
-/// rendered body's signed link for it, when it had one.
 fn fetch(url: &str, presigned: Option<String>, video: bool, budget: &Arc<AtomicUsize>) -> Slot {
     for (is_video, path) in [(true, kept(url, true)), (false, kept(url, false))] {
         let Some(bytes) = path.and_then(|p| std::fs::read(p).ok()) else {
@@ -906,7 +799,6 @@ fn fetch(url: &str, presigned: Option<String>, video: bool, budget: &Arc<AtomicU
     slot
 }
 
-/// The GitHub token, from GH_TOKEN, GITHUB_TOKEN or `gh auth token`.
 static TOKEN: LazyLock<Option<String>> = LazyLock::new(|| {
     let from_env = ["GH_TOKEN", "GITHUB_TOKEN"]
         .into_iter()
@@ -924,10 +816,6 @@ static TOKEN: LazyLock<Option<String>> = LazyLock::new(|| {
     Some(token.trim().to_owned()).filter(|t| !t.is_empty())
 });
 
-/// Uploads to a private repository answer 404 without sign-in. With the
-/// GitHub token, github.com redirects to a signed link that works for a few
-/// minutes, so that's what is fetched. The token goes only to github.com;
-/// any other link, or one that doesn't redirect, is used as it is.
 fn signed(url: &str) -> String {
     let Some(token) = TOKEN
         .as_deref()
@@ -956,13 +844,8 @@ fn signed(url: &str) -> String {
         .unwrap_or_else(|| url.to_owned())
 }
 
-/// Most ways to split a file link's "ref/path" that are tried.
 const MAX_REF_SPLITS: usize = 4;
 
-/// The API requests that may fetch a file committed to a repository, from a
-/// link to it (`github.com/o/r/blob|raw/ref/path` or
-/// `raw.githubusercontent.com/o/r/ref/path`), shortest ref first: a ref can
-/// hold slashes, so where it ends is only known by asking.
 fn repo_file_requests(link: &str) -> Vec<String> {
     let Ok(parsed) = url::Url::parse(link) else {
         return Vec::new();
@@ -990,10 +873,6 @@ fn repo_file_requests(link: &str) -> Vec<String> {
         .collect()
 }
 
-/// A file committed to a repository, read through the API with the GitHub
-/// token. A private repository's file links answer 404 to a token on
-/// github.com, so this is the only way to them; `None` when it isn't such a
-/// link, there's no token, or no request found it.
 fn repo_file(link: &str) -> Option<Vec<u8>> {
     let token = TOKEN.as_deref()?;
     repo_file_requests(link).into_iter().find_map(|request| {
@@ -1011,9 +890,6 @@ fn repo_file(link: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// The signed links in a pull request's rendered body (`body_html`), by
-/// upload id. github.com signs uploads only for a browser session where SAML
-/// SSO is enforced, but these links download without any token.
 pub fn signed_links(html: &str) -> HashMap<String, String> {
     SIGNED
         .find_iter(html)
@@ -1025,8 +901,6 @@ pub fn signed_links(html: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// Fetches `url` (the link itself, or a signed link to it), keeping an image
-/// under `key`, the link as written: a signed link changes every time.
 fn download(key: &str, url: &str, video: bool, budget: &Arc<AtomicUsize>) -> Slot {
     if video || is_video_file(url) {
         return Slot::Video(playable(poster(url)));
@@ -1061,8 +935,6 @@ fn download(key: &str, url: &str, video: bool, budget: &Arc<AtomicUsize>) -> Slo
     }
 }
 
-/// A picture ready to draw: a GIF with more than one frame plays, any other
-/// picture is still.
 fn picture(bytes: &[u8], budget: &Arc<AtomicUsize>) -> Option<Slot> {
     if bytes.starts_with(b"GIF8")
         && let Some(animation) = animation(bytes, budget)
@@ -1072,18 +944,12 @@ fn picture(bytes: &[u8], budget: &Arc<AtomicUsize>) -> Option<Slot> {
     decode(bytes).map(Slot::Image)
 }
 
-/// A GIF's frames, composed as they show; `None` for one frame, which is
-/// drawn as a still picture. Frames come out of the gallery's shared budget
-/// and stop at this GIF's own limit; a GIF that gets fewer than two plays
-/// as its first frame.
 fn animation(bytes: &[u8], budget: &Arc<AtomicUsize>) -> Option<Animation> {
     use image::AnimationDecoder;
 
     use image::ImageDecoder;
 
     let mut decoder = image::codecs::gif::GifDecoder::new(io::Cursor::new(bytes)).ok()?;
-    // Caps what decoding itself allocates (the canvas a GIF declares can be
-    // 65535 × 65535): nothing larger than one GIF's share could be kept anyway.
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_GIF_BYTES as u64);
     decoder.set_limits(limits).ok()?;
@@ -1107,8 +973,6 @@ fn animation(bytes: &[u8], budget: &Arc<AtomicUsize>) -> Option<Animation> {
     Animation::new(frames, held)
 }
 
-/// A picture's pixels: any format the image crate reads, or an SVG drawn at
-/// its own size.
 pub(crate) fn decode(bytes: &[u8]) -> Option<RgbaImage> {
     if let Some(image) = oriented(bytes) {
         return Some(image.into_rgba8());
@@ -1118,13 +982,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<RgbaImage> {
     draw_svg(&tree, size.width().min(MAX_SVG_SIDE).ceil() as u32)
 }
 
-/// An SVG's drawing, or `None` when `bytes` aren't one.
 pub(crate) fn svg(bytes: &[u8]) -> Option<usvg::Tree> {
     usvg::Tree::from_data(bytes, &crate::mermaid::svg_options()).ok()
 }
 
-/// An SVG drawn `width` pixels wide, larger or smaller than its own size, so
-/// it stays sharp at any size. Its longer side is held to `MAX_SVG_SIDE`.
 pub(crate) fn draw_svg(tree: &usvg::Tree, width: u32) -> Option<RgbaImage> {
     let size = tree.size();
     let scale =
@@ -1140,8 +1001,6 @@ pub(crate) fn draw_svg(tree: &usvg::Tree, width: u32) -> Option<RgbaImage> {
     RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
 }
 
-/// A raster image turned upright: a photo's EXIF orientation is a separate
-/// step the decoder leaves to the caller.
 pub(crate) fn oriented(bytes: &[u8]) -> Option<image::DynamicImage> {
     use image::ImageDecoder;
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -1157,7 +1016,6 @@ pub(crate) fn oriented(bytes: &[u8]) -> Option<image::DynamicImage> {
     Some(image)
 }
 
-/// A frame from early in the video, taken with ffmpeg when it's installed.
 fn poster(url: &str) -> Option<RgbaImage> {
     ["0.5", "0"].iter().find_map(|at| {
         let output = Command::new("ffmpeg")
@@ -1188,7 +1046,6 @@ fn poster(url: &str) -> Option<RgbaImage> {
     })
 }
 
-/// The frame, or a dark card, with a play button in the middle.
 fn playable(frame: Option<RgbaImage>) -> RgbaImage {
     let mut image =
         frame.unwrap_or_else(|| RgbaImage::from_pixel(CARD.0, CARD.1, Rgba([24, 24, 24, 255])));
@@ -1200,7 +1057,6 @@ fn playable(frame: Option<RgbaImage>) -> RgbaImage {
         if dx * dx + dy * dy > radius * radius {
             continue;
         }
-        // A triangle pointing right, inside the circle.
         let (tx, ty) = (dx / radius, dy / radius);
         let inside = (-0.3..=0.5).contains(&tx) && ty.abs() <= (0.5 - tx) * 0.72;
         let Rgba([r, g, b, _]) = *pixel;
@@ -1214,13 +1070,10 @@ fn playable(frame: Option<RgbaImage>) -> RgbaImage {
     image
 }
 
-/// Keeps the sooner of two deadlines.
 fn sooner(known: &mut Option<Duration>, after: Duration) {
     *known = Some(known.map_or(after, |known| known.min(after)));
 }
 
-/// The poster with a loading ring where its play button was, the ring's
-/// bright head at `step` of `RING_STEPS` round.
 fn buffering(poster: &RgbaImage, step: u64) -> RgbaImage {
     let mut image = poster.clone();
     let (w, h) = (image.width() as f32, image.height() as f32);
@@ -1233,7 +1086,6 @@ fn buffering(poster: &RgbaImage, step: u64) -> RgbaImage {
         if distance > radius {
             continue;
         }
-        // Covers the play button, then draws a ring that fades behind its head.
         let mut shade = Rgba([24, 24, 24, 255]);
         if (0.5..=0.75).contains(&(distance / radius)) {
             let angle = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
@@ -1247,7 +1099,6 @@ fn buffering(poster: &RgbaImage, step: u64) -> RgbaImage {
     image
 }
 
-/// Opens a link in the browser or the system's player.
 pub fn open(url: &str) -> io::Result<()> {
     let opener = if cfg!(target_os = "macos") {
         "open"
@@ -1401,8 +1252,6 @@ mod tests {
             .encode_image(&image::RgbImage::from_pixel(40, 20, image::Rgb([9, 9, 9])))
             .expect("a JPEG encodes");
         assert_eq!(decode(&jpeg).map(|p| p.dimensions()), Some((40, 20)));
-        // An APP1 segment right after SOI: one IFD entry, Orientation = 6
-        // (turned a quarter clockwise), so width and height swap.
         let exif: &[u8] = &[
             b'E', b'x', b'i', b'f', 0, 0, b'M', b'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0,
             0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0,
@@ -1445,12 +1294,10 @@ mod tests {
         assert_eq!(at(50), (0, 50));
         assert_eq!(at(150), (1, 250));
         assert_eq!(at(450), (0, 50));
-        // Its frames (two of 4×2 RGBA) are held from the budget until it's dropped.
         assert_eq!(budget.load(Ordering::Acquire), GALLERY_GIF_BYTES - 64);
         drop(animation);
         assert_eq!(budget.load(Ordering::Acquire), GALLERY_GIF_BYTES);
 
-        // With the budget spent, a GIF shows its first frame, still.
         let spent = Arc::new(AtomicUsize::new(40));
         assert!(matches!(picture(&gif, &spent), Some(Slot::Image(_))));
         assert_eq!(
@@ -1509,17 +1356,14 @@ mod tests {
         gallery.sign(&HashMap::from([(ID.to_owned(), link.clone())]));
         assert_eq!(gallery.presigned(&upload), Some(link.clone()));
         assert_eq!(gallery.presigned(&format!("https://x/{ID}.png")), None);
-        // The upload that failed is fetched again; other failures stay.
         assert_eq!(gallery.shown(&upload), Shown::Loading);
         assert!(!gallery.slots.contains_key(&upload));
         assert_eq!(gallery.shown("https://x/a.png"), Shown::Failed);
 
-        // The same links again change nothing.
         let generation = gallery.generation;
         gallery.sign(&HashMap::from([(ID.to_owned(), link.clone())]));
         assert_eq!(gallery.generation, generation);
 
-        // An expired link isn't used; the upload is signed through github.com instead.
         let stale = Instant::now().checked_sub(SIGNED_LINKS_LAST);
         if let Some(stale) = stale {
             gallery.signed.insert(ID.to_owned(), (link, stale));
@@ -1531,7 +1375,6 @@ mod tests {
     fn a_fetch_replaced_by_a_new_link_is_dropped_when_it_lands() {
         let upload = format!("https://github.com/user-attachments/assets/{ID}");
         let mut gallery = Gallery::plain();
-        // A fetch on the old link is under way.
         gallery.slots.insert(upload.clone(), Slot::Loading);
         gallery.requests.insert(upload.clone(), 1);
 
@@ -1542,7 +1385,6 @@ mod tests {
             "fetched again with the new link"
         );
 
-        // The old fetch then fails; its result is stale and dropped.
         gallery
             .tx
             .send((upload.clone(), 1, Slot::Failed))
@@ -1550,7 +1392,6 @@ mod tests {
         assert!(!gallery.receive());
         assert_eq!(gallery.shown(&upload), Shown::Loading);
 
-        // The current fetch's result is taken.
         gallery.requests.insert(upload.clone(), 2);
         gallery
             .tx

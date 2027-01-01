@@ -1,33 +1,22 @@
-//! How much leaf is used, day by day, kept only in the local store: time
-//! with a document, a diff or a pull request open, counted while someone is
-//! at it. A gap between keys longer than `IDLE` counts as `IDLE`, so a
-//! reader left open overnight isn't a night of reading.
-
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::progress::Store;
 
-/// The longest gap between keys that still counts in full.
 const IDLE: Duration = Duration::from_secs(5 * 60);
-/// How often counted time is written to the store.
 const FLUSH: Duration = Duration::from_secs(60);
 const DAY: i64 = 24 * 60 * 60;
 
-/// A local calendar day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Date {
     pub year: i32,
     pub month: u8,
     pub day: u8,
-    /// 0 is Monday, 6 Sunday.
     pub weekday: u8,
 }
 
 impl Date {
-    /// The day `n` days before today, in local time.
     pub fn days_ago(n: u32) -> Date {
-        // From noon, so a daylight-saving hour never lands on the wrong day.
         Date::at(noon_today() - i64::from(n) * DAY)
     }
 
@@ -45,7 +34,6 @@ impl Date {
         }
     }
 
-    /// `YYYY-MM-DD`, the store's key, which sorts by date.
     pub fn key(self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
@@ -71,26 +59,22 @@ impl Date {
     }
 }
 
-/// The local hour now, 0 to 23.
 pub fn hour() -> u8 {
     local(now()).tm_hour as u8
 }
 
 fn now() -> i64 {
-    // SAFETY: time(NULL) only reads the clock.
     unsafe { libc::time(std::ptr::null_mut()) as i64 }
 }
 
 fn local(time: i64) -> libc::tm {
     let time = time as libc::time_t;
-    // SAFETY: localtime_r fills the tm it's given and keeps no pointer to it.
     #[cfg(unix)]
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&time, &mut tm);
         tm
     }
-    // SAFETY: localtime_s is the C runtime's localtime_r, with the arguments swapped.
     #[cfg(windows)]
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
@@ -101,17 +85,14 @@ fn local(time: i64) -> libc::tm {
 
 #[cfg(unix)]
 fn make_time(tm: &mut libc::tm) -> i64 {
-    // SAFETY: mktime reads and normalises the tm it's given.
     unsafe { libc::mktime(tm) as i64 }
 }
 
-// The libc crate doesn't bind mktime for Windows; the C runtime has it as _mktime64.
 #[cfg(windows)]
 fn make_time(tm: &mut libc::tm) -> i64 {
     unsafe extern "C" {
         fn _mktime64(tm: *mut libc::tm) -> i64;
     }
-    // SAFETY: _mktime64 reads and normalises the tm it's given.
     unsafe { _mktime64(tm) }
 }
 
@@ -124,8 +105,6 @@ fn noon_today() -> i64 {
     make_time(&mut tm)
 }
 
-/// Counts time spent in a view, writing it to the store now and then and
-/// when it's dropped. A store that fails loses only the count.
 pub struct Clock {
     store: Option<Rc<Store>>,
     last: Instant,
@@ -153,7 +132,6 @@ impl Clock {
         }
     }
 
-    /// Someone did something: the time since the last touch counts, up to `IDLE`.
     pub fn touch(&mut self) {
         let now = Instant::now();
         #[cfg(test)]
@@ -186,7 +164,6 @@ impl Drop for Clock {
     }
 }
 
-/// How long `seconds` is, briefly: `under a minute`, `12m`, `1h 12m`.
 pub fn brief(seconds: u64) -> String {
     let minutes = seconds / 60;
     match (minutes / 60, minutes % 60) {
@@ -237,7 +214,6 @@ mod tests {
     #[test]
     fn long_gaps_count_only_up_to_idle() {
         let mut clock = Clock::start();
-        // A machine up for less than this can't go back that far; nothing to check then.
         let Some(earlier) = Instant::now().checked_sub(IDLE * 3) else {
             return;
         };

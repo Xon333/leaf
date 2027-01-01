@@ -1,9 +1,3 @@
-//! A spreadsheet or CSV file: each sheet in turn, split into pages of
-//! `ROWS` rows and `COLUMNS` columns so every cell stays readable. The first
-//! row heads every page, and the first column starts every page of a wide
-//! sheet, so a row can always be told from the next. A page shows as the
-//! spreadsheet draws it (see `grid`), or as a table in the terminal's font.
-
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -16,10 +10,7 @@ use crate::csvfile::CsvFile;
 use crate::doc::{Doc, Look, Source};
 use crate::grid::{Grid, Looks, letters};
 
-/// Points of sheet that fill the reading column, about a letter page's
-/// width: a sheet of a few columns takes part of it, a wide one all of it.
 const COLUMN_POINTS: f32 = 612.0;
-/// Widest a page is drawn, in pixels.
 const MAX_WIDTH: u32 = 3200;
 
 #[derive(Debug, thiserror::Error)]
@@ -30,21 +21,14 @@ pub enum SheetFailed {
     Unreadable(String),
 }
 
-/// Data rows on a page.
 const ROWS: usize = 60;
-/// Columns on a page, counting the first column repeated on later ones.
 const COLUMNS: usize = 8;
 
-/// One sheet's cells, as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sheet {
     pub name: String,
-    /// The first row and column the cells start at, counting from 0.
     pub origin: (usize, usize),
-    /// Every row as wide as the widest.
     pub rows: Vec<Vec<String>>,
-    /// Formulas by the row and column they sit at (counting from 0, like
-    /// `origin`), for the cells that have one.
     pub formulas: HashMap<(usize, usize), String>,
 }
 
@@ -123,7 +107,6 @@ impl Source for Book {
     }
 }
 
-/// Every sheet in a spreadsheet or CSV file, trimmed of empty edges.
 pub fn load(path: &Path) -> Result<Vec<Sheet>, SheetFailed> {
     load_with_format(path).map(|(sheets, _)| sheets)
 }
@@ -175,8 +158,6 @@ pub fn open(path: &Path) -> Result<Doc, SheetFailed> {
     })
 }
 
-/// Every worksheet in a workbook leaf can read itself (Excel, OpenDocument).
-/// Hidden sheets are left out unless every sheet is hidden.
 fn workbook(path: &Path, shown: &str) -> Result<Vec<Sheet>, SheetFailed> {
     let mut book = calamine::open_workbook_auto(path).map_err(|e| {
         SheetFailed::Unreadable(format!(
@@ -212,7 +193,6 @@ fn workbook(path: &Path, shown: &str) -> Result<Vec<Sheet>, SheetFailed> {
             .rows()
             .map(|row| row.iter().map(cell).collect())
             .collect();
-        // A sheet whose formulas can't be read still shows its values.
         let formulas = book
             .worksheet_formula(&name)
             .map(|range| {
@@ -238,7 +218,6 @@ fn workbook(path: &Path, shown: &str) -> Result<Vec<Sheet>, SheetFailed> {
     Ok(sheets)
 }
 
-/// A cell as it reads: whole numbers without a decimal point, dates as dates.
 fn cell(data: &Data) -> String {
     match data {
         Data::Float(f) => number(*f),
@@ -252,8 +231,6 @@ pub fn number(f: f64) -> String {
     if f.fract() == 0.0 && f.abs() < 1e15 {
         return format!("{}", f as i64);
     }
-    // Fifteen significant digits, as a spreadsheet shows them: binary
-    // rounding (0.1 + 0.2) goes, small values keep their digits.
     if !f.is_finite() || f == 0.0 {
         return f.to_string();
     }
@@ -266,14 +243,10 @@ pub fn number(f: f64) -> String {
     }
 }
 
-/// An Excel serial date (days since 1899-12-30) as `YYYY-MM-DD`, with the
-/// time when it has one.
 fn date(serial: f64) -> String {
-    // Rounded to the second first, so 23:59:59.6 carries into the next day.
     let total = (serial * 86_400.0).round() as i64;
     let days = total.div_euclid(86_400);
     let seconds = total.rem_euclid(86_400);
-    // Days from 1970-01-01, then Howard Hinnant's civil-from-days.
     let z = days - 25_569 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -303,7 +276,6 @@ fn duration(days: f64) -> String {
     )
 }
 
-/// Guesses the delimiter from the unquoted separators in the first record.
 pub fn delimiter(text: &str) -> char {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut bytes = text.bytes().peekable();
@@ -335,11 +307,6 @@ pub fn delimiter(text: &str) -> char {
         .map_or(',', |(d, _)| d)
 }
 
-/// RFC 4180 CSV: quoted fields may hold the delimiter, newlines and doubled
-/// quotes. A byte order mark is skipped.
-///
-/// Fields are copied out of the text as slices, so the scan works on bytes;
-/// every byte it looks for is ASCII and never splits a character.
 fn parse_csv(text: &str, delimiter: char) -> Vec<Vec<String>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let delim = delimiter as u8;
@@ -406,8 +373,6 @@ fn parse_csv(text: &str, delimiter: char) -> Vec<Vec<String>> {
     }
 }
 
-/// Trims empty edges and moves the origin. CSV and TSV keep empty columns on
-/// the right because their fields are written back on save.
 fn trim(mut sheet: Sheet, keep_trailing_columns: bool) -> Sheet {
     let blank = |s: &String| s.trim().is_empty();
     let preserved_width =
@@ -454,14 +419,12 @@ fn trim(mut sheet: Sheet, keep_trailing_columns: bool) -> Sheet {
     sheet
 }
 
-/// Cell text that reads as written inside a table.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     escape_into(&mut out, text);
     out
 }
 
-/// Appends cell text to `out`, trimmed and escaped for a table.
 fn escape_into(out: &mut String, text: &str) {
     let text = text.trim();
     let mut start = 0;
@@ -485,7 +448,6 @@ fn escape_into(out: &mut String, text: &str) {
     out.push_str(&text[start..]);
 }
 
-/// One row of a page's table, with its newline.
 fn push_row(table: &mut String, row: &[String], columns: &[usize]) {
     table.push_str("| ");
     for (n, &c) in columns.iter().enumerate() {
@@ -509,25 +471,20 @@ pub fn thousands(n: usize) -> String {
     out
 }
 
-/// A page of a sheet: what heads it, its cells as a table, and which of the
-/// sheet's rows and columns it holds.
 #[derive(Debug, Clone)]
 struct Page {
     sheet: usize,
-    /// The sheet's name and where the page sits in it, as markdown.
     intro: String,
     table: String,
     span: Option<Span>,
 }
 
-/// Rows of a sheet's body (after its first row) and its columns, counting from 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Span {
     rows: (usize, usize),
     columns: Vec<usize>,
 }
 
-/// Every sheet's pages, in order.
 fn paginate(sheets: &[Sheet]) -> Vec<Page> {
     let mut pages = Vec::new();
     for (i, sheet) in sheets.iter().enumerate() {
@@ -574,7 +531,6 @@ fn sheet_parts(sheet: &Sheet, named: bool) -> Vec<Page> {
         }];
     };
     let width = head.len();
-    // Later column pages repeat the first column, so they hold one fewer new one.
     let mut column_spans = vec![(0, width.min(COLUMNS))];
     while let Some(&(_, end)) = column_spans.last()
         && end < width
@@ -602,7 +558,6 @@ fn sheet_parts(sheet: &Sheet, named: bool) -> Vec<Page> {
             if paged {
                 let first_row = sheet.origin.0 + 2;
                 let col = |c: usize| letters(sheet.origin.1 + c);
-                // Both sides in the sheet's own row numbers and column letters.
                 intro.push_str(&format!(
                     "*Rows {}–{} of {}–{} · columns {}–{} of {}–{}*\n\n",
                     thousands(first_row + row_start),
@@ -666,11 +621,9 @@ mod tests {
         assert_eq!(rows("\n"), vec![vec![""]]);
         assert_eq!(rows(""), Vec::<Vec<String>>::new());
         assert_eq!(rows("a\n"), vec![vec!["a"]]);
-        // A quote opens a field only at its start; elsewhere it is as written.
         assert_eq!(rows("a\"b"), vec![vec!["a\"b"]]);
         assert_eq!(rows("\"a\" b"), vec![vec!["a b"]]);
         assert_eq!(rows("\"a\r\nb\""), vec![vec!["a\r\nb"]]);
-        // An unclosed quote runs to the end of the text.
         assert_eq!(rows("\"unclosed"), vec![vec!["unclosed"]]);
     }
 
@@ -692,7 +645,6 @@ mod tests {
         assert_eq!(date(45_000.0), "2023-03-15");
         assert_eq!(date(45_000.5), "2023-03-15 12:00");
         assert_eq!(date(45_000.5 + 7.0 / 86_400.0), "2023-03-15 12:00:07");
-        // A hair before midnight rounds into the next day, not 24:00.
         assert_eq!(date(45_000.999_999_9), "2023-03-16");
         assert_eq!(date(1.0), "1899-12-31");
         assert_eq!(duration(1.5), "36:00:00");
@@ -763,7 +715,6 @@ mod tests {
             },
             false,
         );
-        // Two row spans × two column spans.
         assert_eq!(pages.len(), 4);
         assert!(pages[0].starts_with(&format!(
             "*Rows 2–{} of 2–{} · columns A–H of A–K*",

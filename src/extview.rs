@@ -1,6 +1,3 @@
-//! Runs an installed extension and shows its text snapshots. The extension
-//! owns neither the terminal nor its input. It is still a trusted local program.
-
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -65,8 +62,6 @@ struct Request<'a> {
     settings: &'a Value,
 }
 
-/// One output line: a `text` snapshot, optionally with how far along the
-/// work is, or an `error`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
@@ -75,7 +70,6 @@ struct Reply {
     progress: Option<u8>,
 }
 
-/// A snapshot and the percentage of the work done, when the extension knows.
 #[derive(Debug, PartialEq)]
 struct Snapshot {
     text: String,
@@ -337,8 +331,6 @@ impl Extension {
     fn exited(&mut self) -> io::Result<Option<ExitStatus>> {
         #[cfg(unix)]
         {
-            // Reserve the leader's PID while stopping helpers that may still
-            // hold the pipes open. After wait(), that PID can be reused.
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
             let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
             let result =
@@ -382,10 +374,6 @@ enum Phase {
     Error,
 }
 
-/// The program status record (OSC 7501) the view keeps while it runs in a
-/// Rex pane, so Rex's tab, sidebar and notifications show the extension
-/// working, with its `progress` when it sends one, then done or failed. Its
-/// message is the first nonblank line of the latest snapshot.
 struct Status {
     title: String,
     enabled: bool,

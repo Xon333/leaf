@@ -1,6 +1,3 @@
-//! Terminal Browser picks the element. In Rex, Leaf opens the question box
-//! and uses the same agent delivery as the WebKit browser.
-
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -149,8 +146,6 @@ fn serve(stream: &mut TcpStream, auth: &str, open: impl FnOnce(Selection) -> Res
     }
     let status = match read_selection(BufReader::new(&mut *stream), auth) {
         Ok(selection) => {
-            // A failed bridge request falls back to Terminal Browser's own
-            // delivery. Claim authenticated selections even if Rex is gone.
             if let Some(selection) = selection
                 && let Err(error) = open(selection)
             {
@@ -355,7 +350,6 @@ fn question_panel(selection: Selection, browser_pane: &str) -> io::Result<()> {
         SetCursorStyle::SteadyBar
     )
     .and_then(|_| {
-        // Asks the terminal, so only once it's in raw mode.
         let (mut scheme, colors) = Scheme::detect();
         let mut ink = Ink::of(colors);
         loop {
@@ -419,19 +413,13 @@ fn question_panel(selection: Selection, browser_pane: &str) -> io::Result<()> {
     result
 }
 
-/// The question box. It draws on the pane's own background, with no fills,
-/// so it sits in any theme: the agent and the prompt in the theme's accent,
-/// the element and the keys dimmed, and the terminal's own cursor.
 struct Panel {
     agent: String,
-    /// The element's text on one line.
     element: String,
     typed: TextBox,
-    /// Why the last send failed, shown in place of the keys.
     failed: Option<String>,
 }
 
-/// The theme's colors the panel draws with.
 #[derive(Clone, Copy)]
 struct Ink {
     accent: Color,
@@ -516,7 +504,6 @@ impl Panel {
         let room = usize::from(footer_y.saturating_sub(gap).saturating_sub(y)).max(1);
         let field = width - PROMPT.width();
         let mut rows = wrap(&self.typed.text(), field);
-        // A full last row puts the cursor at the start of the next one.
         if rows.last().is_some_and(|row| row.width() == field) {
             rows.push(String::new());
         }
@@ -551,13 +538,10 @@ impl Panel {
     }
 }
 
-/// `text` in rows of at most `width` columns, broken between any two
-/// grapheme clusters, as a text field wraps. Always at least one row.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     let mut used = 0;
     for cluster in text.graphemes(true) {
-        // Measured whole, as ratatui draws it: a joined emoji takes two cells.
         let size = cluster.width();
         if used + size > width && used > 0 {
             rows.push(String::new());
@@ -571,10 +555,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     rows
 }
 
-/// The row and column of the caret before character `cursor` in
-/// `wrap(text, width)`. Before a cluster that doesn't fit on its row the
-/// caret starts the next row, and after a full last row it starts a new one.
-/// A cursor inside a cluster sits before it.
 fn caret(text: &str, width: usize, cursor: usize) -> (usize, usize) {
     let (mut row, mut used, mut at) = (0, 0, 0);
     for cluster in text.graphemes(true) {
@@ -597,7 +577,6 @@ fn caret(text: &str, width: usize, cursor: usize) -> (usize, usize) {
     }
 }
 
-/// The start of `text` that fits in `width` columns.
 fn truncate(text: &str, width: usize) -> String {
     let mut used = 0;
     text.chars()

@@ -1,6 +1,3 @@
-//! Triangle filtering for pictures, document images and visible crops. Keep
-//! one row of floating-point samples instead of a full intermediate image.
-
 use image::{GenericImageView, RgbaImage, SubImage};
 
 pub fn fit_width(pixels: RgbaImage, width: u32) -> RgbaImage {
@@ -15,8 +12,6 @@ pub fn fit_width(pixels: RgbaImage, width: u32) -> RgbaImage {
     )
 }
 
-/// The first source pixel and the weights around an output pixel's center.
-/// Keep the sample order and rounding of `image`'s triangle filter.
 fn weights(source: u32, target: u32, at: u32, out: &mut Vec<f32>) -> usize {
     let ratio = source as f32 / target as f32;
     let radius = ratio.max(1.0);

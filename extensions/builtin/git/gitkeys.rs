@@ -1,17 +1,7 @@
-//! The Git workspace's actions. The defaults follow lazygit where the verbs
-//! match (space stages, `c` commits, `P` pushes), so its users keep their
-//! hands. A key can do one thing in history and another in changes: the
-//! workspace runs the first action in this table that fits the selection,
-//! so the actions tied to one kind of item come before the general ones.
-//! Commands without a default shortcut are in the action list (`:`) and
-//! can be bound in [keys.git].
-
 use crate::keymap::{Action, actions};
 
 actions! {
     pub enum GitAction in "git", "Git workspace (leaf git)" {
-        // A selected commit in history or the reflog. `v` in the list
-        // selects a range, which squash, fixup, drop and copy act on.
         Checkout = "checkout_commit" ["space"] "check out the selected commit, detached",
         Reword = "reword" ["r"] "change the selected commit's message",
         Squash = "squash" ["s"] "squash the selected commit into the one before it",
@@ -35,7 +25,6 @@ actions! {
         BisectGood = "bisect_good" [] "bisect: the selected commit doesn't have the bug",
         BisectSkip = "bisect_skip" [] "bisect: the selected commit can't be tested",
         BisectReset = "bisect_reset" [] "stop bisecting and return to where you started",
-        // A selected branch, tag or remote.
         Switch = "switch" ["space"] "switch to the selected branch",
         DeleteBranch = "delete_branch" ["d"] "delete the selected branch",
         ForceDelete = "force_delete_branch" ["D"] "delete the selected branch even if it isn't merged",
@@ -46,18 +35,14 @@ actions! {
         PushTag = "push_tag" ["P"] "push the selected tag",
         RemoveRemote = "remove_remote" ["d"] "remove the selected remote",
         AddRemote = "add_remote" [] "add a remote",
-        // A selected worktree or submodule.
         RemoveTree = "remove_worktree" ["d"] "remove the selected worktree; its branch stays",
         UpdateSubmodule = "update_submodule" ["u"] "check out the commit the selected submodule should be at",
-        // A selected stash.
         Apply = "apply_stash" ["space"] "apply the selected stash",
         Pop = "pop_stash" ["p"] "apply the selected stash and delete it",
         Drop = "drop_stash" ["d"] "delete the selected stash",
-        // A conflicted file.
         Ours = "ours" ["o"] "keep our side of the conflict under the cursor, or of the whole file",
         Theirs = "theirs" ["t"] "keep their side of the conflict under the cursor, or of the whole file",
         Both = "both" ["+"] "keep both sides of the conflict under the cursor",
-        // Everywhere.
         QuitNow = "quit_now" ["ctrl+c"] "quit now",
         Quit = "quit" ["q"] "quit the workspace",
         Escape = "escape" ["esc"] "cancel, return to the list or show changes",
@@ -139,7 +124,6 @@ actions! {
     }
 }
 
-/// Headings for the action list, in the order it shows them.
 pub const GROUPS: [&str; 6] = [
     "Files",
     "Commits",
@@ -150,8 +134,6 @@ pub const GROUPS: [&str; 6] = [
 ];
 
 impl GitAction {
-    /// Where this action sits in the action list: the index of its heading
-    /// in `GROUPS`, then its place under it, the common ones first.
     pub fn group(self) -> (usize, usize) {
         use GitAction::*;
         const ORDER: [&[GitAction]; 5] = [

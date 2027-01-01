@@ -1,5 +1,3 @@
-//! Opening a line from a local diff in the working tree's copy of the file.
-
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -47,7 +45,6 @@ pub struct Target {
 
 impl Target {
     pub fn at(loaded: &Loaded, at: Option<usize>) -> Result<Self, EditFailed> {
-        // Even a downloaded patch can have a repo when opened from a checkout.
         if matches!(
             loaded.request.origin,
             Origin::Patch { .. } | Origin::Github { .. }
@@ -73,7 +70,6 @@ impl Target {
             return Err(EditFailed::NotFile);
         }
         let path = repo.root.join(name);
-        // A symlink's diff describes the link text, not the file it points at.
         let metadata = path.symlink_metadata().map_err(EditFailed::Unavailable)?;
         if !metadata.is_file() {
             return Err(EditFailed::NotFile);
@@ -87,7 +83,6 @@ impl Target {
         } else if row.new > 0 {
             row.new
         } else {
-            // A deletion sits just before the next surviving line, or at EOF.
             let hunk = file
                 .hunks
                 .get(row.hunk as usize)
@@ -121,7 +116,6 @@ impl Target {
         editor: Option<&std::ffi::OsStr>,
         dirs: &[PathBuf],
     ) -> Result<Command, EditFailed> {
-        // A new pane can start with a different PATH. Resolve in Leaf first.
         let Some(editor) = editor else {
             #[cfg(not(windows))]
             let program = ["vi", "nvim"]
@@ -173,7 +167,6 @@ impl Target {
     }
 }
 
-// Parse editor options before adding the repository-controlled filename.
 fn editor_words(editor: &str) -> Result<Vec<String>, EditFailed> {
     if Path::new(editor).is_absolute() && Path::new(editor).is_file() {
         return Ok(vec![editor.to_owned()]);
@@ -201,7 +194,6 @@ fn pane_args(command: &Command) -> Result<Vec<String>, EditFailed> {
     std::iter::once(command.get_program())
         .chain(command.get_args())
         .map(|arg| {
-            // Herdr enters the command into an interactive shell.
             arg.to_str()
                 .filter(|s| !s.contains(char::is_control))
                 .map(str::to_owned)

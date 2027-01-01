@@ -1,14 +1,9 @@
-//! The shape of a whole track, drawn as the audio player's seek bar: a
-//! thread decodes the file once, start to end, and keeps how loud (RMS)
-//! every short stretch is. The bar fills in from the left while it runs.
-
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::audio::{Chunk, Track};
 
-/// Seconds each loudness covers.
 const STEP: f64 = 0.05;
 
 pub struct Waveform {
@@ -17,7 +12,6 @@ pub struct Waveform {
 }
 
 impl Waveform {
-    /// Starts reading `path`. A file that won't open gives a flat bar.
     pub fn scan(path: &Path) -> Waveform {
         let peaks = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -32,7 +26,6 @@ impl Waveform {
                     return;
                 }
                 loudness.take(&chunk);
-                // Handed over in batches, so drawing rarely waits on the lock.
                 if loudness.found.len() >= 64
                     && let Ok(mut peaks) = into.lock()
                 {
@@ -47,8 +40,6 @@ impl Waveform {
         Waveform { peaks, stop }
     }
 
-    /// The track's shape over `columns` columns spanning `duration`
-    /// seconds, 0 to 1; `None` for columns not read yet.
     pub fn columns(&self, columns: usize, duration: f64) -> Vec<Option<f32>> {
         let Ok(peaks) = self.peaks.lock() else {
             return vec![None; columns];
@@ -57,12 +48,10 @@ impl Waveform {
     }
 }
 
-/// Turns decoded chunks into one RMS loudness per `STEP`, kept in time.
 struct Loudness {
     per: usize,
     power: f32,
     counted: usize,
-    /// The frame the next chunk should start at.
     at: u64,
     found: Vec<f32>,
 }
@@ -80,8 +69,6 @@ impl Loudness {
 
     fn take(&mut self, chunk: &Chunk) {
         let frames = chunk.samples.as_chunks::<{ crate::audio::CHANNELS }>().0;
-        // Damaged packets the decoder skipped count as silence, so later
-        // sound stays at its time.
         let gap = chunk.start.saturating_sub(self.at) as usize;
         self.at = self.at.max(chunk.start + frames.len() as u64);
         let powers = frames
@@ -96,7 +83,6 @@ impl Loudness {
         }
     }
 
-    /// Keeps the loudness of the frames counted since the last one.
     fn finish(&mut self) {
         if self.counted > 0 {
             self.found.push((self.power / self.counted as f32).sqrt());
@@ -111,9 +97,6 @@ impl Drop for Waveform {
     }
 }
 
-/// `peaks` (one loudness per `STEP`) spread over `columns` columns of
-/// `duration` seconds, each column as loud as its loudest stretch, scaled
-/// so the loudest column is 1.
 fn shape(peaks: &[f32], columns: usize, duration: f64) -> Vec<Option<f32>> {
     let loudest = peaks.iter().copied().fold(0.0f32, f32::max).max(1e-6);
     let per = duration / STEP / columns.max(1) as f64;
@@ -136,7 +119,6 @@ mod tests {
 
     #[test]
     fn sound_after_skipped_packets_stays_at_its_time() {
-        // 20 frames a step at 400 Hz; a step of sound, a skipped step, a step of sound.
         let mut loudness = Loudness::new(400);
         let loud = |start| Chunk {
             start,
@@ -151,10 +133,8 @@ mod tests {
     #[test]
     fn the_shape_is_scaled_to_the_loudest_and_unread_columns_are_blank() {
         let peaks = [0.25, 0.5, 0.0, 0.5];
-        // One peak a column.
         let one = shape(&peaks, 4, 0.2);
         assert_eq!(one, [Some(0.5), Some(1.0), Some(0.0), Some(1.0)]);
-        // Two a column, over twice the time: the second half isn't read yet.
         let two = shape(&peaks, 4, 0.4);
         assert_eq!(two, [Some(1.0), Some(1.0), None, None]);
     }

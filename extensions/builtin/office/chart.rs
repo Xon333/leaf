@@ -1,8 +1,3 @@
-//! Office charts (`c:chartSpace`) drawn from the values cached in the file:
-//! bar and column, line, area, pie and doughnut charts, with title, axis,
-//! gridlines and legend. Charts of other kinds draw the first of these they
-//! hold, or nothing.
-
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -24,7 +19,6 @@ struct Series {
     name: String,
     values: Vec<Option<f64>>,
     color: Option<Color>,
-    /// Pie slices' own colors, by point.
     points: Vec<(usize, Color)>,
 }
 
@@ -37,8 +31,6 @@ struct Chart {
     legend: bool,
 }
 
-/// Most points a series is read with: a chart past this is past reading,
-/// and a damaged file naming a huge index can't make leaf allocate for it.
 const MAX_POINTS: usize = 100_000;
 
 fn cached(node: Option<Node>) -> Vec<(usize, String)> {
@@ -158,7 +150,6 @@ fn parse(xml: &str, theme: &Theme) -> Option<Chart> {
         .child("autoTitleDeleted")
         .and_then(|d| d.attribute("val"))
         == Some("1");
-    // A title is written out, or taken from a cell and cached.
     let title = chart
         .child("title")
         .map(|t| {
@@ -193,7 +184,6 @@ fn accent(theme: &Theme, i: usize) -> Color {
         .unwrap_or(Color::rgb(68, 114, 196))
 }
 
-/// A tidy scale for values from `low` to `high`: its ends and step.
 fn nice_scale(low: f64, high: f64) -> (f64, f64, f64) {
     let (low, high) = (low.min(0.0), high.max(0.0));
     let span = (high - low).max(1e-9);
@@ -247,7 +237,6 @@ fn text(canvas: &mut Canvas, s: &str, x: f32, y: f32, style: &Rc<Style>, anchor:
     }
 }
 
-/// Draws the chart in `xml` over `rect`.
 pub fn draw(canvas: &mut Canvas, xml: &str, rect: Rect, theme: &Theme) {
     let Some(chart) = parse(xml, theme) else {
         return;
@@ -458,7 +447,6 @@ fn draw_axes(
         ..theme.scheme("tx1").unwrap_or(Color::BLACK)
     };
     let span = (max - min).max(1e-9);
-    // Value to position along the value axis.
     let at = |v: f64| -> f32 {
         let share = ((v - min) / span) as f32;
         if horizontal {
@@ -672,7 +660,6 @@ impl StepBy for std::ops::RangeInclusive<f64> {
     }
 }
 
-/// The chart as markdown: its title and a table of its values.
 pub fn markdown(xml: &str, theme: &Theme) -> String {
     let Some(chart) = parse(xml, theme) else {
         return String::new();

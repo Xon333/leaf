@@ -1,20 +1,3 @@
-//! `leaf pr`: the open pull requests and issues that concern you, and a pull
-//! request read in full.
-//!
-//! The list has two tabs, Pull requests and Issues, each one list newest
-//! first, its rows colored by whose they are and where. It shows the last
-//! run's answers at once and refreshes behind them;
-//! the row under the cursor is read ahead, so opening it is instant. A pull
-//! request has a Summary (status, branch, reviewers, checks that need you,
-//! the description with its images and videos) and a Timeline (commits,
-//! comments, reviews); Comments holds the comments and reviews alone, to pick
-//! and reply to; Code hands the diff, fetched once per head commit, to the
-//! reviewer; Checks lists every check by workflow, shows a failed job's log,
-//! and runs failed jobs again. Visible lists and pages refresh every ten seconds.
-//! An issue has the same Summary, Timeline and Comments tabs. Text drags to
-//! select and is copied when let go. It can be merged, closed, reopened,
-//! marked ready, approved and commented on.
-
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write as _};
@@ -62,31 +45,19 @@ const RED: Color = Color::Indexed(1);
 const YELLOW: Color = Color::Indexed(3);
 const PURPLE: Color = Color::Indexed(5);
 const BLUE: Color = Color::Indexed(4);
-/// Width of the label column in the summary.
 const LABEL: usize = 11;
-/// The widest the page gets; past this, lines are too long to read comfortably.
 const PAGE_WIDTH: u16 = 96;
-/// Rows a timeline comment shows before it's cut short, until `e` expands them.
 const EXCERPT: usize = 12;
-/// How many rows one wheel notch moves.
 const WHEEL_ROWS: usize = 3;
-/// A pull request read this recently isn't asked for again on opening.
 const FRESH: Duration = Duration::from_secs(30);
-/// How long the list's selection rests before that pull request is fetched.
 const SETTLE: Duration = Duration::from_millis(150);
-/// Beside a picked comment's time, when there's room.
 const REPLY_HINT: &str = "enter replies";
-/// The list's note while an `R` is still being answered.
 const RELOADING: &str = "Already reloading";
-/// How often the visible list or detail is read again.
 const POLL: Duration = Duration::from_secs(10);
-/// How often a running job's steps are read again while they're shown.
 const JOB_POLL: Duration = Duration::from_secs(5);
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-/// What a footer offers: the keys, as `[keys.pr]` binds them, and what they do.
 type Offer = (String, &'static str);
 
-/// The footers' keys, each in the order they're dropped to fit.
 struct Footers<'a>(&'a Keymap<PrAction>);
 
 impl Footers<'_> {
@@ -199,13 +170,11 @@ impl Footers<'_> {
     }
 }
 
-/// The spinner's frame now.
 fn spinner() -> char {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     SPINNER[(START.elapsed().as_millis() / 80) as usize % SPINNER.len()]
 }
 
-/// Where `leaf pr` starts.
 pub enum Start {
     List,
     Item(PrRef, Kind),
@@ -219,14 +188,11 @@ enum Load<T> {
 
 enum Msg {
     Searched(usize, Result<SearchResults, String>),
-    /// Your GitHub login, which colors the list's rows.
     Me(String),
     Viewed(PrRef, Box<Result<Detail, String>>),
     Acted(PrRef, Kind, Result<String, String>),
     BrowserFailed(PrRef, Kind, String),
-    /// The patch fetched for a head commit.
     Patched(PrRef, String, Result<String, String>),
-    /// An Actions job's steps and log.
     Logged(u64, Result<pr::JobLog, String>),
 }
 
@@ -234,34 +200,25 @@ enum Msg {
 enum Tab {
     Summary,
     Timeline,
-    /// Only the comments and reviews, each in full, to pick and reply to.
     Comments,
-    /// Every check on the pull request, and a job's steps and log.
     Checks,
 }
 
 impl Tab {
-    /// The page's own tabs in order; a pull request's Code tab sits between
-    /// Comments and Checks.
     const ALL: [Tab; 4] = [Tab::Summary, Tab::Timeline, Tab::Comments, Tab::Checks];
 
-    /// Whether the tab draws pictures and videos: the description's, or comments'.
     fn shows_media(self) -> bool {
         matches!(self, Tab::Summary | Tab::Timeline | Tab::Comments)
     }
 }
 
-/// Where moving one tab on or back from the shown one lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Tab(Tab),
-    /// A pull request's diff, which opens in the reviewer.
     Code,
-    /// Past the first or last tab, with no wrapping asked for.
     Stay,
 }
 
-/// What a click in the tab row asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TabHit {
     Summary,
@@ -273,33 +230,26 @@ enum TabHit {
 
 enum Mode {
     Normal,
-    /// Picking how to merge.
     Merge,
-    /// Picking why an issue is closed.
     Close,
-    /// Picking which jobs to run again: each choice's key and action.
     Rerun(Vec<(char, Action)>),
     Confirm(Action),
     Compose {
         text: Vec<char>,
         cursor: usize,
-        /// Whose comment this replies to, quoted at the top of `text`.
         reply: Option<String>,
-        /// Why enter didn't send it, shown until the next key.
         refused: Option<&'static str>,
     },
     Help,
 }
 
 enum Fetch {
-    /// Not asked yet this run: the done searches wait until they're shown.
     Idle,
     Loading,
     Done,
     Failed(String),
 }
 
-/// One search behind the list: what it found last, and whether it's asking again.
 struct Slot {
     source: Source,
     status: Status,
@@ -308,8 +258,6 @@ struct Slot {
     background: bool,
 }
 
-/// Whose rows the list shows: everything that concerns you, or only those
-/// assigned to you.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scope {
     All,
@@ -339,7 +287,6 @@ impl Scope {
     }
 }
 
-/// What a click in the list's tab row asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListHit {
     Kind(Kind),
@@ -348,32 +295,20 @@ enum ListHit {
 }
 
 struct List {
-    /// The tab shown.
     kind: Kind,
-    /// Open rows, or merged and closed ones.
     status: Status,
-    /// Everything, or only what's assigned to you.
     scope: Scope,
     slots: Vec<Slot>,
-    /// Your login, once known; until then rows aren't colored.
     me: Option<String>,
-    /// Where each tab's and switch's label was drawn, for clicks.
     tab_hits: Vec<(Rect, ListHit)>,
     typed: TextBox,
     selected: usize,
-    /// The selected pull request and when it was picked, to fetch it once it rests there.
     resting: Option<(PrRef, Instant)>,
-    /// Where each row was drawn, for clicks: its screen rows and its index.
     hits: Vec<(u16, u16, usize)>,
-    /// The pull request a press on the picked row landed on, which opens on
-    /// release unless the mouse was dragged or the list changed under it.
     pressed: Option<PrRef>,
-    /// What ctrl+y or a drag copied, shown in the footer until the next key.
     note: Option<String>,
-    /// The rows' lines as drawn last, and where, so a drag can select their text.
     shown: Vec<Line<'static>>,
     shown_area: Rect,
-    /// Text dragged over in `shown`.
     selection: Option<Selection>,
     dragging: bool,
     polled: Instant,
@@ -381,7 +316,6 @@ struct List {
 }
 
 impl List {
-    /// The searches behind a tab, for the shown status and scope.
     fn slots_of(&self, kind: Kind) -> impl Iterator<Item = &Slot> {
         let (status, scope) = (self.status, self.scope);
         self.slots.iter().filter(move |s| {
@@ -389,7 +323,6 @@ impl List {
         })
     }
 
-    /// Everything a tab found for the shown status, each once, newest first.
     fn all(&self, kind: Kind) -> Vec<Entry> {
         pr::merge(
             self.slots_of(kind)
@@ -397,7 +330,6 @@ impl List {
         )
     }
 
-    /// The shown tab's rows that match the filter.
     fn entries(&self) -> Vec<Entry> {
         let filter = self.typed.text().to_lowercase();
         self.all(self.kind)
@@ -432,7 +364,6 @@ impl List {
         }
     }
 
-    /// Switches between open rows and done ones, keeping the tab.
     fn show_status(&mut self, status: Status) {
         if self.status != status {
             self.status = status;
@@ -447,7 +378,6 @@ impl List {
             .any(|slot| matches!(slot.source, Source::ForgejoRepo { .. }))
     }
 
-    /// Switches between everything and what's assigned to you.
     fn show_scope(&mut self, scope: Scope) {
         if self.has_scope_switch() && self.scope != scope {
             self.scope = scope;
@@ -494,8 +424,6 @@ impl List {
         for (index, results) in std::mem::take(&mut self.pending) {
             self.replace_results(index, results);
         }
-        // Every search `reload(true)` starts, whatever the scope shows, so a
-        // slow one outside it isn't started again while it's still out.
         let (kind, status) = (self.kind, self.status);
         let in_flight = self.slots.iter().any(|s| {
             s.source.kind() == kind && s.status == status && matches!(s.fetch, Fetch::Loading)
@@ -560,10 +488,8 @@ impl List {
     }
 }
 
-/// A point in the body: its line, and the column in it.
 type Point = (usize, u16);
 
-/// Text dragged over in the body, from where the drag started to where it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selection {
     anchor: Point,
@@ -579,7 +505,6 @@ impl Selection {
         }
     }
 
-    /// The columns selected on `line`, end exclusive.
     fn columns(self, line: usize) -> Option<(u16, u16)> {
         let (start, end) = self.ordered();
         if line < start.0 || line > end.0 {
@@ -594,7 +519,6 @@ impl Selection {
         Some((from, to))
     }
 
-    /// The text of `lines` it covers, as drawn.
     fn text(self, lines: &[Line<'static>]) -> String {
         let out: Vec<String> = lines
             .iter()
@@ -608,8 +532,6 @@ impl Selection {
     }
 }
 
-/// The point under a screen cell in lines drawn in `area` from `scroll` on,
-/// clamped into the area.
 fn point_in(area: Rect, scroll: usize, column: u16, row: u16) -> Point {
     let y = row.clamp(area.y, (area.y + area.height).saturating_sub(1)) - area.y;
     (
@@ -618,11 +540,8 @@ fn point_in(area: Rect, scroll: usize, column: u16, row: u16) -> Point {
     )
 }
 
-/// What a body was laid out for: width, tab, expanded, media generation, a
-/// stamp for the Checks tab, and the Markdown heading color.
 type BodyKey = (u16, Tab, bool, u64, u64, Color);
 
-/// A tab's lines, and the figures drawn over them.
 struct Body {
     lines: Vec<Line<'static>>,
     figures: Vec<Figure>,
@@ -634,56 +553,35 @@ struct Page {
     detail: Load<Detail>,
     pending: Option<Detail>,
     tab: Tab,
-    /// The timeline event picked to reply to, by its index.
     focus: Option<usize>,
-    /// The timeline's first line of each event, as laid out last.
     starts: Vec<usize>,
-    /// Scroll the picked event into view on the next draw.
     reveal: bool,
     scroll: usize,
     mode: Mode,
-    /// What the footer says until the next key.
     toast: Option<String>,
-    /// An action on its way to GitHub.
     busy: Option<String>,
-    /// Waiting for the diff, to open the reviewer when it lands.
     code: bool,
     expanded: bool,
     selection: Option<Selection>,
     dragging: bool,
     cache: Option<(BodyKey, Body)>,
-    /// Where the body was drawn last, for the mouse.
     body_area: Rect,
-    /// The pinned header's lines and where they were drawn: selectable
-    /// too, as the lines before the body's.
     header: Vec<Line<'static>>,
     header_area: Rect,
     tab_hits: Vec<(Rect, TabHit)>,
-    /// Where the header shows the pull request's number; a click copies it.
     number_hit: Option<Rect>,
-    /// The check picked on the Checks tab, in the order it lists them.
     check: usize,
-    /// Scroll the picked check, or the log's last error, into view on the next draw.
     follow: bool,
-    /// The body lines the Checks tab drew each check on, and its index.
     check_rows: Vec<(usize, usize)>,
-    /// The Actions job whose steps and log the Checks tab shows instead of the list.
     log: Option<u64>,
-    /// The step or group picked in the job, and those opened.
     pick: Fold,
     open_steps: HashSet<usize>,
     open_groups: HashSet<(usize, usize)>,
-    /// Whether the job's failed or running step was opened once it arrived.
     log_init: bool,
-    /// Scroll to the opened step's last error on the next draw.
     jump: bool,
-    /// The body line each step's and shown group's header is on, and the
-    /// line of each step's last error.
     fold_rows: Vec<(usize, Fold)>,
     step_errors: HashMap<usize, usize>,
-    /// When the shown job was last read.
     log_polled: Instant,
-    /// When the page last asked again, including failed attempts.
     polled: Instant,
 }
 
@@ -736,8 +634,6 @@ impl Page {
             self.cache = None;
             self.follow = true;
         }
-        // Comments opens on a comment picked, so enter replies at once.
-        // With none to pick, the tab says so itself, so no toast.
         if tab == Tab::Comments && self.focus.is_none() {
             let toast = self.toast.take();
             self.pick(1);
@@ -745,15 +641,10 @@ impl Page {
         }
     }
 
-    /// The tab `step` places on (1) or back (-1) from the shown one. A pull
-    /// request's Code tab comes between Comments and Checks; `wrap` goes round
-    /// past the ends, as tab and shift-tab do.
     fn step(&self, step: isize, wrap: bool) -> Step {
         let mut places: Vec<Step> = Tab::ALL.iter().map(|tab| Step::Tab(*tab)).collect();
         match self.kind {
-            // Code sits between Comments and Checks.
             Kind::Pull => places.insert(3, Step::Code),
-            // An issue has no Code or Checks tab.
             Kind::Issue => places.truncate(3),
         }
         let at = places
@@ -772,7 +663,6 @@ impl Page {
         places[next as usize]
     }
 
-    /// The link to this pull request or issue.
     fn url(&self) -> String {
         match self.kind {
             Kind::Pull => self.pr.url(),
@@ -780,7 +670,6 @@ impl Page {
         }
     }
 
-    /// Picks the next (`step` 1) or previous (-1) comment on the timeline to reply to.
     fn pick(&mut self, step: isize) {
         let Load::Ready(detail) = &self.detail else {
             return;
@@ -819,7 +708,6 @@ impl Page {
         }
     }
 
-    /// The composer, holding the picked comment quoted.
     fn reply(&mut self) {
         let Load::Ready(detail) = &self.detail else {
             return;
@@ -845,8 +733,6 @@ impl Page {
             && self.busy.is_none()
     }
 
-    /// Shows the pull request read again, and returns the job to read when
-    /// the open log's check now runs as another job.
     fn refreshed(&mut self, detail: Detail) -> Option<u64> {
         if matches!(self.detail, Load::Ready(_)) && !self.refreshable() {
             self.pending = Some(detail);
@@ -878,7 +764,6 @@ impl Page {
             self.reveal = focus.is_some();
         }
         self.focus = focus;
-        // A refresh can reorder the checks; the picked one stays picked.
         let picked = self.picked_check().map(pr::Check::label);
         let found = picked.and_then(|label| {
             check_order(&detail.checks)
@@ -890,8 +775,6 @@ impl Page {
         }
         self.detail = Load::Ready(detail);
         self.cache = None;
-        // The status and the log describe the same run of the job; a check
-        // that's gone closes its log rather than handing it to another.
         let shown = self.log?;
         let now = found.and_then(|_| job_after_refresh(self.picked_check()));
         if now == Some(shown) {
@@ -907,7 +790,6 @@ impl Page {
         now
     }
 
-    /// Opens a step or group, or closes it.
     fn toggle(&mut self, fold: Fold) {
         match fold {
             Fold::Step(step) => {
@@ -923,7 +805,6 @@ impl Page {
         }
     }
 
-    /// The check picked on the Checks tab.
     fn picked_check(&self) -> Option<&pr::Check> {
         let Load::Ready(detail) = &self.detail else {
             return None;
@@ -939,8 +820,6 @@ impl Page {
         }
     }
 
-    /// The point under a screen cell in the page's lines: the header's,
-    /// then the body's, which start after them. Clamped into the body below it.
     fn point(&self, column: u16, row: u16) -> Point {
         let header = self.header_area;
         if row < self.body_area.y && row >= header.y && !header.is_empty() {
@@ -950,7 +829,6 @@ impl Page {
         (self.header.len() + line, col)
     }
 
-    /// The body line a page point is on, or `None` in the header.
     fn body_line(&self, point: Point) -> Option<usize> {
         point.0.checked_sub(self.header.len())
     }
@@ -968,7 +846,6 @@ impl Page {
     }
 }
 
-/// A row of a job that opens and closes: a step, or a group in one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Fold {
     Step(usize),
@@ -983,49 +860,35 @@ impl Fold {
     }
 }
 
-/// Actions jobs' steps and logs, by job id.
 #[derive(Default)]
 struct Logs {
     jobs: HashMap<u64, Load<pr::JobLog>>,
     inflight: HashSet<u64>,
-    /// Bumped whenever a job arrives, so the Checks tab is laid out again.
     generation: u64,
 }
 
 struct App {
     tx: Sender<Msg>,
-    /// The theme and the UI setting, followed while the view is open.
     look: Look,
-    /// This version's notes, up once after an update until OK.
     news: Option<News>,
-    /// Time spent here, for the home screen's heat map.
     clock: usage::Clock,
     rx: Receiver<Msg>,
     here: Option<Checkout>,
     branch: Option<String>,
-    /// `None` when leaf was started on one pull request; leaving it quits.
     list: Option<List>,
     page: Option<Page>,
-    /// Pull requests read this run, and when.
     details: HashMap<PrRef, (Detail, Instant)>,
-    /// Pull requests being read now.
     inflight: HashSet<PrRef>,
-    /// Pull requests the list fetched ahead; each is tried once.
     prefetched: HashSet<PrRef>,
-    /// Each pull request's patch, and the head commit it's of.
     patches: HashMap<PrRef, (String, String)>,
     patching: HashSet<PrRef>,
     logs: Logs,
     gallery: Gallery,
     now: i64,
-    /// The keys it answers to, as `[keys.pr_list]` and `[keys.pr]` set them.
     keys: KeysConfig,
-    /// The program status record last sent to Rex, so it's sent only when it
-    /// changes. `None` while there's none, or outside Rex.
     status: Option<String>,
 }
 
-/// Runs the pull request viewer until it's closed.
 pub fn run(
     start: Start,
     here: Option<Checkout>,
@@ -1040,7 +903,6 @@ pub fn run(
     let mut terminal = ratatui::init();
     let setup = execute!(io::stdout(), EnableMouseCapture, SetTitle("leaf pr"))
         .and_then(|()| crate::keyboard::enhance());
-    // Asked once the terminal is raw, as the reader does.
     let gallery = Gallery::detect();
     let (tx, rx) = mpsc::channel();
     let mut look = Look::detect();
@@ -1070,7 +932,6 @@ pub fn run(
         Start::Item(pr, kind) => app.open_page(pr, kind),
     }
     let result = setup.and_then(|_| app.event_loop(&mut terminal));
-    // Nothing watches the pull request once leaf quits.
     if app.status.is_some() {
         send_status(&prstatus::clearing());
     }
@@ -1082,8 +943,6 @@ pub fn run(
 }
 
 impl App {
-    /// Shows the list from the last run's answers and asks the open searches
-    /// again, all at once.
     fn open_list(&mut self) {
         let (sources, me) = match &self.here {
             Some(Checkout::Forgejo(instance, repo)) => (
@@ -1114,8 +973,6 @@ impl App {
                 )
             }
         };
-        // Every search twice over: open rows asked now, done ones shown from
-        // last time and asked only once they're looked at.
         let slots: Vec<Slot> = [Status::Open, Status::Done]
             .into_iter()
             .flat_map(|status| {
@@ -1151,8 +1008,6 @@ impl App {
         self.ask_shown();
     }
 
-    /// Asks the searches behind the shown status that haven't been asked
-    /// this run, for both tabs, so flipping tabs finds them ready.
     fn ask_shown(&mut self) {
         let Some(list) = &mut self.list else {
             return;
@@ -1173,7 +1028,6 @@ impl App {
         }
     }
 
-    /// `tab` on the list: open rows or done ones.
     fn flip_status(&mut self) {
         if let Some(list) = &mut self.list {
             list.show_status(list.status.other());
@@ -1181,7 +1035,6 @@ impl App {
         self.ask_shown();
     }
 
-    /// Asks search `index` again; the answer arrives as `Msg::Searched`.
     fn search(&self, index: usize, source: &Source, status: Status) {
         let (tx, asked) = (self.tx.clone(), source.clone());
         std::thread::spawn(move || {
@@ -1190,9 +1043,6 @@ impl App {
         });
     }
 
-    /// `R` on the list: asks again now every search asked this run and those
-    /// behind what's shown, keeping the rows shown until the answers arrive,
-    /// and lets rows be read ahead afresh.
     fn reload_list(&mut self) {
         let Some(list) = &mut self.list else {
             return;
@@ -1202,21 +1052,18 @@ impl App {
             return;
         }
         let asks = list.reload(false);
-        // The tab row's spinner shows it's asking.
         self.prefetched.clear();
         for (index, source, status) in asks {
             self.search(index, &source, status);
         }
     }
 
-    /// Opens a pull request on what's known of it, and reads it again unless that's fresh.
     fn open_page(&mut self, pr: PrRef, kind: Kind) {
         let known = self
             .details
             .get(&pr)
             .map(|(detail, at)| {
                 let mut detail = detail.clone();
-                // Signed upload links expire within minutes; the fresh read brings new ones.
                 if at.elapsed() >= prmedia::SIGNED_LINKS_LAST {
                     detail.media.clear();
                 }
@@ -1253,8 +1100,6 @@ impl App {
         });
     }
 
-    /// Makes the patch at `head` ready: kept from before, read from the
-    /// cache, or fetched in the background.
     fn want_patch(&mut self, pr: &PrRef, head: &str) {
         if self
             .patches
@@ -1277,7 +1122,6 @@ impl App {
         });
     }
 
-    /// Reads the selected pull request ahead once the selection rests on it.
     fn prefetch(&mut self) {
         if self.page.is_some() {
             return;
@@ -1312,7 +1156,6 @@ impl App {
             Action::Comment(_) => "Posting comment…".to_owned(),
             Action::Rerun { scope, .. } => format!("{}…", scope.label()),
         });
-        // The job shown is replaced by a new attempt; the list shows it running.
         if matches!(action, Action::Rerun { .. }) {
             page.log = None;
             page.follow = true;
@@ -1324,7 +1167,6 @@ impl App {
         });
     }
 
-    /// Shows the picked check's steps and log, reading them unless they're here.
     fn open_log(&mut self) {
         let Some(page) = &mut self.page else { return };
         let Some(check) = page.picked_check() else {
@@ -1350,7 +1192,6 @@ impl App {
         }
     }
 
-    /// Reads a job's steps and log, keeping what's shown of it meanwhile.
     fn read_job(&mut self, job: u64) {
         let Some(page) = &mut self.page else { return };
         page.log_polled = Instant::now();
@@ -1391,8 +1232,6 @@ impl App {
         let job = rejob.or_else(|| {
             page.log.filter(|job| {
                 page.tab == Tab::Checks
-                    // Still running, or its log failed to download: GitHub's
-                    // log endpoint often answers 5xx for a moment after a job ends.
                     && matches!(self.logs.jobs.get(job), Some(Load::Ready(log)) if !log.settled())
                     && page.log_polled.elapsed() >= JOB_POLL
             })
@@ -1407,12 +1246,10 @@ impl App {
         }
     }
 
-    /// The Code tab: the reviewer at once when the patch is here, else when it lands.
     fn open_code(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
         let Some(page) = &mut self.page else {
             return Ok(());
         };
-        // An issue has no diff, so there is nothing to open.
         if page.kind == Kind::Issue {
             return Ok(());
         }
@@ -1459,7 +1296,6 @@ impl App {
                 match *result {
                     Ok(detail) => {
                         if shown && detail.kind == Kind::Pull {
-                            // The diff is fetched while the page is read, so Code opens at once.
                             let head = detail.head_sha.clone();
                             self.want_patch(&pr, &head);
                         }
@@ -1475,7 +1311,6 @@ impl App {
                     }
                     Err(e) => {
                         if let Some(page) = self.page.as_mut().filter(|p| p.pr == pr) {
-                            // A failed refresh keeps what was shown.
                             if matches!(page.detail, Load::Ready(_)) {
                                 page.toast = Some(e);
                             } else {
@@ -1502,7 +1337,6 @@ impl App {
                     Ok(log) => {
                         self.logs.jobs.insert(job, Load::Ready(log));
                     }
-                    // A failed refresh keeps what was shown.
                     Err(e) => match self.logs.jobs.get(&job) {
                         Some(Load::Ready(_)) => {
                             if let Some(page) = self.page.as_mut().filter(|p| p.log == Some(job)) {
@@ -1540,7 +1374,6 @@ impl App {
         Ok(())
     }
 
-    /// Hands the terminal to the diff reviewer, then takes it back on the tab it asked for.
     fn review(
         &mut self,
         pr: &PrRef,
@@ -1557,7 +1390,6 @@ impl App {
         let mut options = match crate::diff_options(&loaded.key, failure.clone()) {
             Ok(options) => options,
             Err(error) => {
-                // The Code tab stays closed; the pull request is as it was.
                 if let Some(page) = &mut self.page {
                     page.code = false;
                     page.toast = Some(error.to_string());
@@ -1571,8 +1403,6 @@ impl App {
         crate::keyboard::restore();
         let _ = execute!(io::stdout(), DisableMouseCapture);
         ratatui::restore();
-        // Nothing reads the pull request again while the diff is open, so a
-        // record left here would go stale. The loop sends it again on return.
         if self.status.take().is_some() {
             send_status(&prstatus::clearing());
         }
@@ -1599,7 +1429,6 @@ impl App {
         Ok(())
     }
 
-    /// Whether anything on screen is waiting, so the spinner needs frames.
     fn animating(&self) -> bool {
         match &self.page {
             Some(page) => {
@@ -1619,8 +1448,6 @@ impl App {
         }
     }
 
-    /// Tells Rex about the open pull request shown: its checks and whether it
-    /// can be merged. The record goes when the list or anything else is shown.
     fn report_status(&mut self) {
         if !crate::agent::inside_rex() {
             return;
@@ -1643,7 +1470,6 @@ impl App {
                 self.receive(msg, terminal)?;
             }
             self.gallery.receive();
-            // A video plays only while a tab that can show it is on screen.
             if self.page.as_ref().is_none_or(|p| !p.tab.shows_media()) {
                 self.gallery.stop();
             }
@@ -1656,14 +1482,11 @@ impl App {
             self.poll();
             self.report_status();
             self.now = pr::now();
-            // Following the theme reads a reply from stdin, so only with no key waiting.
             let idle = !event::poll(Duration::ZERO)?;
             self.look.refresh(idle);
             self.gallery.begin();
             terminal.draw(|f| self.draw(f))?;
             self.gallery.flush()?;
-            // Drawn again when the next thing on screen changes: a video or
-            // GIF frame, the loading ring, a spinner, or the half-second clock.
             let idle = if self.animating() {
                 Duration::from_millis(80)
             } else {
@@ -1673,7 +1496,6 @@ impl App {
                 .gallery
                 .next_redraw()
                 .map_or(idle, |next| next.clamp(Duration::from_millis(5), idle));
-            // Wakes in time to follow the theme and the UI setting.
             let wait = wait.min(self.look.due());
             if !event::poll(wait)? {
                 continue;
@@ -1688,7 +1510,6 @@ impl App {
                     }
                 }
                 Event::Mouse(mouse) => self.mouse(mouse, terminal)?,
-                // The redraw after a resize clears the screen, and the images with it.
                 Event::Resize(..) => self.gallery.reset(),
                 _ => {}
             }
@@ -1732,7 +1553,6 @@ impl App {
                 }
                 let point = page.point(mouse.column, mouse.row);
                 let line = page.body_line(point);
-                // A click on a check picks it.
                 if page.tab == Tab::Checks
                     && page.log.is_none()
                     && let Some(&(_, index)) =
@@ -1740,7 +1560,6 @@ impl App {
                 {
                     page.check = index;
                 }
-                // A click on a step opens or closes it.
                 if page.tab == Tab::Checks
                     && page.log.is_some()
                     && let Some(&(_, fold)) =
@@ -1750,8 +1569,6 @@ impl App {
                     page.toggle(fold);
                     return Ok(());
                 }
-                // A click on a video (or its label below) plays it here, or
-                // stops it; a click on an image shows it full size in the browser.
                 let figure = page.cache.as_ref().zip(line).and_then(|((_, body), line)| {
                     body.figures
                         .iter()
@@ -1768,7 +1585,6 @@ impl App {
                         let width = u32::from(cols) * u32::from(gallery.cell().0);
                         match gallery.play(&href, width) {
                             Ok(()) => None,
-                            // Without ffmpeg the browser plays it instead.
                             Err(e @ PlayFailed::NoFfmpeg) => Some(match prmedia::open(&href) {
                                 Ok(()) => format!("{e}, so it opened in the browser"),
                                 Err(open) => format!("{e}, and the browser didn't open ({open})"),
@@ -1790,8 +1606,6 @@ impl App {
                 page.dragging = true;
             }
             MouseEventKind::Drag(MouseButton::Left) if page.dragging => {
-                // Dragging past the body's edge scrolls it; once it's at the top,
-                // a drag upward goes on into the header.
                 let area = page.body_area;
                 let from_body = page
                     .selection
@@ -1802,7 +1616,6 @@ impl App {
                 } else if mouse.row >= area.y + area.height {
                     page.scroll += 1;
                 }
-                // While the body still scrolls, the drag holds at its top row.
                 let row = if scrolling_up { area.y } else { mouse.row };
                 let point = page.point(mouse.column, row);
                 if let Some(selection) = &mut page.selection {
@@ -1828,7 +1641,6 @@ impl App {
         Ok(())
     }
 
-    /// Opens a row's pull request or issue.
     fn choose(&mut self, pr: PrRef) {
         let Some(list) = &self.list else { return };
         let kind = list.kind;
@@ -1865,7 +1677,6 @@ impl App {
                 list.selected = list.selected.saturating_sub(1);
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                // A drag from here selects the text it passes over.
                 list.selection = Some(Selection {
                     anchor: point,
                     head: point,
@@ -1878,8 +1689,6 @@ impl App {
                 else {
                     return;
                 };
-                // A click picks a row; a click on the picked row opens it once
-                // let go, so a drag (to select its number) never opens it.
                 list.pressed = if index == list.selected {
                     list.picked()
                 } else {
@@ -1909,7 +1718,6 @@ impl App {
                         _ => list.selection = None,
                     }
                 }
-                // Still the same pull request: a search can reorder rows mid-click.
                 if let Some(pr) = list.pressed.take()
                     && list.picked().as_ref() == Some(&pr)
                 {
@@ -1920,7 +1728,6 @@ impl App {
         }
     }
 
-    /// Handles a key; `false` closes the viewer.
     fn key(&mut self, key: KeyEvent, terminal: &mut DefaultTerminal) -> io::Result<bool> {
         if self.page.is_some() {
             return self.page_key(key, terminal);
@@ -1932,9 +1739,6 @@ impl App {
         let picked = list.picked();
         list.note = None;
         list.selection = None;
-        // A plain letter or digit bound here acts only while nothing is
-        // typed, so a filter can still hold it; the list's own keys are
-        // arrows, tab, `@`, `R` and ctrl.
         let typing = !list.typed.is_empty()
             && matches!(key.code, KeyCode::Char(c) if c.is_alphanumeric())
             && !key.modifiers.contains(KeyModifiers::CONTROL);
@@ -1945,7 +1749,6 @@ impl App {
             .first()
             .copied();
         match action.filter(|_| !typing) {
-            // Two tabs, so either arrow flips between them.
             Some(PrListAction::SwitchKind) => {
                 list.show(match list.kind {
                     Kind::Pull => Kind::Issue,
@@ -1953,26 +1756,20 @@ impl App {
                 });
                 return Ok(true);
             }
-            // Tab flips open rows and done ones: merged or closed.
             Some(PrListAction::SwitchStatus) => {
                 self.flip_status();
                 return Ok(true);
             }
-            // `@` for "@me": everything, or only what's assigned to you.
             Some(PrListAction::Scope) => {
                 list.show_scope(list.scope.other());
                 return Ok(true);
             }
-            // Asks every search again now rather than waiting. `R` only while
-            // nothing's typed, so a filter can still hold an R (it ignores
-            // case, so `r` starts one); ctrl+r works either way.
             Some(PrListAction::Reload)
                 if list.typed.is_empty() || key.modifiers.contains(KeyModifiers::CONTROL) =>
             {
                 self.reload_list();
                 return Ok(true);
             }
-            // Letters filter the list, so copying the number takes ctrl.
             Some(PrListAction::CopyNumber) => {
                 if let Some(pr) = &picked {
                     let number = format!("#{}", pr.number);
@@ -2157,9 +1954,6 @@ impl App {
         Ok(true)
     }
 
-    /// Does what `action` asks on the page: `Some` with whether leaf stays
-    /// open when it did, `None` when it can't act now, so the next action
-    /// bound to the same key can.
     fn page_action(
         &mut self,
         action: PrAction,
@@ -2178,7 +1972,6 @@ impl App {
         let count = detail.map_or(0, |d| d.checks.len());
         let at = page.fold_rows.iter().position(|(_, f)| *f == page.pick);
         let fold = |index: usize| page.fold_rows.get(index).map(|(_, f)| *f);
-        // Leaves a job's log for the list of checks.
         let close_log = |page: &mut Page| {
             page.selection = None;
             page.log = None;
@@ -2188,8 +1981,6 @@ impl App {
         use PrAction as A;
         match action {
             A::QuitNow => return Ok(Some(false)),
-            // Escape lets go of a selection before it closes the log, and
-            // before it leaves.
             A::Escape if checks && log && page.selection.is_none() => close_log(page),
             A::Escape if self.gallery.any_playing() => self.gallery.stop(),
             A::Escape if page.selection.is_some() => page.selection = None,
@@ -2221,7 +2012,6 @@ impl App {
                 page.check = page.check.saturating_sub(1);
                 page.follow = true;
             }
-            // On Comments, moving goes between comments rather than lines.
             A::Down if page.tab == Tab::Comments => page.pick(1),
             A::Up if page.tab == Tab::Comments => page.pick(-1),
             A::Down => page.scroll += 1,
@@ -2243,8 +2033,6 @@ impl App {
             A::Bottom => page.scroll = usize::MAX,
             A::NextComment => page.pick(1),
             A::PreviousComment => page.pick(-1),
-            // Tab cycles Summary → Timeline → Comments → Code → Checks and
-            // round; shift-tab goes the other way. The arrows stop at the ends.
             A::NextTab | A::PreviousTab | A::RightTab | A::LeftTab => {
                 let forward = matches!(action, A::NextTab | A::RightTab);
                 let wrap = matches!(action, A::NextTab | A::PreviousTab);
@@ -2333,7 +2121,6 @@ impl App {
                 };
             }
             A::Comment => return Ok(None),
-            // On Checks, re-running takes the place of marking it ready.
             A::Rerun if checks => {
                 page.toast = Some(match (page.busy.is_some(), detail) {
                     (true, _) => "Wait for the last action to finish".to_owned(),
@@ -2357,7 +2144,6 @@ impl App {
                     page.toast = Some("Still loading".to_owned());
                     return Ok(Some(true));
                 };
-                // What `available` names each of these by.
                 let c = match action {
                     A::Merge => 'm',
                     A::Close => 'x',
@@ -2395,16 +2181,13 @@ impl App {
         }
         if let Some(news) = &mut self.news {
             let panel = news.draw(f, self.look.ink());
-            // Kitty images sit above the text, so any under the dialog would hide it.
             self.gallery.uncover(panel);
         }
     }
 }
 
-/// What a key leads to on a pull request in this state.
 enum Next {
     Merge,
-    /// Pick why the issue is closed.
     Close,
     Confirm(Action),
     Now(Action),
@@ -2469,14 +2252,10 @@ fn available(detail: &Detail, key: char) -> Result<Next, String> {
     }
 }
 
-/// The job to show once the pull request is read again: the picked check's
-/// job as it is now, since a push or a re-run replaces it with a new one.
 fn job_after_refresh(check: Option<&pr::Check>) -> Option<u64> {
     check.and_then(|c| c.job_id)
 }
 
-/// What GitHub lets you re-run for the picked check, with the keys that
-/// pick each, or why there's nothing.
 fn reruns(detail: &Detail, check: Option<&pr::Check>) -> Result<Vec<(char, Action)>, String> {
     let Some(check) = check else {
         return Err("No check is picked".to_owned());
@@ -2550,8 +2329,6 @@ fn copy(text: &str) {
     let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
 }
 
-/// Writes a program status sequence. A failed write only leaves Rex's
-/// indicator stale; the view carries on.
 fn send_status(sequence: &str) {
     let mut out = io::stdout();
     let _ = out.write_all(sequence.as_bytes()).and_then(|_| out.flush());
@@ -2595,9 +2372,6 @@ fn relation_color(relation: Relation) -> Color {
     }
 }
 
-/// The list: the tabs and a legend, a filter, then the shown tab's rows
-/// newest first on two lines, title above and who and when below, in one
-/// centered column.
 fn draw_list(
     f: &mut Frame,
     list: &mut List,
@@ -2614,7 +2388,6 @@ fn draw_list(
     let total = entries.len();
     list.selected = list.selected.min(total.saturating_sub(1));
 
-    // The tabs, each with how many it has, and a spinner while asking again.
     let row = area.y + 1;
     let mut tabs = Vec::new();
     list.tab_hits.clear();
@@ -2639,9 +2412,6 @@ fn draw_list(
     if list.loading() {
         tabs.push(Span::styled(spinner().to_string(), dim));
     }
-    // Two switches at the right, each the shown side bright and underlined,
-    // the other quiet: whose rows (`@`), then open or done ones (tab). A click
-    // flips either.
     let mut switch = Vec::new();
     let mut labels = Vec::new();
     for scope in [Scope::All, Scope::Assigned]
@@ -2700,8 +2470,6 @@ fn draw_list(
         Rect::new(x, row, width, 1),
     );
 
-    // Beside the filter: what the colors mean for open rows; for done ones,
-    // a sparkline of the last twelve weeks.
     let truncated = list.truncated();
     let mut aside = Vec::new();
     match list.status {
@@ -2808,11 +2576,9 @@ fn draw_list(
             Rect::new(x, top + 1, width, room.saturating_sub(1) as u16),
         );
     } else {
-        // Every line of the list, and the row index each belongs to.
         let mut lines: Vec<(Line<'static>, Option<usize>)> = Vec::new();
         let mut group = None;
         for (index, entry) in entries.iter().enumerate() {
-            // Done rows fall under when they ended: Today, Yesterday, …
             if let Some(ended) = entry.ended.as_ref().filter(|_| list.status == Status::Done) {
                 let here = age_group(&ended.at, now);
                 if group != Some(here) {
@@ -2853,8 +2619,6 @@ fn draw_list(
                 Some(index),
             ));
             let about = match (&entry.ended, list.status) {
-                // The author in their relation's color, so whose it was
-                // still reads without the open list's dot.
                 (Some(Ended { how, at }), Status::Done) => vec![
                     Span::raw("     "),
                     Span::styled(
@@ -2873,10 +2637,8 @@ fn draw_list(
             };
             lines.push((Line::from(about), Some(index)));
         }
-        // Scroll so the picked row stays in view.
         let first_of = |wanted: usize| lines.iter().position(|(_, i)| *i == Some(wanted));
         let at = first_of(list.selected).unwrap_or(0);
-        // A group's heading stays in view above its first row.
         let from = match at.checked_sub(1).map(|above| &lines[above]) {
             Some((_, None)) => at - 1,
             _ => at,
@@ -2945,12 +2707,9 @@ fn draw_list(
     );
 }
 
-/// How many weeks the done list's sparkline covers, and its bars.
 const SPARK_WEEKS: usize = 12;
 const SPARK: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
-/// How many rows ended in each of the last `weeks` weeks, oldest first;
-/// the last is the seven days up to `now`.
 fn weekly(entries: &[Entry], now: i64, weeks: usize) -> Vec<usize> {
     const WEEK: i64 = 7 * 86_400;
     let mut counts = vec![0; weeks];
@@ -2969,7 +2728,6 @@ fn weekly(entries: &[Entry], now: i64, weeks: usize) -> Vec<usize> {
     counts
 }
 
-/// The done list's groups, by how long ago a row ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AgeGroup {
     Today,
@@ -2993,7 +2751,6 @@ impl AgeGroup {
     }
 }
 
-/// Which group a time falls in, counting whole days (UTC) back from `now`.
 fn age_group(iso: &str, now: i64) -> AgeGroup {
     let Some(then) = pr::seconds(iso) else {
         return AgeGroup::Older;
@@ -3008,7 +2765,6 @@ fn age_group(iso: &str, now: i64) -> AgeGroup {
     }
 }
 
-/// A group's heading: its name, a quiet rule, and how many rows it holds.
 fn group_heading(group: AgeGroup, count: usize, width: usize) -> Line<'static> {
     let label = group.label();
     let count = count.to_string();
@@ -3023,8 +2779,6 @@ fn group_heading(group: AgeGroup, count: usize, width: usize) -> Line<'static> {
     ])
 }
 
-/// How a done row ended, as its glyph and color: merged and completed in
-/// purple, as GitHub shows them; not planned quiet.
 fn ending_glyph(how: Ending) -> (&'static str, Color) {
     match how {
         Ending::Merged => ("◆", PURPLE),
@@ -3033,7 +2787,6 @@ fn ending_glyph(how: Ending) -> (&'static str, Color) {
     }
 }
 
-/// Key hints, as many as fit: the key, then what it does, quieter.
 fn keys_line(keys: &[(String, &str)], width: usize) -> Line<'static> {
     let mut spans = Vec::new();
     let mut used = 0;
@@ -3053,7 +2806,6 @@ fn keys_line(keys: &[(String, &str)], width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// `left` and `right` on one line `width` wide, `left` cut short to make room.
 fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
     let right_width: usize = right.iter().map(|s| s.content.width()).sum();
     let room = width.saturating_sub(right_width + 1);
@@ -3078,7 +2830,6 @@ fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> 
     Line::from(spans)
 }
 
-/// The start of `text` that fits `room` columns, with an ellipsis when cut.
 fn clip(text: &str, room: usize) -> String {
     if text.width() <= room {
         return text.to_owned();
@@ -3096,12 +2847,10 @@ fn clip(text: &str, room: usize) -> String {
     out
 }
 
-/// A line's text, as drawn.
 fn plain(line: &Line) -> String {
     line.spans.iter().map(|s| s.content.as_ref()).collect()
 }
 
-/// The part of `text` drawn in columns `from..to`.
 fn columns(text: &str, from: u16, to: u16) -> String {
     let mut col = 0u16;
     let mut out = String::new();
@@ -3115,7 +2864,6 @@ fn columns(text: &str, from: u16, to: u16) -> String {
     out
 }
 
-/// `line` with columns `from..to` reversed, to show them selected.
 fn highlight(line: &Line<'static>, from: u16, to: u16) -> Line<'static> {
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut col = 0u16;
@@ -3145,7 +2893,6 @@ fn highlight(line: &Line<'static>, from: u16, to: u16) -> Line<'static> {
             spans.push(Span::styled(run, style));
         }
     }
-    // A selection past the line's end takes in the line break, as the reader shows it.
     if to == u16::MAX && from <= col {
         spans.push(Span::styled(
             " ",
@@ -3155,7 +2902,6 @@ fn highlight(line: &Line<'static>, from: u16, to: u16) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The page's column: at most `PAGE_WIDTH` wide, centered, with a margin.
 fn column(area: Rect) -> (u16, u16) {
     let width = area.width.saturating_sub(6).min(PAGE_WIDTH);
     (area.x + (area.width - width) / 2, width)
@@ -3196,7 +2942,6 @@ fn draw_page(
             let indent = if matches!(page.detail, Load::Loading) {
                 let text_width = page.pr.label().width() as u16 + 11;
                 let indent = x + width.saturating_sub(text_width) / 2;
-                // A moving field while it loads, the words on a plate over it.
                 if let Some(ink) = ink {
                     let field =
                         Rect::new(area.x, area.y, area.width, area.height.saturating_sub(2));
@@ -3225,7 +2970,6 @@ fn draw_page(
         }
     };
 
-    // The header: the title, one quiet line about it, then the tabs.
     let mut header = vec![Line::default()];
     for line in wrap(&detail.title, w).into_iter().take(2) {
         header.push(Line::from(Span::styled(line, bold)));
@@ -3352,7 +3096,6 @@ fn draw_page(
     f.render_widget(Paragraph::new(shown), page.header_area);
     page.header = header;
 
-    // The body scrolls between the header and the footer.
     let footer_height = footer_height(page, width);
     let body_top = area.y + header_height;
     let body_height = (area.y + area.height)
@@ -3363,7 +3106,6 @@ fn draw_page(
     if let (false, Some(Load::Ready(log))) = (page.log_init, job) {
         let (steps, groups, pick) = job_opening(log);
         page.open_steps = steps;
-        // With `e` on, every group is open already; one in the set would close.
         page.open_groups = if page.expanded {
             HashSet::new()
         } else {
@@ -3383,7 +3125,6 @@ fn draw_page(
             let mut groups: Vec<_> = page.open_groups.iter().collect();
             groups.sort();
             groups.hash(&mut hasher);
-            // Running checks count their seconds.
             if pr::any_running(&detail.checks) {
                 now.hash(&mut hasher);
             }
@@ -3465,7 +3206,6 @@ fn draw_page(
             .iter()
             .find(|(_, fold)| *fold == page.pick)
             .map(|(row, _)| *row);
-        // A job opens on its failed step, scrolled to its last error with the output before it.
         if let Some(header) = header.filter(|_| page.jump) {
             page.jump = false;
             page.follow = false;
@@ -3483,7 +3223,6 @@ fn draw_page(
             }
         }
     }
-    // Keep the picked check, and its workflow's heading above it, in view.
     if std::mem::take(&mut page.follow)
         && page.tab == Tab::Checks
         && page.log.is_none()
@@ -3498,7 +3237,6 @@ fn draw_page(
     let Some((_, body)) = page.cache.as_ref() else {
         return;
     };
-    // The picked comment comes into view a line below the top.
     if std::mem::take(&mut page.reveal)
         && let Some(start) = page.focus.and_then(|i| page.starts.get(i))
     {
@@ -3524,7 +3262,6 @@ fn draw_page(
         .collect();
     f.render_widget(Paragraph::new(visible), page.body_area);
 
-    // Pictures go over the rows held for them; until they arrive, a quiet note does.
     for figure in &body.figures {
         let row = figure.top;
         let on_screen =
@@ -3607,7 +3344,6 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
                 Some(who) => format!("Reply to {who} on #{}", page.pr.number),
                 None => format!("Comment on #{}", page.pr.number),
             };
-            // Why enter didn't send, until the next key; else the keys.
             let hint = match refused {
                 Some(why) => Span::styled(format!("   {why}"), Style::default().fg(RED)),
                 None => Span::styled(
@@ -3630,7 +3366,6 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
             for line in wrapped {
                 lines.push(Line::from(line));
             }
-            // The last rows show, unless the cursor is above them.
             let skip = lines.len().saturating_sub(height as usize).min(caret);
             let rect = Rect::new(x, top.saturating_sub(1), width, height + 1);
             f.render_widget(Clear, rect);
@@ -3723,7 +3458,6 @@ fn footer(f: &mut Frame, page: &Page, area: Rect, x: u16, width: u16, keys: &Key
     f.render_widget(Paragraph::new(line), Rect::new(x, y, width, 1));
 }
 
-/// The keys as `[keys.pr]` binds them, so a rebound key shows here too.
 fn help_rows(kind: Kind, read_only: bool, keys: &Keymap<PrAction>) -> Vec<(String, &'static str)> {
     use PrAction as A;
     let first = |action| keys.first(action);
@@ -3849,7 +3583,6 @@ fn help_rows(kind: Kind, read_only: bool, keys: &Keymap<PrAction>) -> Vec<(Strin
             (quit, "back to the list, or quit"),
         ],
     };
-    // An action left with no key has nothing to show.
     rows.into_iter()
         .filter(|(keys, _)| !keys.trim_matches([',', ' ']).is_empty())
         .collect()
@@ -3901,12 +3634,10 @@ fn draw_help(
     );
 }
 
-/// Word-wraps `text` to `width` columns, keeping its own line breaks.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     wrap_at(text, width, usize::MAX).0
 }
 
-/// `wrap`, and the row that holds character `mark` of `text`.
 fn wrap_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usize) {
     let width = width.max(1);
     let mut out = Vec::new();
@@ -3916,7 +3647,6 @@ fn wrap_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usize) {
         let mut used = 0;
         for (n, word) in paragraph.split(' ').enumerate() {
             if n > 0 {
-                // The space before this word.
                 at += 1;
             }
             let w = word.width();
@@ -3928,7 +3658,6 @@ fn wrap_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usize) {
                 line.push(' ');
                 used += 1;
             }
-            // A word wider than the line breaks wherever it must.
             for c in word.chars() {
                 let cw = c.width().unwrap_or(0);
                 if used + cw > width && used > 0 {
@@ -3944,13 +3673,11 @@ fn wrap_at(text: &str, width: usize, mark: usize) -> (Vec<String>, usize) {
             }
         }
         out.push(line);
-        // The `\n` after the paragraph.
         at += 1;
     }
     (out, marked)
 }
 
-/// A label in the summary's left column, then its value.
 fn field(label: &str, value: Vec<Span<'static>>) -> Line<'static> {
     let mut spans = vec![Span::styled(
         format!("{label:<LABEL$}"),
@@ -3960,8 +3687,6 @@ fn field(label: &str, value: Vec<Span<'static>>) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Status, then only what has something to say: reviewers, labels, checks
-/// that need you, then the description with its pictures.
 fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: Color) -> Body {
     let dim = Style::default().fg(DIM);
     let mut lines = Vec::new();
@@ -4044,7 +3769,6 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
         ));
     }
 
-    // Passing checks are summed up beside the tabs; only those that need you show here.
     let mut checks: Vec<_> = detail
         .checks
         .iter()
@@ -4068,7 +3792,6 @@ fn summary(detail: &Detail, width: usize, gallery: &mut Gallery, heading_color: 
     with_description(lines, detail, width, gallery, heading_color)
 }
 
-/// The summary's fields, then two blank lines and the description.
 fn with_description(
     mut lines: Vec<Line<'static>>,
     detail: &Detail,
@@ -4095,7 +3818,6 @@ fn with_description(
     }
 }
 
-/// How bad a check is, to list the worst first.
 fn rank(status: CheckStatus) -> u8 {
     match status {
         CheckStatus::Failed => 0,
@@ -4105,8 +3827,6 @@ fn rank(status: CheckStatus) -> u8 {
     }
 }
 
-/// The checks grouped by workflow, each group's worst first, and the worst
-/// groups first, with status contexts last: as indices into `checks`.
 fn check_groups(checks: &[pr::Check]) -> Vec<(String, Vec<usize>)> {
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, check) in checks.iter().enumerate() {
@@ -4128,7 +3848,6 @@ fn check_groups(checks: &[pr::Check]) -> Vec<(String, Vec<usize>)> {
     groups
 }
 
-/// Every check in the order the Checks tab lists them.
 fn check_order(checks: &[pr::Check]) -> Vec<usize> {
     check_groups(checks)
         .into_iter()
@@ -4136,8 +3855,6 @@ fn check_order(checks: &[pr::Check]) -> Vec<usize> {
         .collect()
 }
 
-/// The Checks tab: each workflow's checks under its name, with how long each
-/// took, and the body rows each check is on.
 fn checks_tab(
     detail: &Detail,
     picked: usize,
@@ -4200,8 +3917,6 @@ fn checks_tab(
     (lines, rows)
 }
 
-/// What a job opens with as it arrives: its failed steps, or the running one
-/// while it runs; the groups opened; and the step picked.
 fn job_opening(log: &pr::JobLog) -> (HashSet<usize>, HashSet<(usize, usize)>, Fold) {
     let mut steps: HashSet<usize> = (0..log.steps.len())
         .filter(|&i| log.steps[i].status == CheckStatus::Failed)
@@ -4214,7 +3929,6 @@ fn job_opening(log: &pr::JobLog) -> (HashSet<usize>, HashSet<(usize, usize)>, Fo
     {
         steps.insert(running);
     }
-    // A failed step's last error is what it opens on, so a group holding it opens too.
     let mut groups = HashSet::new();
     for &index in &steps {
         let last =
@@ -4238,17 +3952,12 @@ fn job_opening(log: &pr::JobLog) -> (HashSet<usize>, HashSet<(usize, usize)>, Fo
     (steps, groups, pick)
 }
 
-/// A job's steps and log as the Checks tab lays them out.
 struct JobView {
     lines: Vec<Line<'static>>,
-    /// The line each step's and shown group's header is on.
     rows: Vec<(usize, Fold)>,
-    /// Each step's last error line.
     errors: HashMap<usize, usize>,
 }
 
-/// An Actions job like GitHub shows it: its steps, each opened to its log
-/// with line numbers, groups folded until `e`, and the log's own colors.
 fn job_view(
     check: Option<&pr::Check>,
     job: Option<&Load<pr::JobLog>>,
@@ -4406,7 +4115,6 @@ fn job_view(
                 } else if row == 0 {
                     format!("    {number:>digits$}  {}", " ".repeat(indent))
                 } else {
-                    // Wrapped rows hang under the text, past the number.
                     " ".repeat(4 + digits + 2 + indent + 2)
                 };
                 let mut spans = vec![Span::styled(gutter, dim)];
@@ -4429,7 +4137,6 @@ fn job_view(
                 } => {
                     number += 1;
                     let fold = Fold::Group(index, at);
-                    // `e` turns every group the other way.
                     let shown = page.expanded != page.open_groups.contains(&(index, at));
                     let picked = page.pick == fold;
                     let mut spans = ansi_spans(title, if picked { bold } else { Style::default() });
@@ -4467,7 +4174,6 @@ fn job_view(
     view
 }
 
-/// A log line in its kind's look, with its own colors.
 fn log_spans(line: &pr::LogLine) -> Vec<Span<'static>> {
     let (label, style) = match line.kind {
         pr::LineKind::Error => (Some("Error: "), Style::default().fg(RED)),
@@ -4485,7 +4191,6 @@ fn log_spans(line: &pr::LogLine) -> Vec<Span<'static>> {
     spans
 }
 
-/// `text` as spans styled by its color escapes, over `base`; other escapes go.
 fn ansi_spans(text: &str, base: Style) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut style = base;
@@ -4524,8 +4229,6 @@ fn ansi_spans(text: &str, base: Style) -> Vec<Span<'static>> {
     spans
 }
 
-/// `style` after one color escape's parameters; backgrounds are left out,
-/// since they fight the page's.
 fn sgr(params: &str, mut style: Style, base: Style) -> Style {
     let codes: Vec<u16> = params.split(';').map(|p| p.parse().unwrap_or(0)).collect();
     let mut i = 0;
@@ -4571,8 +4274,6 @@ fn sgr(params: &str, mut style: Style, base: Style) -> Style {
     style
 }
 
-/// Spans wrapped to `first` columns, then `rest` for the rows after, at
-/// spaces where a row has one, else anywhere.
 fn wrap_spans(spans: Vec<Span<'static>>, first: usize, rest: usize) -> Vec<Vec<Span<'static>>> {
     let mut width = first.max(1);
     let chars: Vec<char> = spans.iter().flat_map(|s| s.content.chars()).collect();
@@ -4619,8 +4320,6 @@ fn wrap_spans(spans: Vec<Span<'static>>, first: usize, rest: usize) -> Vec<Vec<S
     rows
 }
 
-/// The description laid out by the reader's markdown, with room held for its
-/// pictures when the terminal can draw them, and placeholders when it can't.
 fn description(body: &str, width: u16, gallery: &mut Gallery, heading_color: Color) -> Body {
     let body = pr::visible(body);
     if body.is_empty() {
@@ -4641,9 +4340,6 @@ fn description(body: &str, width: u16, gallery: &mut Gallery, heading_color: Col
     with_media(&body, width, 0, gallery, heading_color)
 }
 
-/// Markdown laid out by the reader, as lines `indent` columns in, with room
-/// held for its pictures and videos and a label under each video. Only for a
-/// terminal that can draw them.
 fn with_media(
     body: &str,
     width: u16,
@@ -4668,7 +4364,6 @@ fn with_media(
         figure.x += indent;
     }
     let mut lines = rows(&laid.rows, indent);
-    // Trailing blank rows go, but not the rows a picture at the end is drawn over.
     let held = laid
         .figures
         .iter()
@@ -4711,7 +4406,6 @@ fn with_media(
     }
 }
 
-/// The reader's laid-out rows as lines, `indent` columns in.
 fn rows(rows: &[render::Row], indent: u16) -> Vec<Line<'static>> {
     rows.iter()
         .map(|row| {
@@ -4730,9 +4424,6 @@ fn rows(rows: &[render::Row], indent: u16) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// A comment quoted to start a reply, or `None` for an event with nothing to quote.
-/// Why `body` can't be posted: nothing written, or a reply that's only the
-/// comment it quotes.
 fn empty_comment(body: &str, reply: bool) -> Option<&'static str> {
     let own = body
         .lines()
@@ -4756,8 +4447,6 @@ fn quoted(event: &pr::Event) -> Option<String> {
     if body.is_empty() {
         return None;
     }
-    // Only what the comment says itself: quoting its quotes too would nest
-    // the whole thread one level deeper with every reply.
     let own: Vec<&str> = quote_lines(&body)
         .into_iter()
         .filter(|(quote, _)| !quote)
@@ -4775,8 +4464,6 @@ fn quoted(event: &pr::Event) -> Option<String> {
     Some(quote)
 }
 
-/// Each of `body`'s lines, and whether it quotes something: a `>` line
-/// outside a code block.
 fn quote_lines(body: &str) -> Vec<(bool, &str)> {
     let mut fenced = false;
     body.lines()
@@ -4790,7 +4477,6 @@ fn quote_lines(body: &str) -> Vec<(bool, &str)> {
         .collect()
 }
 
-/// `body` with each quote in it cut down to one line saying how long it was.
 fn without_quotes(body: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut run = 0usize;
@@ -4821,28 +4507,22 @@ fn without_quotes(body: &str) -> String {
     out.join("\n")
 }
 
-/// A list of events laid out: its lines, the first line of each event (by
-/// timeline index), and the pictures drawn over the lines.
 struct Listed {
     lines: Vec<Line<'static>>,
     starts: Vec<usize>,
     figures: Vec<Figure>,
 }
 
-/// Which events a list of them holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Events {
     All {
         expanded: bool,
     },
-    /// Only those with a comment to quote, each in full.
     Comments {
         quotes: bool,
     },
 }
 
-/// The timeline's lines, and the first line of each event. The `focus`
-/// event, picked to reply to, has its rail drawn bright instead of dim.
 fn timeline(
     detail: &Detail,
     width: usize,
@@ -4863,8 +4543,6 @@ fn timeline(
     )
 }
 
-/// The Comments tab: every comment and review with something to say, in
-/// full. `starts` is still by timeline index, as `focus` is.
 fn comments(
     detail: &Detail,
     width: usize,
@@ -4914,7 +4592,6 @@ fn events(
     gallery: &mut Gallery,
     heading_color: Color,
 ) -> Listed {
-    // The Comments tab shows each comment whole; `e` shows quotes too.
     let (quotes, expanded) = match which {
         Events::All { expanded } => (expanded, expanded),
         Events::Comments { quotes } => (quotes, true),
@@ -5009,9 +4686,6 @@ fn events(
                     None,
                 ),
             };
-        // The picked comment stands out: a pointer for its glyph, a thick
-        // blue rail down its body, and a reminder of what enter does, but
-        // only when that fits without cutting the header's own words.
         let (left, right) = if picked {
             let mut left = vec![Span::styled("▶  ", accent)];
             left.extend(what);
@@ -5040,8 +4714,6 @@ fn events(
         if let Some(body) = body.map(|b| pr::visible(&b)).filter(|b| !b.is_empty()) {
             let body = if quotes { body } else { without_quotes(&body) };
             let room = (width as u16).saturating_sub(indent);
-            // A cut-short excerpt would cut a picture in two, so pictures
-            // show only where comments are shown whole.
             let rendered = if expanded && gallery.shows_media() {
                 let laid = with_media(&body, room, indent, gallery, heading_color);
                 let top = lines.len();
@@ -5074,7 +4746,6 @@ fn events(
                 ]));
             }
         }
-        // The picked comment's rail runs on to the next event.
         lines.push(Line::from(Span::styled(
             if picked { "┃" } else { "│" },
             rail,
@@ -5088,7 +4759,6 @@ fn events(
     }
 }
 
-/// Swaps markdown and HTML images for `▣ alt` so they don't leave blank space.
 fn without_images(text: &str) -> String {
     use std::sync::LazyLock;
 
@@ -5114,8 +4784,6 @@ fn without_images(text: &str) -> String {
     .into_owned()
 }
 
-/// Markdown laid out by the reader, as lines `indent` columns in. Images
-/// become a short placeholder: used where pictures can't be drawn.
 fn markdown(text: &str, width: u16, indent: u16, heading_color: Color) -> Vec<Line<'static>> {
     let text = without_images(text);
     let laid =
@@ -5258,7 +4926,6 @@ mod tests {
                 }
             }
         }
-        // Wrapped, not cut: the whole note is still there.
         let view = job_view(None, Some(&missing), &page, 24, 0);
         let text: String = view.lines.iter().map(|l| plain(l)).collect();
         assert!(text.contains("GitHub."), "{text}");
@@ -5898,7 +5565,6 @@ mod tests {
         assert!(empty_comment(">\n> two lines", true).is_some());
         assert_eq!(empty_comment("> what bot said\n\nthanks", true), None);
         assert_eq!(empty_comment("thanks", false), None);
-        // A comment of your own may be a quote alone.
         assert_eq!(empty_comment("> from the docs", false), None);
     }
 
@@ -5954,7 +5620,6 @@ mod tests {
         );
         let shown = texts(&lines);
         assert!(shown[0].starts_with("◆  bot commented"), "{shown:?}");
-        // Picked, it's pointed at, its rail is thick, and enter is named.
         let picked = comments(
             &d,
             60,
@@ -5969,7 +5634,6 @@ mod tests {
         assert!(picked[0].starts_with("▶  bot commented"), "{picked:?}");
         assert!(picked[0].contains("enter replies"), "{picked:?}");
         assert!(picked[1].starts_with('┃'), "{picked:?}");
-        // Too narrow for the hint, the header keeps its own words whole.
         let narrow = comments(
             &d,
             24,
@@ -6055,7 +5719,6 @@ mod tests {
         assert_eq!(page.step(-1, false), Step::Stay);
         assert_eq!(page.step(-1, true), Step::Tab(Tab::Checks));
         page.show(Tab::Comments);
-        // Opening Comments picks the first comment, ready to reply to.
         assert_eq!(page.focus, Some(1));
         assert_eq!(page.step(1, false), Step::Code);
         page.show(Tab::Checks);
@@ -6242,7 +5905,6 @@ mod tests {
             },
         ]);
         assert_eq!(list.count(), 2);
-        // Newest first, across searches.
         assert_eq!(list.picked().map(|pr| pr.number), Some(2));
         assert!(list.loading());
         list.typed = "quotes".into();
@@ -6252,7 +5914,6 @@ mod tests {
         assert_eq!(list.count(), 1);
         assert!(!list.loading());
         assert_eq!(list.picked().map(|pr| pr.number), Some(3));
-        // The done switch shows the other searches, and the tab stays.
         list.selected = 0;
         list.show_status(Status::Done);
         assert_eq!(list.kind, Kind::Issue);
@@ -6626,7 +6287,6 @@ mod tests {
         assert!(text.contains("◆  ship it"), "{text}");
         assert!(text.contains("me · merged"), "{text}");
         assert!(text.contains("tab open"), "{text}");
-        // The switch can be clicked.
         assert!(
             list.tab_hits
                 .iter()
@@ -6757,7 +6417,6 @@ mod tests {
                 figures: Vec::new(),
             },
         ));
-        // Dragged from "world" back up and to the start of "second": either way round reads the same.
         page.selection = Some(Selection {
             anchor: (1, 5),
             head: (0, 6),
@@ -6800,7 +6459,6 @@ mod tests {
                 figures: Vec::new(),
             },
         ));
-        // A cell on the title row is a header point; one in the body comes after the header's lines.
         assert_eq!(page.point(9, 1), (1, 5));
         assert_eq!(page.point(12, 5), (4, 8));
         assert_eq!(page.body_line((4, 8)), Some(1));
@@ -6826,7 +6484,6 @@ mod tests {
             ),
         ];
         let area = Rect::new(10, 5, 30, 10);
-        // The title, then the number at the row's right end.
         let title = Selection {
             anchor: point_in(area, 0, 15, 6),
             head: point_in(area, 0, 22, 6),

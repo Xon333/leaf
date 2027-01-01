@@ -1,7 +1,3 @@
-//! Mermaid diagrams, drawn by Pele (vendored in `vendor/pele`) under
-//! whichever JavaScript runtime is installed, then rasterized with resvg.
-//! Without a runtime, or when Pele can't read a diagram, it stays a code block.
-
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::ops::Range;
@@ -17,15 +13,10 @@ use resvg::{tiny_skia, usvg};
 use crate::mono::Rgb;
 
 const PELE: &[u8] = leaf_assets::PELE;
-/// Draws each source in `SOURCES`, printing the SVGs split by NULs; one Pele can't read is empty.
 const DRIVER: &str = r#";process.stdout.write(SOURCES.map(s => { try { return pele.render(s).svg; } catch { return ""; } }).join("\0"));"#;
-/// Runtimes tried in turn until one is installed, each reading the script from stdin.
 const RUNTIMES: &[&str] = &["bun", "node"];
-/// Longest the runtime may take over a document's diagrams; Pele sets no time limit of its own.
 const DEADLINE: Duration = Duration::from_secs(10);
-/// Diagrams are drawn sharp at up to this many times the size Pele laid them out at.
 pub const MAX_SCALE: u32 = 4;
-/// Families tried for Pele's `sans-serif`, the first one installed wins.
 const SANS: &[&str] = &[
     "Helvetica",
     "Arial",
@@ -48,7 +39,6 @@ static SIZE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("pattern is valid")
 });
 
-/// System fonts for text in an SVG, with a sans-serif family that's installed.
 pub(crate) static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut fonts = usvg::fontdb::Database::new();
     fonts.load_system_fonts();
@@ -63,8 +53,6 @@ pub(crate) static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|
     Arc::new(fonts)
 });
 
-/// Loading the system fonts can take longer than drawing a diagram. Let
-/// the SVG parser ask for them at the first text span, including nested SVGs.
 pub(crate) fn svg_options() -> usvg::Options<'static> {
     let mut options = usvg::Options::default();
     let select = options.font_resolver.select_font;
@@ -77,8 +65,6 @@ pub(crate) fn svg_options() -> usvg::Options<'static> {
     options
 }
 
-/// Each fenced ```mermaid block in `markdown`: its byte range, fences
-/// included, and the diagram's source.
 pub fn blocks(markdown: &str) -> Vec<(Range<usize>, String)> {
     let mut found = Vec::new();
     let mut open: Option<(Range<usize>, String)> = None;
@@ -104,11 +90,9 @@ pub fn blocks(markdown: &str) -> Vec<(Range<usize>, String)> {
 #[derive(Clone)]
 pub struct Diagram {
     svg: String,
-    /// Pixel size Pele laid the diagram out at.
     pub size: (u32, u32),
 }
 
-/// Draws every source, in order; `None` for one that can't be drawn.
 pub fn render(sources: &[String]) -> Vec<Option<Diagram>> {
     let none = || sources.iter().map(|_| None).collect();
     if sources.is_empty() {
@@ -152,13 +136,8 @@ pub fn render(sources: &[String]) -> Vec<Option<Diagram>> {
     svgs.into_iter().map(Diagram::new).collect()
 }
 
-/// Feeds `script` to the runtime and returns what it printed, or `None` if
-/// it fails or is still running at `deadline` (then it's killed).
 fn finish(mut child: Child, script: impl Into<String>, deadline: Duration) -> Option<String> {
     let (mut stdin, mut stdout) = (child.stdin.take()?, child.stdout.take()?);
-    // Written and read on their own threads, so a runtime that stalls on
-    // either pipe still stops at the deadline. A failed write shows as a
-    // failed run or a short answer.
     let script = script.into();
     std::thread::spawn(move || stdin.write_all(script.as_bytes()));
     let (tx, rx) = mpsc::channel();
@@ -178,7 +157,6 @@ fn finish(mut child: Child, script: impl Into<String>, deadline: Duration) -> Op
         .then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
-/// `text` as a JavaScript string literal.
 fn js_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -200,13 +178,10 @@ fn hex([r, g, b]: Rgb) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// `a` moved `amount` of the way to `b`, as a CSS color.
 fn mix(a: Rgb, b: Rgb, amount: f32) -> String {
     hex([0, 1, 2].map(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * amount).round() as u8))
 }
 
-/// Pele's colors for a diagram in `ink` on `paper`: lines and text in the
-/// ink, boxes a faint tint of it, borders and notes in between.
 fn palette(ink: Rgb, paper: Rgb) -> Vec<(&'static str, String)> {
     vec![
         ("--pele-bg", hex(paper)),
@@ -219,13 +194,8 @@ fn palette(ink: Rgb, paper: Rgb) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Swaps the CSS variables Pele colors with for their values (resvg doesn't
-/// read variables). Pele declares its own variables from `--pele-*` ones,
-/// with fallbacks for those `set` leaves out. The declarations go once
-/// used: resvg drops a style that has any.
 fn resolve_vars(svg: &str, set: &[(&str, String)]) -> String {
     let mut svg = svg.to_owned();
-    // Each pass resolves one level of variables defined from others.
     for _ in 0..4 {
         let mut known: HashMap<&str, &str> = DECL
             .captures_iter(&svg)
@@ -265,12 +235,10 @@ impl Diagram {
         })
     }
 
-    /// The diagram's SVG in `ink` on `paper`, readable by anything that draws SVG.
     pub fn themed_svg(&self, ink: Rgb, paper: Rgb) -> String {
         resolve_vars(&self.svg, &palette(ink, paper))
     }
 
-    /// The diagram in `ink` on a transparent `paper`, at most `width` pixels wide.
     pub fn rasterize(&self, width: u32, ink: Rgb, paper: Rgb) -> Option<RgbaImage> {
         let width = width.min(self.size.0 * MAX_SCALE);
         let options = svg_options();

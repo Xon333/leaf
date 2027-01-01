@@ -1,6 +1,3 @@
-//! `leaf voices`: pick who reads aloud, in a Rex-style list. The built-in
-//! voices show at once; Microsoft's full list replaces them when it arrives.
-
 use std::io;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -37,7 +34,6 @@ fn listing(
     (vec![Section { title, rows }], names)
 }
 
-/// Shows the voices until one is picked, or `None` when closed.
 pub fn pick(current: &str) -> io::Result<Option<String>> {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
@@ -46,7 +42,6 @@ pub fn pick(current: &str) -> io::Result<Option<String>> {
     let mut voices = edge::built_in();
     let mut complete = false;
     let mut typed = TextBox::default();
-    // Starts on the voice reading now.
     let mut selected = voices.iter().position(|v| v.name == current).unwrap_or(0);
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle("Voice"));

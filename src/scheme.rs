@@ -1,6 +1,3 @@
-//! Which theme leaf draws in, and following it as it changes: `LEAF_THEME`,
-//! then Rex's theme, then the terminal's own colors.
-
 use crate::mono::Rgb;
 
 use std::time::{Duration, Instant};
@@ -10,13 +7,9 @@ use ratatui::style::Color;
 use crate::rextheme;
 use crate::theme::{self, Theme};
 
-/// How often a terminal's theme, or the UI setting, is checked again.
 pub const EVERY: Duration = Duration::from_secs(1);
-/// How often Rex's theme is read again: a cheap call to cfprefsd, often
-/// enough that the dither follows a switch along with the rest of Rex.
 pub const REX_EVERY: Duration = Duration::from_millis(250);
 
-/// What's known of the theme: its colors when it gave them, and whether it's light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Colors {
     pub theme: Option<Theme>,
@@ -24,7 +17,6 @@ pub struct Colors {
 }
 
 impl Colors {
-    /// Nothing known: a dark theme is assumed.
     pub const DARK: Colors = Colors {
         theme: None,
         light: false,
@@ -37,18 +29,13 @@ impl Colors {
         }
     }
 
-    /// Blue from the active palette, with ANSI colors when it is unknown.
     pub fn heading_color(self) -> Color {
         self.readable(|theme| theme.blue, Color::Blue, Color::LightBlue)
     }
 
-    /// A palette slot made readable on the background: mixed toward the text
-    /// color when it is as light (or dark) as the background. Without the
-    /// palette, the ANSI color for a light or a dark background.
     pub fn readable(self, slot: fn(Theme) -> Rgb, on_light: Color, on_dark: Color) -> Color {
         match self.theme {
             Some(theme) => {
-                // A standard ANSI color can be faint on a background of its own lightness.
                 let color = slot(theme);
                 let [r, g, b] = if theme::is_light(color) == self.light {
                     let ink = if self.light { [0; 3] } else { [255; 3] };
@@ -84,24 +71,11 @@ pub(crate) const HEADING_COLOR_CASES: [(Colors, Color); 2] = [
     ),
 ];
 
-/// Where the colors came from, which says whether and how they're rechecked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
-    /// `LEAF_THEME`, or a terminal that won't say when its theme changes.
     Fixed,
-    /// Rex's theme, read again every `REX_EVERY`.
     Rex { checked: Instant },
-    /// The terminal reports its light or dark theme (Ghostty does), so it is
-    /// asked again every `EVERY`, and its colors read again on a switch.
     Followed { light: bool, checked: Instant },
-    /// A Rex pane that another machine's Rex app shows, or that no app has
-    /// claimed yet. Until an app claims the pane, the terminal answers with
-    /// Rex's built-in palette and doesn't give its background; once one does,
-    /// every color is that app's theme. So the background is asked for every
-    /// `EVERY`, and all the colors read again when it starts answering and
-    /// whenever it changes, as it does when the theme is switched. While it
-    /// doesn't answer, only light or dark is followed, and the last theme an
-    /// app gave is kept.
     Pushed {
         light: bool,
         background: Option<Rgb>,
@@ -110,14 +84,10 @@ pub enum Scheme {
 }
 
 impl Scheme {
-    /// `LEAF_THEME` first, then Rex's theme, then the terminal's colors, then
-    /// its light or dark theme or background; dark when none say. Asks the
-    /// terminal, so call it once the screen is in raw mode.
     #[cfg(not(test))]
     pub fn detect() -> (Self, Colors) {
         use std::io::IsTerminal;
 
-        // The setting holds even when stdin isn't a terminal to ask.
         if let Some(light) = theme_hint(std::env::var("LEAF_THEME").ok().as_deref()) {
             return (Scheme::Fixed, Colors { theme: None, light });
         }
@@ -159,7 +129,6 @@ impl Scheme {
         (Scheme::Fixed, Colors::DARK)
     }
 
-    /// How long this scheme waits between checks.
     fn every(self) -> Duration {
         match self {
             Scheme::Rex { .. } => REX_EVERY,
@@ -167,8 +136,6 @@ impl Scheme {
         }
     }
 
-    /// Checks again once its wait has passed: the colors now for Rex, which
-    /// the caller compares; for a terminal, new colors only on a switch.
     pub fn refresh(&mut self) -> Option<Colors> {
         let every = self.every();
         let checked = match self {
@@ -188,11 +155,8 @@ impl Scheme {
             } => {
                 let now = crate::viewer::query_color(11);
                 if now != *background {
-                    // Recorded both ways, so a later claim is read again even
-                    // when it brings the same background.
                     *background = now;
                     if now.is_some() {
-                        // An app gave the pane its theme, or a new one.
                         let colors = pushed(now)?;
                         *light = colors.light;
                         return Some(colors);
@@ -224,9 +188,6 @@ impl Scheme {
         }
     }
 
-    /// Puts the next check off for another wait, when the caller can't let it
-    /// ask the terminal now (a key is waiting or being typed), so `due` doesn't
-    /// stay at zero and spin the event loop meanwhile.
     pub fn defer(&mut self) {
         match self {
             Scheme::Fixed | Scheme::Rex { .. } => {}
@@ -236,14 +197,10 @@ impl Scheme {
         }
     }
 
-    /// Whether checking again asks the terminal, which reads its reply from
-    /// stdin and could swallow a key typed meanwhile. Rex's theme comes from
-    /// cfprefsd, which is safe at any moment.
     pub fn asks_terminal(self) -> bool {
         matches!(self, Scheme::Followed { .. } | Scheme::Pushed { .. })
     }
 
-    /// How long an event loop may sleep before the scheme is due again.
     pub fn due(self) -> Option<Duration> {
         match self {
             Scheme::Fixed => None,
@@ -256,10 +213,6 @@ impl Scheme {
     }
 }
 
-/// The colors of a pane another machine's Rex app shows, once the terminal
-/// gives its `background`: the app's whole theme when the terminal says all of
-/// it, else just whether the background is light. `None` before the app has
-/// claimed the pane.
 fn pushed(background: Option<Rgb>) -> Option<Colors> {
     let background = background?;
     Some(match Theme::query() {
@@ -271,7 +224,6 @@ fn pushed(background: Option<Rgb>) -> Option<Colors> {
     })
 }
 
-/// `LEAF_THEME=light` or `dark` sets the theme outright.
 fn theme_hint(value: Option<&str>) -> Option<bool> {
     match value?.trim().to_ascii_lowercase().as_str() {
         "light" => Some(true),
@@ -298,7 +250,6 @@ mod tests {
             checked: Instant::now(),
         };
         assert!(followed.due().is_some_and(|wait| wait <= EVERY));
-        // Not due yet, so the terminal isn't asked.
         assert_eq!(followed.refresh(), None);
         let mut rex = Scheme::Rex {
             checked: Instant::now(),
@@ -313,7 +264,6 @@ mod tests {
         assert!(pushed.asks_terminal());
         assert!(pushed.due().is_some_and(|wait| wait <= EVERY));
         assert_eq!(pushed.refresh(), None);
-        // Overdue but not allowed to ask: deferring puts it off a whole wait.
         let long_ago = Instant::now().checked_sub(EVERY * 2).unwrap();
         let mut overdue = Scheme::Pushed {
             light: false,

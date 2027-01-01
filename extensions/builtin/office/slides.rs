@@ -1,10 +1,3 @@
-//! A PowerPoint deck, read by leaf itself: one page per slide. Shown as
-//! designed, each slide is drawn from its XML with its master, layout and
-//! theme: backgrounds, shapes, pictures, text in the deck's own fonts,
-//! tables, charts and SmartArt. Shown in the terminal's font, it's the
-//! slide's words, tables and pictures as text. Speaker notes sit beneath
-//! either way.
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -24,24 +17,17 @@ use crate::ooxml::{
 };
 use roxmltree::{Document, Node};
 
-/// Width slides are measured at before the screen picks the real one.
 const MEASURE_WIDTH: u32 = crate::render::PAGE_PIXELS;
-/// Widest a slide is drawn, in pixels.
 const MAX_WIDTH: u32 = 3200;
 
 const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
 
 struct Deck {
     package: Package,
-    /// Slide size in points.
     size: (f32, f32),
-    /// Each shown slide's part name.
     slides: Vec<String>,
-    /// The presentation's default text style, for text boxes.
     default_style: Option<String>,
-    /// Each slide as text, for the terminal look.
     text: Vec<String>,
-    /// Each slide's speaker notes, as markdown.
     notes: Vec<String>,
     look: Cell<Look>,
     pictures: RefCell<HashMap<String, (u32, u32)>>,
@@ -73,7 +59,6 @@ pub fn open(path: &Path) -> Result<Doc, PackageFailed> {
     let mut slides = Vec::new();
     if let Some(list) = root.child("sldIdLst") {
         for id in list.kids("sldId") {
-            // `r:id`, not the slide's numeric `id`.
             let Some(rel) = id
                 .attributes()
                 .find(|a| a.name() == "id" && a.namespace().is_some())
@@ -119,7 +104,6 @@ pub fn open(path: &Path) -> Result<Doc, PackageFailed> {
     })
 }
 
-/// The XML a slide is drawn from: itself, its layout, master and theme.
 struct Sources {
     slide: String,
     slide_rels: Vec<Rel>,
@@ -213,7 +197,6 @@ impl Deck {
 
     fn collect_text(&self, ctx: &Ctx, tree: Node, out: &mut Vec<TextBlock>) {
         for node in shapes(tree) {
-            // Where a shape sits on the slide, through the groups around it.
             let rect = |n: Node| {
                 Ctx::props(n)
                     .and_then(|p| p.child("xfrm"))
@@ -238,7 +221,6 @@ impl Deck {
                         .is_some_and(|k| matches!(k, "title" | "ctrTitle"));
                     let cascade = ctx.cascade(node, ph, master_ph, layout_ph);
                     let md = drawing::body_markdown(body, title.then_some(2), &cascade, ctx.theme);
-                    // Its largest size set in the text, else the size it inherits.
                     let size = body
                         .descendants()
                         .filter(|n| n.has_tag_name_local("rPr"))
@@ -415,7 +397,6 @@ impl Deck {
             number: index + 1,
             map: Cell::new(NO_MAP),
         };
-        // The background: the slide's own, else its layout's, else its master's.
         let paper = docs.iter().zip(rels.iter()).find_map(|(doc, rels)| {
             let doc = (*doc)?;
             let bg = doc.root_element().path(&["cSld", "bg"])?;
@@ -488,8 +469,6 @@ fn tree<'a, 'i>(root: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
     root.path(&["cSld", "spTree"])
 }
 
-/// The drawable children of a shape tree, taking each `AlternateContent`'s
-/// fallback.
 fn shapes<'a, 'i>(tree: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
     let mut out = Vec::new();
     for child in tree.children().filter(|n| n.is_element()) {
@@ -505,7 +484,6 @@ fn shapes<'a, 'i>(tree: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
     out
 }
 
-/// A shape's placeholder type and index, if it's a placeholder.
 fn placeholder<'a>(sp: Node<'a, '_>) -> Option<(Option<&'a str>, Option<&'a str>)> {
     let nv = sp
         .children()
@@ -525,7 +503,6 @@ fn same_type(a: Option<&str>, b: Option<&str>) -> bool {
     norm(a) == norm(b)
 }
 
-/// Finds the placeholder in `tree` that a slide's placeholder inherits from.
 fn find_placeholder<'a, 'i>(
     tree: Option<Node<'a, 'i>>,
     kind: Option<&str>,
@@ -558,12 +535,9 @@ struct Ctx<'a, 'i> {
     styles: Option<Node<'a, 'i>>,
     default_style: Option<Node<'a, 'i>>,
     number: usize,
-    /// How the group being drawn maps its children's coordinates onto the
-    /// slide: scale x and y, then offset x and y.
     map: Cell<Map>,
 }
 
-/// How a group maps its children onto the slide: scale x and y, then shift x and y.
 type Map = (f32, f32, f32, f32);
 
 const NO_MAP: Map = (1.0, 1.0, 0.0, 0.0);
@@ -579,7 +553,6 @@ impl<'a, 'i> Ctx<'a, 'i> {
         }
     }
 
-    /// The master and layout placeholders a placeholder inherits from.
     fn inherited(
         &self,
         ph: Option<(Option<&str>, Option<&str>)>,
@@ -604,8 +577,6 @@ impl<'a, 'i> Ctx<'a, 'i> {
         master: Option<Node<'a, 'i>>,
         layout: Option<Node<'a, 'i>>,
     ) -> Option<(Rect, f32, bool, bool)> {
-        // A placeholder's inherited position is on the slide already; its own
-        // is inside whatever group holds it.
         if let Some(own) = Self::props(node)
             .and_then(|p| p.child("xfrm"))
             .and_then(drawing::xfrm)
@@ -638,13 +609,11 @@ impl<'a, 'i> Ctx<'a, 'i> {
         let doc = Document::parse(&wrapped).ok()?;
         let fill = doc.root_element().children().find(|n| n.is_element())?;
         match drawing::paint(fill, self.theme, &self.part, color).flatten() {
-            // A picture named by the theme lives in the theme's part; fall back to the color.
             Some(Paint::Picture(_)) | None => color.map(Paint::Solid),
             some => some,
         }
     }
 
-    /// The fill and line a shape's style names, by index into the theme.
     fn style_fill(&self, node: Node) -> Option<Paint> {
         let style = node.child("style")?;
         let reference = style.child("fillRef")?;
@@ -748,8 +717,6 @@ impl<'a, 'i> Ctx<'a, 'i> {
         }
     }
 
-    /// Draws a shape tree. On a master or layout, placeholders are prompts
-    /// for slides to fill, so they're left out.
     fn draw_tree(&self, canvas: &mut Canvas, tree: Node, skip_placeholders: bool) {
         for node in shapes(tree) {
             if skip_placeholders && placeholder(node).is_some() {
@@ -928,9 +895,6 @@ impl<'a, 'i> Ctx<'a, 'i> {
         self.map.set(outer);
     }
 
-    /// Maps a group's children into its box, through the groups around it.
-    /// Gives the group's box on the slide, its rotation, and the mapping to
-    /// put back once its children are done.
     fn enter_group(&self, node: Node<'a, 'i>) -> Option<(Rect, f32, Map)> {
         let x = Self::props(node).and_then(|p| p.child("xfrm"))?;
         let (own, rot, ..) = drawing::xfrm(x)?;
@@ -946,7 +910,6 @@ impl<'a, 'i> Ctx<'a, 'i> {
         );
         let outer = self.map.get();
         let rect = self.mapped(own);
-        // Children map into the group's box, then through the groups around it.
         self.map.set((
             outer.0 * gx,
             outer.1 * gy,
@@ -965,8 +928,6 @@ impl<'a, 'i> Ctx<'a, 'i> {
             return;
         };
         if let Some(tbl) = data.child("tbl") {
-            // In a scaled group, the table is laid out at its own size and
-            // scaled with the group, text and all.
             let (sx, sy, ..) = self.map.get();
             if (sx - 1.0).abs() > 1e-3 || (sy - 1.0).abs() > 1e-3 {
                 let _ = write!(
@@ -1035,7 +996,6 @@ impl<'a, 'i> Ctx<'a, 'i> {
             .and_then(|p| p.child("tableStyleId"))
             .and_then(|s| s.text())
             .unwrap_or("");
-        // Office's default table style, unless the table asks for a plain one.
         let styled = !style_id.is_empty()
             && !matches!(
                 style_id,
@@ -1113,7 +1073,6 @@ impl<'a, 'i> Ctx<'a, 'i> {
                 .unwrap_or(1)
                 .max(1)
         };
-        // PowerPoint grows a row to fit its text, so measure first.
         let heights: Vec<f32> = rows
             .iter()
             .enumerate()
@@ -1221,8 +1180,6 @@ impl<'a, 'i> Ctx<'a, 'i> {
     }
 }
 
-/// A SmartArt graphic's drawing (the shapes PowerPoint saved for it) and
-/// that drawing's relationships.
 fn smartart(package: &Package, rels: &[Rel], data: Node) -> Option<(String, Vec<Rel>)> {
     let ids = data.child("relIds")?;
     let data_rel = rel_by_id(rels, ids.attr("dm")?)?;
@@ -1277,7 +1234,6 @@ fn table_markdown(tbl: Node) -> String {
     md
 }
 
-/// A piece of a slide read as text, and where it sits on the slide.
 #[derive(Debug, Clone)]
 struct TextBlock {
     rect: Rect,
@@ -1287,27 +1243,18 @@ struct TextBlock {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum BlockKind {
-    /// The slide's title placeholder.
     Title,
-    /// A text box, with its largest font size in points (0 when it inherits it).
     Text {
         size: f32,
     },
     Picture,
-    /// A table, chart or SmartArt.
     Other,
 }
 
-/// Smallest a picture is, as a share of the slide's width and height, to
-/// be worth showing as text: smaller ones are icons and bullets.
 const ICON_SHARE: f32 = 0.12;
-/// Thinner than this share of the slide, a picture is a rule or an accent bar.
 const RULE_SHARE: f32 = 0.03;
-/// Share of the slide a picture covers to count as its background.
 const BACKGROUND_SHARE: f32 = 0.45;
 
-/// A slide's blocks as markdown: decoration left out, the title first, the
-/// rest in reading order.
 fn slide_markdown(blocks: Vec<TextBlock>, (w, h): (f32, f32)) -> String {
     let mut seen = std::collections::HashSet::new();
     let mut blocks: Vec<TextBlock> = blocks
@@ -1315,7 +1262,6 @@ fn slide_markdown(blocks: Vec<TextBlock>, (w, h): (f32, f32)) -> String {
         .filter(|b| !b.md.trim().is_empty())
         .filter(|b| {
             let r = b.rect;
-            // Off the slide: notes to self, parked shapes.
             let sized = r.w > 0.0 || r.h > 0.0;
             !(sized && (r.x >= w || r.y >= h || r.x + r.w <= 0.0 || r.y + r.h <= 0.0))
         })
@@ -1329,7 +1275,6 @@ fn slide_markdown(blocks: Vec<TextBlock>, (w, h): (f32, f32)) -> String {
             let background = r.w * r.h > w * h * BACKGROUND_SHARE;
             !icon && !rule && !background && seen.insert(b.md.clone())
         })
-        // A color written down while designing, such as `#D4C8FF`.
         .filter(|b| {
             let text = b.md.trim().trim_start_matches('\\');
             !(text.len() == 7
@@ -1337,8 +1282,6 @@ fn slide_markdown(blocks: Vec<TextBlock>, (w, h): (f32, f32)) -> String {
                 && text[1..].chars().all(|c| c.is_ascii_hexdigit()))
         })
         .collect();
-    // Without a title placeholder, the one short line set larger than any
-    // other text is the title.
     if !blocks.iter().any(|b| b.kind == BlockKind::Title) {
         let size = |b: &TextBlock| match b.kind {
             BlockKind::Text { size } => size,
@@ -1359,7 +1302,6 @@ fn slide_markdown(blocks: Vec<TextBlock>, (w, h): (f32, f32)) -> String {
         }
     }
     let mut ordered = reading_order(blocks);
-    // The title leads, whatever sits above it (a kicker such as "01 — PROBLEM").
     if let Some(i) = ordered.iter().position(|b| b.kind == BlockKind::Title) {
         let title = ordered.remove(i);
         ordered.insert(0, title);
@@ -1371,10 +1313,6 @@ fn slide_markdown(blocks: Vec<TextBlock>, (w, h): (f32, f32)) -> String {
         .join("\n\n")
 }
 
-/// Blocks in the order a reader takes them. The slide is cut in two at its
-/// widest clear gap, across or down, and each side is read the same way:
-/// the top before the bottom, the left before the right. So cards side by
-/// side are read one card at a time, not row by row across all of them.
 fn reading_order(blocks: Vec<TextBlock>) -> Vec<TextBlock> {
     if blocks.len() <= 1 {
         return blocks;
@@ -1401,10 +1339,6 @@ fn reading_order(blocks: Vec<TextBlock>) -> Vec<TextBlock> {
     ordered
 }
 
-/// The widest gap along one axis that no block spans, and where it ends.
-/// Shapes that overlap by a hair still count as apart. A cut always has
-/// blocks on both sides of it, so cutting there always makes progress, even
-/// when shapes share a start (or have no position at all).
 fn widest_gap(blocks: &[TextBlock], span: fn(&TextBlock) -> (f32, f32)) -> Option<(f32, f32)> {
     const TOUCH: f32 = 2.0;
     let mut spans: Vec<(f32, f32)> = blocks.iter().map(span).collect();
@@ -1486,7 +1420,6 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    /// A small deck: a master with a title style, a layout, and slides.
     fn deck(dir: &Path, slides: &[&str], notes: &[&str]) -> std::path::PathBuf {
         let path = dir.join("deck.pptx");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
@@ -1595,7 +1528,6 @@ mod tests {
         assert_eq!(doc.source.image_size("slide-0"), Some((1600, 900)));
         let image = doc.source.decode("slide-0", 400).unwrap();
         assert_eq!(image.dimensions(), (400, 225));
-        // The master's dark background, and the box's orange.
         assert_eq!(image.get_pixel(5, 5).0, [0x10, 0x20, 0x30, 255]);
         assert!(image.pixels().any(|p| p.0 == [0xFF, 0x88, 0x00, 255]));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1619,7 +1551,6 @@ mod tests {
     fn hidden_slides_are_skipped() {
         let dir = temp("hidden");
         let path = deck(&dir, &[TITLE, BOX], &[]);
-        // Hide the second slide.
         let bytes = std::fs::read(&path).unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let out = dir.join("hidden.pptx");

@@ -1,10 +1,3 @@
-//! reStructuredText (`.rst`), as Python and Sphinx projects write their
-//! docs: converted to markdown, then read like any markdown file (see
-//! `markdown::from_converted`), so images beside it, code colors and search
-//! all work. The conversion covers what docs use most: section titles, lists,
-//! literal and code blocks, admonitions, images, tables, field lists and the
-//! common inline markup. Directives it doesn't know are left out.
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -70,8 +63,6 @@ static OPTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^:([\w-]+):\s*(.*)$").expect("valid regex"));
 static INTERPRETED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?::([\w:.+-]+):)?`([^`]+)`(__?)?").expect("valid regex"));
-/// The character after a match is checked in `references`, not matched here,
-/// so it stays free to open the next reference.
 static BARE_REFERENCE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(^|[\s(])([A-Za-z][\w-]*)_").expect("valid regex"));
 static FOOTNOTE_REFERENCE: LazyLock<Regex> =
@@ -79,7 +70,6 @@ static FOOTNOTE_REFERENCE: LazyLock<Regex> =
 static LABELED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?s)(.*?)\s*<([^<>]+)>$").expect("valid regex"));
 
-/// The markdown for a reStructuredText document.
 pub fn to_markdown(text: &str) -> String {
     let lines: Vec<String> = text
         .replace("\r\n", "\n")
@@ -87,9 +77,6 @@ pub fn to_markdown(text: &str) -> String {
         .map(|l| expand_tabs(l).trim_end().to_owned())
         .collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    // A first pass collects the link targets, so references above their
-    // target resolve. Collecting while converting skips literal blocks,
-    // code and comments, where a target is only an example.
     let mut state = State {
         targets: HashMap::new(),
         levels: Vec::new(),
@@ -105,10 +92,7 @@ pub fn to_markdown(text: &str) -> String {
 }
 
 struct State {
-    /// Link targets (`.. _name: url`) by lowercased name.
     targets: HashMap<String, String>,
-    /// Title adornments in the order they first appear, which sets each
-    /// one's heading level: the character and whether it has an overline.
     levels: Vec<(char, bool)>,
 }
 
@@ -124,7 +108,6 @@ impl State {
     }
 }
 
-/// `line` with each tab widened to the next eight-column stop.
 fn expand_tabs(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut column = 0;
@@ -141,8 +124,6 @@ fn expand_tabs(line: &str) -> String {
     out
 }
 
-/// Leading spaces. Tabs are expanded by then, and other whitespace, such
-/// as a no-break space, is text.
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
 }
@@ -151,14 +132,12 @@ fn blank(line: &str) -> bool {
     line.trim().is_empty()
 }
 
-/// A title adornment: one punctuation character repeated, such as `=====`.
 fn adornment(line: &str) -> Option<char> {
     let first = line.chars().next()?;
     (line.len() >= 2 && first.is_ascii_punctuation() && line.chars().all(|c| c == first))
         .then_some(first)
 }
 
-/// `lines` with their shared indent removed.
 fn dedent<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     let least = lines
         .iter()
@@ -172,8 +151,6 @@ fn dedent<'a>(lines: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
-/// The end of the block starting at `start` whose lines are blank or
-/// indented at least `column`, without trailing blank lines.
 fn block_end(lines: &[&str], start: usize, column: usize) -> usize {
     let mut end = start;
     let mut last = start;
@@ -193,8 +170,6 @@ fn fenced(lang: &str, body: &[&str]) -> Vec<String> {
     vec![format!("{fence}{lang}"), code, fence]
 }
 
-/// `lines` each prefixed with `first`, or with `rest` after the first. An
-/// entry holding several lines (a paragraph, a code block) gets a prefix on each.
 fn hang(lines: Vec<String>, first: &str, rest: &str) -> Vec<String> {
     lines
         .iter()
@@ -238,8 +213,6 @@ const ADMONITIONS: [&str; 12] = [
     "deprecated",
 ];
 
-/// Directives whose first lines are an argument (a path, a language, a
-/// title), not content.
 const TAKES_ARGUMENT: [&str; 9] = [
     "image",
     "figure",
@@ -252,7 +225,6 @@ const TAKES_ARGUMENT: [&str; 9] = [
     "admonition",
 ];
 
-/// The GitHub alert an admonition maps to, for those that have one.
 fn alert(name: &str) -> Option<&'static str> {
     match name {
         "note" => Some("NOTE"),
@@ -264,7 +236,6 @@ fn alert(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The markdown for a block of reStructuredText whose base indent is 0.
 fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
@@ -283,7 +254,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             }
         };
 
-        // An indented block: a definition after its term, or a block quote.
         if indent(line) > 0 {
             let end = block_end(lines, i, 1);
             let body = convert(&dedent(&lines[i..end]), state);
@@ -303,13 +273,10 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             continue;
         }
 
-        // Explicit markup: directives, comments, targets, footnotes.
         if line.starts_with("..") && (line == ".." || line.starts_with(".. ")) {
             let end = block_end(lines, i + 1, 1);
             let body = dedent(&lines[i + 1..end]);
             if let Some(c) = TARGET.captures(line) {
-                // The URL may sit on the target's line or in the block under
-                // it, split over lines that join without spaces.
                 let mut url = c.get(2).map_or("", |m| m.as_str()).trim().to_owned();
                 url.extend(body.iter().map(|l| l.trim()));
                 if !url.is_empty() {
@@ -329,8 +296,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             } else if let Some(c) = DIRECTIVE.captures(line) {
                 let name = c[1].to_ascii_lowercase();
                 let mut args = c.get(2).map_or("", |m| m.as_str()).trim().to_owned();
-                // An argument may start on the next line instead, running
-                // until a blank line or the first option.
                 let mut body = &body[..];
                 if args.is_empty() && TAKES_ARGUMENT.contains(&name.as_str()) {
                     let n = body
@@ -383,8 +348,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
                         out.extend(quoted(quote));
                     }
                     name if alert(name).is_some() => {
-                        // GitHub's alert syntax, which the reader draws
-                        // with its own label and color.
                         let mut quote = vec![format!("[!{}]", alert(name).unwrap_or("NOTE"))];
                         if !args.is_empty() {
                             quote.push(inline(args, state));
@@ -422,7 +385,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             continue;
         }
 
-        // A title with an overline and an underline.
         if let Some(c) = adornment(line)
             && i + 2 < lines.len()
             && !blank(lines[i + 1])
@@ -440,7 +402,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             continue;
         }
 
-        // A title with an underline.
         if adornment(line).is_none()
             && let Some(c) = lines.get(i + 1).and_then(|l| adornment(l))
             && lines[i + 1].chars().count() >= line.trim().chars().count().min(4)
@@ -457,7 +418,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             continue;
         }
 
-        // A transition between sections.
         if adornment(line).is_some() && line.len() >= 4 && lines.get(i + 1).is_none_or(|l| blank(l))
         {
             gap(&mut out);
@@ -467,7 +427,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             continue;
         }
 
-        // Tables.
         if line.starts_with('+') && line.ends_with('+') && line.contains("-+") {
             let end = (i..lines.len())
                 .find(|&j| !(lines[j].starts_with('+') || lines[j].starts_with('|')))
@@ -478,8 +437,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             continue;
         }
         if is_simple_border(line) {
-            // Rows may have blank lines between them, so the table ends at
-            // the border followed by a blank line, not at the first blank.
             let end = (i + 1..lines.len())
                 .find(|&j| is_simple_border(lines[j]) && lines.get(j + 1).is_none_or(|l| blank(l)))
                 .map(|j| j + 1)
@@ -491,7 +448,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             continue;
         }
 
-        // Doctest blocks.
         if line.starts_with(">>> ") {
             let end = (i..lines.len())
                 .find(|&j| blank(lines[j]))
@@ -502,7 +458,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             continue;
         }
 
-        // List items and field lists, each with a body that hangs under it.
         let item = BULLET
             .find(line)
             .map(|m| (m.end(), "- ".to_owned()))
@@ -516,8 +471,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
                 })
             });
         if let Some((offset, marker)) = item {
-            // `offset` slices the item's line; `column` is where its text
-            // starts on screen, which a bullet like `•` makes differ.
             let column = line[..offset].chars().count();
             let column = if offset == line.len() {
                 column.max(2)
@@ -546,7 +499,6 @@ fn convert(lines: &[&str], state: &mut State) -> Vec<String> {
             continue;
         }
 
-        // A paragraph, which may introduce a literal block with `::`.
         let mut end = i + 1;
         while end < lines.len()
             && !blank(lines[end])
@@ -594,7 +546,6 @@ fn is_simple_border(line: &str) -> bool {
         && line.split_whitespace().all(|w| w.chars().all(|c| c == '='))
 }
 
-/// A markdown table, from rows of cell text with the header first.
 fn table(rows: Vec<Vec<String>>, state: &State) -> Vec<String> {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut out = Vec::new();
@@ -613,8 +564,6 @@ fn table(rows: Vec<Vec<String>>, state: &State) -> Vec<String> {
     out
 }
 
-/// A grid table (`+---+---+`). One whose cells span columns or rows, which
-/// markdown can't show, comes out as it was written.
 fn grid_table(lines: &[&str], state: &State) -> Vec<String> {
     let border = lines[0];
     let edges: Vec<usize> = border.match_indices('+').map(|(i, _)| i).collect();
@@ -661,7 +610,6 @@ fn grid_table(lines: &[&str], state: &State) -> Vec<String> {
     table(rows, state)
 }
 
-/// A simple table (`=====  =====`), its columns set by the border.
 fn simple_table(lines: &[&str], state: &State) -> Vec<String> {
     let border = lines[0];
     let mut columns: Vec<(usize, usize)> = Vec::new();
@@ -679,8 +627,6 @@ fn simple_table(lines: &[&str], state: &State) -> Vec<String> {
             _ => {}
         }
     }
-    // The border is ASCII, so its byte offsets are character columns. A row
-    // may not be, so its columns are turned into byte offsets before slicing.
     let cell = |line: &str, c: usize| {
         let byte = |column: usize| {
             line.char_indices()
@@ -696,8 +642,6 @@ fn simple_table(lines: &[&str], state: &State) -> Vec<String> {
         line[byte(from)..to].trim().to_owned()
     };
     let mut rows: Vec<Vec<String>> = Vec::new();
-    // A line with an empty first column continues the row above it, but
-    // never across a border.
     let mut continues = false;
     for line in &lines[1..] {
         if is_simple_border(line) {
@@ -726,7 +670,6 @@ fn simple_table(lines: &[&str], state: &State) -> Vec<String> {
     table(rows, state)
 }
 
-/// Inline markup: literals, interpreted text and roles, links and references.
 fn inline(text: &str, state: &State) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -799,7 +742,6 @@ fn spans(text: &str, state: &State) -> String {
     out
 }
 
-/// `name_` references to known targets, and footnote references.
 fn references(text: &str, state: &State) -> String {
     let text = FOOTNOTE_REFERENCE.replace_all(text, "[$1]");
     BARE_REFERENCE

@@ -1,6 +1,3 @@
-//! Shape and draw the reader's proportional text. A line owns the glyph
-//! positions and source ranges used for painting, selection and links.
-
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -73,8 +70,6 @@ struct Glyph {
     cluster: usize,
 }
 
-/// A character set on the terminal grid: where it starts in the shaped text,
-/// its column and width in cells, and its offset in the page text.
 pub struct Slot {
     pub byte: usize,
     pub col: u16,
@@ -84,32 +79,21 @@ pub struct Slot {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-/// Rows shorter than this many pixels are drawn at a multiple of the size.
 const SHARP_HEIGHT: u16 = 28;
 
-/// The pixels each cell is drawn with. Some terminals, Rex among them, report
-/// their cells in points, which is half the pixels on a Retina display, so
-/// text drawn at that size looks blurred once the terminal scales it up.
-/// Small cells are drawn at a whole multiple, up to three, and the terminal
-/// scales the image to fit its cells. Text is still sharp where cells are
-/// already in pixels, as the terminal shrinks the image down.
 pub fn raster_cell((width, height): (u16, u16)) -> (u16, u16) {
     let (width, height) = (width.max(1), height.max(1));
     let scale = SHARP_HEIGHT.div_ceil(height).clamp(1, 3);
     (width * scale, height * scale)
 }
 
-/// The type size for text in the reader font at the regular size.
 fn text_size(height: u16) -> f32 {
     f32::from(height) * 0.75
 }
 
-/// How text is set: flowing like a paragraph, or one character to a cell.
 #[derive(Clone, Copy)]
 enum Set {
     Flow,
-    /// Ligatures are off, since one glyph for two characters would leave a
-    /// cell empty and push its neighbors out of their columns.
     Grid,
 }
 
@@ -171,10 +155,6 @@ fn glyphs(run: &parley::Run<'_, Style>, glyphs: Vec<Glyph>) -> Glyphs {
     }
 }
 
-/// The size that fits the reader font's `m` in one cell, so text set on the
-/// grid doesn't run into its neighbors. Never larger than body text. `None`
-/// when the font is proportional: its narrow letters would sit alone in wide
-/// cells and the row would read as letter-spaced.
 pub fn grid_size(family: &str, (cell_w, height): (u16, u16)) -> Option<f32> {
     let size = text_size(height);
     let advance = |text: &str| {
@@ -192,10 +172,6 @@ pub fn grid_size(family: &str, (cell_w, height): (u16, u16)) -> Option<f32> {
     Some(size * (f32::from(cell_w) / wide).min(1.0))
 }
 
-/// Shapes one row of grid text, such as a line of code or a table row, and
-/// centers each cluster in the cells its characters take in the terminal
-/// layout, so columns line up as they do in the terminal font. `left` is the
-/// row's first column; the terminal still draws anything added left of it.
 pub fn grid(
     family: &str,
     text: &str,
@@ -306,7 +282,6 @@ pub fn layout(
                         .map(|first| first..offsets.next_back().unwrap_or(first) + 1);
                     let right = left + cluster.advance();
                     let slot = output.clusters.len();
-                    // In an RTL ligature its first logical cluster is on the right.
                     let mut glyph_x = if cluster.is_rtl() && cluster.is_ligature_start() {
                         right - cluster.glyphs().map(|glyph| glyph.advance).sum::<f32>()
                     } else {
@@ -340,9 +315,6 @@ pub fn layout(
 }
 
 impl Line {
-    /// Puts clusters in left-to-right order, as hit testing expects. A grid
-    /// row places each cluster in its character's column, so a right-to-left
-    /// run's visual order runs backwards across the cells.
     fn sort_clusters(&mut self) {
         let mut order: Vec<usize> = (0..self.clusters.len()).collect();
         order.sort_by(|&a, &b| self.clusters[a].left.total_cmp(&self.clusters[b].left));
@@ -385,8 +357,6 @@ impl Line {
         last.filter(|_| nearest)
     }
 
-    /// Logical offsets of clusters overlapping the horizontal pixel `span`,
-    /// preferring the cluster under its center when one covers it.
     pub fn offsets_in(&self, span: Range<f32>) -> Vec<usize> {
         let center = (span.start + span.end) * 0.5;
         let mut offsets = Vec::new();
@@ -451,14 +421,10 @@ impl Line {
                         Angle::ZERO,
                     )));
                 }
-                // Terminals thicken their own text (Core Text's font smoothing,
-                // Ghostty's `font-thicken`); without the same, the reader font
-                // looks a weight lighter beside it.
                 let smear = if run.bold { bold_smear(run.size) } else { 0 };
                 for glyph in &run.glyphs {
                     render.embolden(embolden_direction(&mut scaler, glyph.id) * THICKEN);
                     render.offset((glyph.x.fract(), -glyph.y.fract()).into());
-                    // The rasterizer can leave untouched pixels in a reused mask.
                     glyph_image.clear();
                     if !render.render_into(&mut scaler, glyph.id, &mut glyph_image) {
                         continue;
@@ -482,14 +448,8 @@ impl Line {
     }
 }
 
-/// How far each glyph's coverage is grown, in pixels.
 const THICKEN: f32 = 0.2;
 
-/// The sign that makes swash's embolden push a glyph's outline out. swash
-/// guesses one winding for the whole glyph from all its points at once, and
-/// for some glyphs, such as Paper Mono's `i`, it guesses wrong and pulls the
-/// outline in, so the letter thins to a hairline. A trial embolden shows which
-/// way the outline goes.
 fn embolden_direction(scaler: &mut swash::scale::Scaler<'_>, id: u16) -> f32 {
     let Some(outline) = scaler.scale_outline(id) else {
         return 1.0;
@@ -500,8 +460,6 @@ fn embolden_direction(scaler: &mut swash::scale::Scaler<'_>, id: u16) -> f32 {
     if area(&trial) < before { -1.0 } else { 1.0 }
 }
 
-/// The ink an outline covers: the size of its contours' summed signed areas,
-/// with curves approximated by their control points.
 fn area(outline: &swash::scale::outline::Outline) -> f32 {
     use swash::zeno::Verb;
     let shoelace = |points: &[swash::zeno::Point]| {
@@ -534,16 +492,10 @@ fn area(outline: &swash::scale::outline::Outline) -> f32 {
     total.abs() / 2.0
 }
 
-/// How many whole pixels a synthetic bold glyph is widened by.
 fn bold_smear(size: f32) -> u32 {
     (size * 0.07).round().max(1.0) as u32
 }
 
-/// Synthetic bold: the glyph's mask laid over itself `pixels` times, a pixel
-/// further right each time, as terminals draw bold without a bold face.
-/// Moving the outline instead runs a letter's overlapping parts together,
-/// such as the dot and stem of Paper Mono's `i`, and a fractional spread
-/// leaves a soft edge. Whole pixels keep the edges as sharp as regular text.
 fn smear_right(image: &mut swash::scale::image::Image, pixels: u32) {
     let (width, height) = (image.placement.width, image.placement.height);
     if pixels == 0 || width == 0 || image.content != Content::Mask {
@@ -565,9 +517,6 @@ fn smear_right(image: &mut swash::scale::image::Image, pixels: u32) {
     image.placement.width = grown_width;
 }
 
-/// Raises a glyph's partial coverage, as terminals do, so the soft pixels on
-/// a stem's edges read as part of it rather than as a pale fringe.
-/// Full and empty coverage stay as they are.
 static COVERAGE: LazyLock<[u8; 256]> = LazyLock::new(|| {
     const GAMMA: f32 = 1.6;
     std::array::from_fn(|alpha| {
@@ -759,16 +708,13 @@ mod tests {
         };
         assert_eq!(rgb(Some(Color::Yellow), colors), Some([150, 110, 20]));
         assert_eq!(rgb(Some(Color::LightYellow), colors), Some([170, 130, 30]));
-        // Where the terminal didn't say, the theme's named colors still apply.
         assert_eq!(rgb(Some(Color::Blue), colors), Some([24, 62, 133]));
     }
 
     #[test]
     fn small_cells_are_drawn_at_a_multiple_so_retina_text_stays_sharp() {
-        // Rex on a Retina display reports 8 by 16 points for 16 by 32 pixels.
         assert_eq!(raster_cell((8, 16)), (16, 32));
         assert_eq!(raster_cell((7, 9)), (21, 27));
-        // Cells already given in Retina pixels are drawn as they are.
         assert_eq!(raster_cell((16, 32)), (16, 32));
         assert_eq!(raster_cell((0, 0)), (3, 3));
     }
@@ -803,7 +749,6 @@ mod tests {
         let ink = |image: &RgbaImage| image.pixels().map(|p| u32::from(p.0[3])).sum::<u32>();
         let paint = Paint::new(Style::default(), Colors::DARK, [255; 3]);
         let drawn = ink(&line.pixels(100, &[paint; 3]));
-        // The same glyphs straight from the rasterizer, with nothing added.
         let mut bare = 0;
         SCALE.with_borrow_mut(|context| {
             let font = swash::FontRef::from_index(run.font.data.as_ref(), run.font.index as usize)
@@ -824,7 +769,6 @@ mod tests {
 
     #[test]
     fn bold_thickens_every_letter_even_where_the_font_winds_contours_backwards() {
-        // Paper Mono's `i` is one where swash's own winding guess thins it.
         let Some(family) = ["Paper Mono", "Georgia", "DejaVu Serif"]
             .into_iter()
             .find(|family| crate::readerfont::available(family))

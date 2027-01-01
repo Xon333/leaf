@@ -1,9 +1,3 @@
-//! A page of a spreadsheet drawn as a spreadsheet draws it: column letters
-//! and row numbers, gridlines, and each cell in its own font, fill, border
-//! and alignment. Excel workbooks (`.xlsx`, `.xlsm`) bring their cell
-//! styles, column widths and row heights; other sheets get a plain grid
-//! sized to fit their cells.
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -13,13 +7,9 @@ use crate::ooxml::{Color, Local, Package, Theme, rel_by_id, rel_by_kind, roxmltr
 use crate::typeset::{self, Run, Style};
 use roxmltree::Document;
 
-/// Furthest text in a page's last column runs on past it, in points.
 const MAX_SPILL: f32 = 300.0;
-/// The column letters' band, in points.
 const HEADER_HEIGHT: f32 = 18.0;
-/// A row with nothing to say about its height.
 const ROW_HEIGHT: f32 = 15.0;
-/// Excel's standard column (8.43 characters).
 const COLUMN_WIDTH: f32 = 48.0;
 const GRIDLINE: &str = "#d9d9d9";
 const HEADER_FILL: &str = "#f3f3f3";
@@ -40,7 +30,6 @@ pub struct Borders {
     bottom: bool,
 }
 
-/// How a cell looks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellLook {
     font: Rc<Style>,
@@ -64,7 +53,6 @@ impl Default for CellLook {
     }
 }
 
-/// A worksheet's styled cells and sizes, by absolute row and column.
 #[derive(Debug, Default)]
 pub struct SheetLooks {
     cells: HashMap<(usize, usize), usize>,
@@ -74,7 +62,6 @@ pub struct SheetLooks {
     default_height: Option<f32>,
 }
 
-/// A workbook's cell styles and each worksheet's use of them.
 #[derive(Debug, Default)]
 pub struct Looks {
     styles: Vec<CellLook>,
@@ -82,8 +69,6 @@ pub struct Looks {
 }
 
 impl Looks {
-    /// The looks of an Excel workbook, or `None` for other files or one
-    /// whose styles can't be read (its cells still show, plainly).
     pub fn read(path: &Path) -> Option<Looks> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         if !matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm") {
@@ -133,7 +118,6 @@ impl Looks {
     }
 }
 
-/// An Excel color element: `rgb`, `theme` with `tint`, or `indexed`.
 fn excel_color(node: roxmltree::Node, theme: &Theme) -> Option<Color> {
     if let Some(rgb) = node.attribute("rgb") {
         return Color::hex(rgb.get(rgb.len().saturating_sub(6)..)?);
@@ -277,12 +261,10 @@ fn parse_styles(xml: &str, theme: &Theme) -> Vec<CellLook> {
         .collect()
 }
 
-/// Excel's column width, in characters of its default font, as points.
 fn width_points(chars: f32) -> f32 {
     ((chars * 7.0 + 5.0).floor()) * 0.75
 }
 
-/// `B3` as (row 2, column 1).
 fn cell_ref(text: &str) -> Option<(usize, usize)> {
     let split = text.find(|c: char| c.is_ascii_digit())?;
     let (letters, digits) = text.split_at(split);
@@ -323,8 +305,6 @@ fn parse_sheet(xml: &str) -> SheetLooks {
                 continue;
             };
             let hidden = matches!(col.attribute("hidden"), Some("1" | "true"));
-            // Ranges such as min=1 max=16384 style a whole sheet; stop at a sane edge.
-            // Columns count from 1; a damaged file may say 0.
             for c in min.max(1)..=max.min(min.saturating_add(1024)) {
                 looks
                     .widths
@@ -360,7 +340,6 @@ fn parse_sheet(xml: &str) -> SheetLooks {
     looks
 }
 
-/// Whether a cell reads as a number or date, which a spreadsheet right-aligns.
 fn numeric(text: &str) -> bool {
     let t = text.trim().trim_end_matches('%').replace(',', "");
     !t.is_empty()
@@ -371,11 +350,8 @@ fn numeric(text: &str) -> bool {
                 && t[..4].chars().all(|c| c.is_ascii_digit())))
 }
 
-/// One line of `text` in `style`, cut to fit `room` points.
 fn fitted(text: &str, style: &Rc<Style>, room: f32) -> Option<typeset::Line> {
     let whole: String = text.replace(['\n', '\r', '\t'], " ").trim().to_owned();
-    // The longest prefix that fits, found by halving rather than one letter
-    // at a time, so a long cell costs a few measurements, not hundreds.
     let ends: Vec<usize> = whole
         .char_indices()
         .map(|(i, c)| i + c.len_utf8())
@@ -403,17 +379,11 @@ fn fitted(text: &str, style: &Rc<Style>, room: f32) -> Option<typeset::Line> {
         .next()
 }
 
-/// A page of cells to draw.
 pub struct Grid<'a> {
-    /// Each row's number in the sheet (from 0) and its cells.
     pub rows: Vec<(usize, &'a [String])>,
-    /// Each column's number in the sheet (from 0) and its index in a row.
     pub columns: Vec<(usize, usize)>,
     pub looks: Option<&'a Looks>,
     pub sheet: Option<&'a SheetLooks>,
-    /// Whether the last column shown is the sheet's last, so text may run
-    /// on past it. On a wide sheet split across pages, the next column
-    /// belongs to the next page and may hold data.
     pub open_right: bool,
 }
 
@@ -432,7 +402,6 @@ impl Grid<'_> {
             .map_or("", String::as_str)
     }
 
-    /// Column widths: the workbook's, or wide enough for the cells shown.
     fn widths(&self) -> Vec<f32> {
         self.columns
             .iter()
@@ -486,14 +455,11 @@ impl Grid<'_> {
         })
     }
 
-    /// The row numbers' column, in points.
     fn gutter(&self, style: &Style) -> f32 {
         let last_row = self.rows.last().map_or(1, |(r, _)| r + 1);
         (typeset::measure(&last_row.to_string(), style) + 14.0).max(28.0)
     }
 
-    /// Room past the last column for left-aligned text that runs on, as
-    /// a spreadsheet lets it run into the empty columns beyond the page.
     fn spill(&self, widths: &[f32]) -> f32 {
         let (Some(last), Some(&room)) = (self.columns.len().checked_sub(1), widths.last()) else {
             return 0.0;
@@ -519,7 +485,6 @@ impl Grid<'_> {
             .min(MAX_SPILL)
     }
 
-    /// The page's size in points.
     pub fn size(&self) -> (f32, f32) {
         let widths = self.widths();
         let w = self.gutter(&Self::gutter_style()) + widths.iter().sum::<f32>();
@@ -527,7 +492,6 @@ impl Grid<'_> {
         (w + self.spill(&widths), h)
     }
 
-    /// The page as SVG.
     pub fn svg(&self) -> String {
         let widths = self.widths();
         let heights = self.heights();
@@ -550,7 +514,6 @@ impl Grid<'_> {
             svg,
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width:.2}" height="{height:.2}" viewBox="0 0 {width:.2} {height:.2}"><rect width="{width:.2}" height="{height:.2}" fill="#ffffff"/>"##
         );
-        // Headers.
         let _ = write!(
             svg,
             r#"<rect x="0" y="0" width="{width:.2}" height="{HEADER_HEIGHT}" fill="{HEADER_FILL}"/><rect x="0" y="0" width="{gutter:.2}" height="{content_h:.2}" fill="{HEADER_FILL}"/>"#
@@ -582,7 +545,6 @@ impl Grid<'_> {
                 ys[i + 1],
             );
         }
-        // Fills.
         for (r, (row, _)) in self.rows.iter().enumerate() {
             for (c, (col, _)) in self.columns.iter().enumerate() {
                 if let Some(fill) = self.look((*row, *col)).fill {
@@ -598,7 +560,6 @@ impl Grid<'_> {
                 }
             }
         }
-        // Gridlines.
         let mut lines = String::new();
         for x in &xs {
             let _ = write!(lines, "M{x:.2} 0V{content_h:.2}");
@@ -610,7 +571,6 @@ impl Grid<'_> {
             svg,
             r#"<path d="{lines}M0 0H{content_w:.2}M0 0V{content_h:.2}" stroke="{GRIDLINE}" stroke-width="0.75" fill="none"/>"#
         );
-        // Text, and borders over the gridlines.
         let mut borders = String::new();
         for (r, (row, _)) in self.rows.iter().enumerate() {
             for (c, (col, _)) in self.columns.iter().enumerate() {
@@ -630,7 +590,6 @@ impl Grid<'_> {
                     let _ = write!(borders, "M{x0:.2} {y1:.2}H{x1:.2}");
                 }
                 let text = self.text(r, c);
-                // Hidden rows and columns have no room to show text in.
                 if text.trim().is_empty() || y1 - y0 <= 0.0 || x1 - x0 <= 0.0 {
                     continue;
                 }
@@ -639,7 +598,6 @@ impl Grid<'_> {
                 } else {
                     HAlign::Left
                 });
-                // Left-aligned text runs on over empty cells to its right.
                 let mut reach = x1;
                 if align == HAlign::Left {
                     let mut next = c + 1;
@@ -660,8 +618,6 @@ impl Grid<'_> {
                     HAlign::Center => x0 + ((x1 - x0) - line.width) / 2.0,
                     HAlign::Right => x1 - pad - line.width,
                 };
-                // Spilled text hides the gridlines it crosses, painted over in
-                // the color of the cell each line opens, so fills stay.
                 let end = x + line.width;
                 for (k, &line_x) in xs.iter().enumerate().skip(c + 1) {
                     if line_x >= end {
@@ -695,7 +651,6 @@ impl Grid<'_> {
     }
 }
 
-/// A column's letters: 0 is A, 26 is AA.
 pub fn letters(mut column: usize) -> String {
     let mut out = Vec::new();
     loop {

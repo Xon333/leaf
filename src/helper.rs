@@ -1,20 +1,13 @@
-//! leaf's native helpers are
-//! compiled by build.rs and embedded in the leaf binary. Each is unpacked
-//! once per leaf version into the user's cache folder, with the files it
-//! reads beside it; nothing is installed in Applications.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// One file of an unpacked helper.
 pub struct Part<'a> {
     pub name: &'a str,
     pub gzip: &'a [u8],
     pub mode: u32,
 }
 
-/// The gzip trailer holds the original file size. Missing helpers stay empty.
 fn unpacked_size(gzip: &[u8]) -> u64 {
     gzip.last_chunk()
         .map_or(0, |bytes| u32::from_le_bytes(*bytes) as u64)
@@ -28,16 +21,12 @@ pub fn write_gzip(path: &Path, gzip: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// FNV-1a, to name an unpacked helper after its contents.
 pub fn fingerprint(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
 }
 
-/// The folder holding `parts`, unpacking them the first time this build
-/// runs them: `~/Library/Caches/leaf/<prefix>-<fingerprint>`. Folders left
-/// by earlier versions of the same helper are removed.
 pub fn unpack(prefix: &str, what: &str, parts: &[Part]) -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .ok_or_else(|| format!("HOME is unset, so there's nowhere to keep the {what} helper"))?;
@@ -55,8 +44,6 @@ pub fn unpack(prefix: &str, what: &str, parts: &[Part]) -> Result<PathBuf, Strin
         return Ok(dir);
     }
     fs::create_dir_all(&dir).map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
-    // Written beside, then renamed into place, so a second pane opening at
-    // the same moment never runs a half-written file.
     for part in parts {
         let target = dir.join(part.name);
         let partial = target.with_extension(format!("{}.part", std::process::id()));
@@ -79,10 +66,6 @@ pub fn unpack(prefix: &str, what: &str, parts: &[Part]) -> Result<PathBuf, Strin
         placed?;
     }
     mark_used(&dir);
-    // Removing old helpers is best effort: one left behind only takes a
-    // little disk space. A folder a pane is still running from is kept, as
-    // the pane may still read files from it (the browser's scripts), and so
-    // is one handed out lately, which another leaf may be about to launch.
     if let Some(cache) = dir.parent()
         && let Ok(entries) = fs::read_dir(cache)
     {
@@ -102,19 +85,14 @@ pub fn unpack(prefix: &str, what: &str, parts: &[Part]) -> Result<PathBuf, Strin
     Ok(dir)
 }
 
-/// The file whose time says when a helper folder was last handed out.
 const USED: &str = ".used";
 
-/// How long after it was handed out a helper folder is kept.
 const LEASE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Notes that `dir` was just handed out to be run; best effort.
 fn mark_used(dir: &std::path::Path) {
     let _ = fs::write(dir.join(USED), b"");
 }
 
-/// Whether `folder` was handed out within `LEASE`. Folders from leaf
-/// versions without the mark go by their own time.
 fn recently_used(folder: &std::path::Path) -> bool {
     fs::metadata(folder.join(USED))
         .or_else(|_| fs::metadata(folder))
@@ -124,8 +102,6 @@ fn recently_used(folder: &std::path::Path) -> bool {
         .is_none_or(|age| age < LEASE)
 }
 
-/// True when a running process was started from inside `folder` (or when
-/// that can't be told, to be safe).
 fn in_use(folder: &std::path::Path) -> bool {
     let pattern = format!("^{}/", regex::escape(&folder.to_string_lossy()));
     Command::new("/usr/bin/pgrep")
@@ -136,7 +112,6 @@ fn in_use(folder: &std::path::Path) -> bool {
         .map_or(true, |status| status.code() != Some(1))
 }
 
-/// This Mac's macOS version as (major, minor), when it can be read.
 pub fn macos_version() -> Option<(u32, u32)> {
     let output = Command::new("/usr/bin/sw_vers")
         .arg("-productVersion")

@@ -1,5 +1,3 @@
-//! Manage installed agents and send a question from the current selection.
-
 use crate::{
     agent, agentpick, hook, native::invalid, palette, print_json, progress, progress::Store, usage,
 };
@@ -89,7 +87,6 @@ fn agents_command(args: &[String]) -> ExitCode {
     }
 }
 
-/// Pastes a selected passage, and an optional question, into an open agent pane.
 fn ask_command(args: &[String]) -> ExitCode {
     let mut title = "this document".to_owned();
     let mut question = String::new();

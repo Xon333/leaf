@@ -1,22 +1,13 @@
-//! Painting images in the terminal's text color.
-
 use image::{Rgba, RgbaImage};
 
 pub type Rgb = [u8; 3];
 
-/// Ink fainter than this is scan noise or JPEG haze on the paper, and is dropped.
 const NOISE: f32 = 0.08;
 
 fn luminance(p: &Rgba<u8>) -> f32 {
     (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0
 }
 
-/// Repaints an image as `ink` on nothing: every pixel takes the ink color,
-/// and how much ink it holds becomes its opacity. The paper turns fully
-/// transparent, so the drawing sits on the terminal like its text. Mostly
-/// light images (diagrams on white) treat their dark lines as ink; mostly dark
-/// images (photos) treat their light parts as ink. Contrast is stretched so
-/// faint scans still read.
 pub fn paint(image: &RgbaImage, ink: Rgb) -> RgbaImage {
     let (mut min, mut max, mut sum) = (1.0_f32, 0.0_f32, 0.0_f32);
     for level in image.pixels().map(luminance) {
@@ -28,7 +19,6 @@ pub fn paint(image: &RgbaImage, ink: Rgb) -> RgbaImage {
     let ink_is_dark = sum / image.pixels().len().max(1) as f32 > 0.5;
     let mut out = RgbaImage::new(image.width(), image.height());
     for (pixel, level) in out.pixels_mut().zip(image.pixels().map(luminance)) {
-        // A flat image is all paper.
         let amount = if range == 0.0 {
             0.0
         } else {

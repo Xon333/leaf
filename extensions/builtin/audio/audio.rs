@@ -1,8 +1,3 @@
-//! An audio file opened for playing: symphonia reads its container and
-//! decodes its sound into stereo frames a packet at a time, from the start
-//! or from any point it seeks to. The player (`player.rs`) and the
-//! waveform (`waveform.rs`) each read the file through their own `Track`.
-
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -13,17 +8,13 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 use symphonia::core::units::{Time, TimeBase};
 
-/// Every track plays as two channels: mono is doubled, and of more than
-/// two, the front left and right are kept.
 pub const CHANNELS: usize = 2;
 
-/// The extensions leaf plays as audio.
 const EXTENSIONS: [&str; 15] = [
     "mp3", "m4a", "m4b", "aac", "alac", "flac", "wav", "wave", "ogg", "oga", "aif", "aiff", "aifc",
     "caf", "mka",
 ];
 
-/// Whether `path` names an audio file leaf plays.
 pub fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -44,37 +35,30 @@ pub enum AudioFailed {
     Unsupported { path: PathBuf, cause: String },
 }
 
-/// What a track says about itself.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Info {
     pub rate: u32,
-    /// Seconds, when the container says.
     pub duration: Option<f64>,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
 }
 
-/// Decoded sound: `samples` are interleaved stereo frames starting at frame
-/// `start` of the track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chunk {
     pub start: u64,
     pub samples: Vec<f32>,
 }
 
-/// A file being decoded.
 pub struct Track {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     id: u32,
     time_base: Option<TimeBase>,
     info: Info,
-    /// Where the next chunk starts when packets carry no usable time.
     next_frame: u64,
     scratch: Vec<f32>,
     path: PathBuf,
-    /// Read to the end.
     ended: bool,
 }
 
@@ -147,13 +131,9 @@ impl Track {
     }
 }
 
-/// Where the player's sound comes from: a file (`Track`) or a stream from
-/// the web (`stream.rs`). Both hand out stereo chunks and seek by time.
 pub trait Decoder: Send {
     fn info(&self) -> &Info;
-    /// The next chunk, or `None` at the end.
     fn next_chunk(&mut self) -> Option<Chunk>;
-    /// Moves to `seconds` in; false when it couldn't.
     fn seek(&mut self, seconds: f64) -> bool;
 }
 
@@ -176,8 +156,6 @@ impl Track {
         &self.info
     }
 
-    /// The next decoded chunk, or `None` at the end. A packet that won't
-    /// decode is skipped, as players do, so one bad frame isn't the end.
     pub fn next_chunk(&mut self) -> Option<Chunk> {
         loop {
             let packet = match self.format.next_packet() {
@@ -220,10 +198,7 @@ impl Track {
         }
     }
 
-    /// Moves to `seconds` in; the next chunk starts at or before it.
     pub fn seek(&mut self, seconds: f64) -> bool {
-        // Some readers (MP4) can't seek once they've read to the end, so a
-        // track played through is opened again first.
         if self.ended {
             match Track::open(&self.path) {
                 Ok(fresh) => *self = fresh,
@@ -251,7 +226,6 @@ impl Track {
     }
 }
 
-/// `samples` with `channels` interleaved, as interleaved stereo.
 fn stereo(samples: &[f32], channels: usize) -> Vec<f32> {
     match channels {
         1 => {
@@ -269,7 +243,6 @@ fn stereo(samples: &[f32], channels: usize) -> Vec<f32> {
     }
 }
 
-/// `seconds` as `m:ss`, or `h:mm:ss` from an hour on.
 pub fn clock(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
     let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
@@ -284,7 +257,6 @@ pub fn clock(seconds: f64) -> String {
 pub(crate) mod tests {
     use super::*;
 
-    /// A 16-bit mono WAV of a 440 Hz tone, `seconds` long at `rate`.
     pub(crate) fn tone_wav(seconds: f32, rate: u32) -> Vec<u8> {
         let frames = (seconds * rate as f32) as u32;
         let mut wav = Vec::new();

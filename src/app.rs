@@ -1,5 +1,3 @@
-//! Leaf's host and shared services for linked and separately installed views.
-
 #[path = "../extensions/builtin/agents/command.rs"]
 mod agents_command;
 #[path = "../extensions/builtin/aloud/command.rs"]
@@ -224,7 +222,6 @@ mod sheet;
 mod sheetkeys;
 #[path = "../extensions/builtin/sheets/sheetview.rs"]
 mod sheetview;
-// Only macOS runs `leaf sim`; elsewhere these are compiled but unused.
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[path = "../extensions/builtin/sim/androidgrpc.rs"]
@@ -544,9 +541,6 @@ fn is_url(target: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
-/// `leaf config path` names the settings file, `check` reads it as leaf
-/// would, `keys` prints every key table at its defaults and `translate` an
-/// example `[translate]` table, both ready to copy.
 fn config_command(args: &[String]) -> ExitCode {
     let path = config::default_path();
     let shown = || {
@@ -574,8 +568,6 @@ fn config_command(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        // For Rex's palette: whether `[simulator] enabled` is on, as leaf
-        // reads it, so the palette and the CLI never disagree.
         [what] if what == "--simulator" => {
             let enabled =
                 Sim.enabled() && config::load_for(Sim).is_ok_and(|config| config.simulator.enabled);
@@ -608,14 +600,10 @@ fn config_command(args: &[String]) -> ExitCode {
 }
 
 fn init() {
-    // leaf keeps its config and data under HOME. Windows sets USERPROFILE
-    // instead, and a shell such as PowerShell leaves HOME unset, which would
-    // put them in whatever folder leaf started in.
     #[cfg(windows)]
     if std::env::var_os("HOME").is_none_or(|home| home.is_empty())
         && let Some(profile) = std::env::var_os("USERPROFILE").filter(|p| !p.is_empty())
     {
-        // SAFETY: nothing else runs yet; leaf starts its threads later.
         unsafe { std::env::set_var("HOME", profile) };
     }
     memory::without_large_cache();
@@ -698,8 +686,6 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
             return dispatch(Reader, &args);
         }
     }
-    // A leaf updated with `cargo install` brings its Rex plugin up to date. A
-    // plugin that can't be refreshed keeps working as it was, so this is quiet.
     let installing = matches!(
         (
             args.first().map(String::as_str),
@@ -776,7 +762,6 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
         "config" => config_command(rest),
         "rex" | "plugin" => plugin_command(rest),
         "version" | "--version" | "-V" => {
-            // Older macOS upgraders already run this hook on the new binary.
             let prepare_links =
                 std::env::var_os("LEAF_PREPARE_REX_LINKS").is_some_and(|value| value == "1");
             if (prepare_links
@@ -831,7 +816,6 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
         {
             dispatch(Board, &["board".into(), target.to_owned()])
         }
-        // Anything else names a document: `leaf README.md` is `leaf open README.md`.
         target if rest.is_empty() && !target.starts_with('-') => open(target),
         _ => {
             eprintln!("{}", usage());
@@ -839,10 +823,6 @@ pub fn launch(linked: Option<Dispatcher>) -> ExitCode {
         }
     }
 }
-/// Whether a terminal may start `leaf <args>` again after it restarts. Every
-/// command does by default, including community extensions; features opt
-/// their commands out in `Feature::resumes`. The commands here change
-/// settings or files, print and exit, or open somewhere else.
 fn resumes(args: &[String]) -> bool {
     let Some((command, rest)) = args.split_first() else {
         return true;
@@ -895,7 +875,6 @@ fn dispatch_with(
     run(feature, args, linked)
 }
 
-/// Runs `feature` linked into this leaf, or as its installed extension.
 fn run(feature: Feature, args: &[String], linked: Option<Dispatcher>) -> ExitCode {
     match linked {
         Some(run) if feature.linked() => run(feature, args),
@@ -909,8 +888,6 @@ fn run(feature: Feature, args: &[String], linked: Option<Dispatcher>) -> ExitCod
     }
 }
 
-/// Shows the document picker over this folder, then reads what was picked:
-/// here, or (from Rex's popover) in a new pane beside `beside`.
 fn pick_and_open(beside: Option<&str>) -> ExitCode {
     let state = match extstore::local() {
         Ok(state) => state,
@@ -933,7 +910,6 @@ fn pick_and_open(beside: Option<&str>) -> ExitCode {
             eprintln!("leaf: {e} The home screen still lists files here.");
             Vec::new()
         });
-    // A year of days, for the heat map; without it the map is just empty.
     let usage = store
         .as_ref()
         .ok()
@@ -962,7 +938,6 @@ fn pick_and_open(beside: Option<&str>) -> ExitCode {
     }
 }
 
-/// Prints `value` as one line of JSON for the Rex plugin.
 fn print_json(value: &impl serde::Serialize) -> ExitCode {
     match serde_json::to_string(value) {
         Ok(json) => {
@@ -976,7 +951,6 @@ fn print_json(value: &impl serde::Serialize) -> ExitCode {
     }
 }
 
-/// `leaf open --list PATH [--recent]`: what Rex's palette offers in `PATH`.
 fn list_documents(path: &str, with_recent: bool) -> ExitCode {
     let recent = with_recent
         .then(|| {
@@ -994,9 +968,6 @@ fn list_documents(path: &str, with_recent: bool) -> ExitCode {
     }
 }
 
-/// `leaf ui`: says which look is on, or switches it. Open readers, diffs and
-/// pull requests pick the change up within a second, and Rex's palette is
-/// refreshed so its Dither UI action shows the new state.
 fn ui_command(args: &[String]) -> ExitCode {
     let store = match Store::open(&progress::default_path()) {
         Ok(store) => store,
@@ -1034,7 +1005,6 @@ fn ui_command(args: &[String]) -> ExitCode {
         eprintln!("leaf: {e} The look is still {}.", current.as_str());
         return ExitCode::from(1);
     }
-    // Without Rex there's no palette to refresh, which is fine.
     let _ = plugin::note_open(&remote::state());
     println!(
         "{}",
@@ -1050,7 +1020,6 @@ fn is_reader_flag(arg: &str) -> bool {
     matches!(arg.split('=').next(), Some("--type" | "--heading"))
 }
 
-/// Supply the implicit `open` so both reader entry points see the same arguments.
 fn reader_open_command(args: &[String]) -> ExitCode {
     let mut open = vec!["open".to_owned()];
     open.extend_from_slice(args);
@@ -1061,8 +1030,6 @@ fn is_viewer_flag(arg: &str) -> bool {
     arg == "--browser" || arg == "--reader"
 }
 
-/// `leaf [open] --browser|--reader FILE`: opens one file in the viewer
-/// named, whatever `[reader] pdf` and `[reader] html` say.
 fn viewer_open_command(args: &[String]) -> ExitCode {
     match viewer_open_args(args) {
         Ok((target, viewer)) => open_in(&target, Some(viewer)),
@@ -1073,8 +1040,6 @@ fn viewer_open_command(args: &[String]) -> ExitCode {
     }
 }
 
-/// The file and the viewer in `--browser FILE`, `FILE --reader` and the
-/// like, as they follow `leaf` or `leaf open`.
 fn viewer_open_args(args: &[String]) -> Result<(String, config::Viewer), String> {
     if let Some(flag) = args.iter().find(|arg| is_reader_flag(arg)) {
         let flag = flag.split('=').next().unwrap_or(flag);
@@ -1104,10 +1069,6 @@ fn open(first: &str) -> ExitCode {
     open_in(first, None)
 }
 
-/// Opens `target` in `chosen`, or where `[reader] pdf` and `[reader] html`
-/// send it when no viewer is named. The terminal is told the `leaf open`
-/// command, with the flag when one was given, so after a restart the same
-/// setting or flag picks the viewer again.
 fn open_in(target: &str, chosen: Option<config::Viewer>) -> ExitCode {
     let settings = || config::load_for(Reader).ok().map(|config| config.reader);
     let page = match browser_page(target, chosen, settings) {
@@ -1145,8 +1106,6 @@ fn viewer_flag(viewer: config::Viewer) -> &'static str {
     }
 }
 
-/// Runs `feature` with `args`, and reports `reported` to the terminal as
-/// the command that opens the same view again.
 fn dispatch_as(feature: Feature, args: &[String], reported: &[String]) -> ExitCode {
     if let Err(why) = feature.require() {
         eprintln!("leaf: {why}");
@@ -1156,12 +1115,6 @@ fn dispatch_as(feature: Feature, args: &[String], reported: &[String]) -> ExitCo
     run(feature, args, builtin::linked())
 }
 
-/// The address `leaf browser` opens for `target`, or `None` when it opens in
-/// its usual view. A web address stays as it is, and a local file becomes a
-/// `file://` address, since the browser doesn't run in this folder.
-/// `settings` is read only for a PDF or HTML file with no viewer named. A
-/// settings file that doesn't load leaves the file to the reader, which says
-/// what's wrong with it.
 fn browser_page(
     target: &str,
     chosen: Option<config::Viewer>,
@@ -1185,8 +1138,6 @@ fn browser_page(
         }
         Some(Viewer::Browser) => {}
         None => {
-            // Web addresses, database URLs and docs links keep their own
-            // route, even when a file by that name exists here.
             let local = builtin::target(target) == Reader && path.is_file();
             let Some(page) = config::Page::of(path).filter(|_| local) else {
                 return Ok(None);
@@ -1199,11 +1150,6 @@ fn browser_page(
     file_address(path).map(Some)
 }
 
-/// `path` as a `file://` address spelled from the root. `.` and `..` are
-/// dropped by name rather than by following symlinks, so a page's relative
-/// links resolve from where it was named, as in the reader. When a symlinked
-/// folder before `..` makes that name another file, the address follows the
-/// symlinks instead, so the browser opens the file that was checked.
 fn file_address(path: &std::path::Path) -> Result<String, String> {
     let given = std::path::absolute(path)
         .map_err(|e| format!("couldn't find where {} is ({e}).", path.display()))?;
@@ -1229,14 +1175,10 @@ fn file_address(path: &std::path::Path) -> Result<String, String> {
 
 fn plugin_command(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
-        // The plugin asks at load which actions to offer: the kinds open,
-        // such as "document diff", or "idle", then the look, "dither" or "classic".
         Some("state") => {
             println!("{}", remote::state());
             ExitCode::SUCCESS
         }
-        // leaf rex place BLOCK LABEL -- ARGS: the palette's way to run leaf
-        // in the pane it was called from.
         Some("place") => match args {
             [_, block, label, dash, rest @ ..] if dash == "--" && !rest.is_empty() => {
                 match place::run_in(block, rest, label) {
@@ -1256,8 +1198,6 @@ fn plugin_command(args: &[String]) -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        // leaf rex links on|off: a Markdown path cmd-clicked in Rex opens
-        // beside the focused pane.
         Some("links") => links::command(&args[1..]),
         Some("install") => match plugin::install() {
             Ok(message) => {
@@ -1654,7 +1594,6 @@ mod tests {
     fn file_addresses_drop_dot_and_dot_dot_by_name() {
         let address =
             file_address(std::path::Path::new("/srv/site/./pages/../index.html")).unwrap();
-        // Windows puts the current drive before a path that starts at `/`.
         #[cfg(unix)]
         assert_eq!(address, "file:///srv/site/index.html");
         #[cfg(not(unix))]

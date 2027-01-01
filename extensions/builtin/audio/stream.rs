@@ -1,9 +1,3 @@
-//! A track played straight from the web: ffmpeg reads the stream's address
-//! and hands over raw stereo samples, from the start or from wherever a
-//! seek asks (a new ffmpeg, which fetches only that part). Once the whole
-//! track is saved in the cache (`online.rs`), seeks go to the saved file
-//! instead, where they're instant.
-
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -11,7 +5,6 @@ use std::sync::{Arc, OnceLock};
 
 use crate::audio::{CHANNELS, Chunk, Decoder, Info, Track};
 
-/// Frames read from ffmpeg at a time (about 90 ms at 44.1 kHz).
 const FRAMES: usize = 4096;
 const FRAME_BYTES: usize = 4 * CHANNELS;
 
@@ -19,18 +12,14 @@ pub struct Stream {
     url: String,
     info: Info,
     ffmpeg: Option<(Child, ChildStdout)>,
-    /// Set once ffmpeg has been started, so the end of its output is the end.
     started: bool,
     next_frame: u64,
-    /// Bytes read that don't make a whole frame yet.
     partial: Vec<u8>,
-    /// The track saved in the cache, once it's complete.
     saved: Arc<OnceLock<PathBuf>>,
     file: Option<Track>,
 }
 
 impl Stream {
-    /// A stream of `url`, which plays at `info.rate`.
     pub fn new(url: String, info: Info, saved: Arc<OnceLock<PathBuf>>) -> Stream {
         Stream {
             url,
@@ -44,7 +33,6 @@ impl Stream {
         }
     }
 
-    /// Starts ffmpeg at `seconds` in.
     fn start(&mut self, seconds: f64) -> bool {
         self.stop();
         self.started = true;
@@ -53,9 +41,6 @@ impl Stream {
         let mut command = Command::new("ffmpeg");
         command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
         if self.url.starts_with("http") {
-            // A dropped connection picks up where it left off. One that
-            // stays open but silent gives up after 20 seconds, so a read
-            // here can't block the decoder thread, and its seeks, forever.
             command.args([
                 "-reconnect",
                 "1",
@@ -121,7 +106,6 @@ impl Decoder for Stream {
         let have = bytes.len();
         bytes.resize(FRAMES * FRAME_BYTES, 0);
         let mut filled = have;
-        // Read until there's at least one whole frame, or the stream ends.
         while filled < FRAME_BYTES {
             match out.read(&mut bytes[filled..]) {
                 Ok(0) | Err(_) => break,
@@ -146,8 +130,6 @@ impl Decoder for Stream {
     }
 
     fn seek(&mut self, seconds: f64) -> bool {
-        // Only a saved file at the rate playing now: otherwise ffmpeg keeps
-        // resampling, so speed and pitch stay right.
         if self.file.is_none()
             && let Some(path) = self.saved.get()
             && let Ok(track) = Track::open(path)
@@ -181,7 +163,6 @@ mod tests {
         }
     }
 
-    /// A stream over a local WAV, which ffmpeg reads like any address.
     fn stream(seconds: f32) -> (Stream, PathBuf, Arc<OnceLock<PathBuf>>) {
         let path = crate::audio::tests::temp_wav(&format!("stream-{seconds}"), seconds);
         let saved = Arc::new(OnceLock::new());
@@ -228,7 +209,6 @@ mod tests {
         if !crate::video::has_ffmpeg() {
             return;
         }
-        // Playing at 16 kHz, while the saved file is 8 kHz.
         let path = crate::audio::tests::temp_wav("stream-rate", 2.0);
         let saved = Arc::new(OnceLock::new());
         let info = Info {

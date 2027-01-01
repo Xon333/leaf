@@ -1,4 +1,3 @@
-# Completions for leaf. Install: ln -s (pwd)/completions/leaf.fish ~/.config/fish/completions/
 function __leaf_command
     set -l words (commandline -opc)
     contains -- "$words[2]" $argv
@@ -6,7 +5,6 @@ end
 
 complete -c leaf -f
 complete -c leaf -n __fish_use_subcommand -a open -d 'Read a PDF, office file, markdown file, HTML page, text file or web page'
-# Any text file opens too, so every file is offered.
 complete -c leaf -n '__leaf_command open' -F
 complete -c leaf -n '__leaf_command open; and test (count (commandline -opc)) = 2' -a extensions -d 'Find and manage extensions'
 complete -c leaf -n '__leaf_command open' -l browser -d 'Open the file in leaf browser'
@@ -123,9 +121,6 @@ complete -c leaf -n '__leaf_extension profile; and test (count (commandline -opc
 complete -c leaf -n '__leaf_extension install check; and test (count (commandline -opc)) = 3' -a '(__fish_complete_directories)'
 complete -c leaf -n '__leaf_extension info install run disable enable remove update rollback; and test (count (commandline -opc)) = 3' -a '(__leaf_extension_ids)'
 
-# `leaf sim <action>`: check positions, so a diff ref named `sim` or an app
-# named `install` isn't taken for a command. `--device` can come before the
-# action, as `leaf sim` accepts it anywhere.
 function __leaf_sim_words
     set -l words (commandline -opc)
     test (count $words) -ge 2; and test "$words[2]" = sim; or return 1
@@ -139,7 +134,6 @@ function __leaf_sim_words
             echo $word
         end
     end
-    # A trailing `--device` still waits for its value.
     test $skip = 0
 end
 function __leaf_sim_action

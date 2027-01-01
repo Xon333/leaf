@@ -1,17 +1,3 @@
-//! Wiring Margin into the agent CLIs on this machine. `leaf agent setup`
-//! finds each one and sets it up the way it supports, and `leaf hook <agent>`
-//! is what that agent's hook runs when it has a plan to show.
-//!
-//! How each agent hands over its plan:
-//!
-//! - Claude Code: a `PermissionRequest` hook on `ExitPlanMode`.
-//! - Grok Build: a `PreToolUse` hook on `exit_plan_mode`.
-//! - Codex: a `Stop` hook that finds `<proposed_plan>` in plan mode's answer.
-//! - Antigravity: a `Stop` hook that finds a new `implementation_plan.md`.
-//! - Cursor: a `preToolUse` hook on its plan tool.
-//! - Pi: an extension with `leaf_review_plan` and `leaf_review_changes` tools.
-//! - OpenCode: the skills, since it has no plan hook to attach to.
-
 use std::fs;
 use std::io::{IsTerminal, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -26,14 +12,10 @@ use crate::plugin::fnv1a;
 use crate::review::{Outcome, Verdict};
 use crate::skills;
 
-/// Marks what leaf wrote into another tool's config, so it can update and
-/// remove exactly that. In a command it's a shell comment at the end.
 const MARK: &str = "leaf-margin";
-/// Seconds an agent waits for the person's review before giving up on it.
 const HOOK_TIMEOUT: u64 = 86_400;
 const PI_EXTENSION: &str = include_str!("../../../integrations/pi/leaf-margin.ts");
 
-/// The agents leaf sets up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Agent {
     Claude,
@@ -68,7 +50,6 @@ impl Agent {
         }
     }
 
-    /// The word `leaf hook <word>` takes for it.
     fn word(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
@@ -93,7 +74,6 @@ impl Agent {
         }
     }
 
-    /// Its config folder, under the home folder.
     fn config(self) -> &'static str {
         match self {
             Agent::Claude => ".claude",
@@ -106,7 +86,6 @@ impl Agent {
         }
     }
 
-    /// Where it reads skills; several agents share `~/.agents/skills`.
     fn skills_dir(self, home: &Path) -> PathBuf {
         home.join(match self {
             Agent::Claude => ".claude/skills",
@@ -116,7 +95,6 @@ impl Agent {
         })
     }
 
-    /// What the person sees about it in the install list.
     fn setup(self) -> &'static str {
         match self {
             Agent::Claude | Agent::Grok | Agent::Cursor => "plans open in leaf before it builds",
@@ -127,7 +105,6 @@ impl Agent {
         }
     }
 
-    /// The file leaf writes its hook into, when it has one.
     fn hook_file(self, home: &Path) -> Option<PathBuf> {
         Some(home.join(match self {
             Agent::Claude => ".claude/settings.json",
@@ -153,7 +130,6 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Folders a command may be installed in, beyond `PATH`.
 fn search_dirs(home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
@@ -172,7 +148,6 @@ fn search_dirs(home: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// The agents here: installed as a command, or with a config folder.
 fn detect(home: &Path, dirs: &[PathBuf]) -> Vec<Agent> {
     Agent::ALL
         .into_iter()
@@ -186,7 +161,6 @@ fn detect(home: &Path, dirs: &[PathBuf]) -> Vec<Agent> {
         .collect()
 }
 
-/// A file's whole new text, to show and then write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileChange {
     path: PathBuf,
@@ -204,7 +178,6 @@ enum SetupError {
     Shape { path: String, what: String },
 }
 
-/// The command an agent's hook runs: this leaf, wherever it's installed.
 fn hook_command(exe: &Path, agent: Agent) -> String {
     format!("{} hook {} # {MARK}", shell_quote(exe), agent.word())
 }
@@ -249,7 +222,6 @@ fn has_mark(value: &Value) -> bool {
     }
 }
 
-/// `root.hooks.<event>` with `entry` in it once, in place of leaf's earlier one.
 fn upsert_event(
     path: &Path,
     text: Option<&str>,
@@ -278,8 +250,6 @@ fn upsert_event(
     Ok(pretty(&settings))
 }
 
-/// Updates leaf's own parts of `existing` from `fresh`, leaving anything else
-/// in the entry (another command in the same hook list, say) as it was.
 fn refresh(existing: &mut Value, fresh: Value) {
     match (existing, fresh) {
         (Value::Object(old), Value::Object(new)) => {
@@ -304,8 +274,6 @@ fn refresh(existing: &mut Value, fresh: Value) {
     }
 }
 
-/// The new text of `agent`'s hook file with leaf in it, or `None` when it
-/// gets no hook.
 fn installed_text(
     agent: Agent,
     path: &Path,
@@ -345,8 +313,6 @@ fn installed_text(
             pretty(&settings)
         }
         Agent::Pi => {
-            // The path sits inside a TypeScript string literal, so escape it
-            // as a JSON string's contents rather than its quoted form.
             let quoted = Value::String(exe.display().to_string()).to_string();
             let escaped = quoted
                 .strip_prefix('"')
@@ -359,8 +325,6 @@ fn installed_text(
     Ok(Some(text))
 }
 
-/// The lines `after` adds and `before` drops, for the person to read
-/// before anything is written.
 fn summary(change: &FileChange) -> String {
     let before: Vec<&str> = change.before.as_deref().unwrap_or("").lines().collect();
     let after: Vec<&str> = change.after.lines().collect();
@@ -374,8 +338,6 @@ fn summary(change: &FileChange) -> String {
     out
 }
 
-/// Writes a change, keeping a JSON file as it first was beside it. The write
-/// goes to a temporary file first so a failure can't truncate the original.
 fn apply(change: &FileChange) -> Result<(), String> {
     let path = &change.path;
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -438,7 +400,6 @@ changes the agent is handing over, and answers in that agent's own format.
 Agents: claude, codex, antigravity (agy), grok, cursor, pi, opencode.
 Set the hooks up with `leaf agent setup`.";
 
-/// `leaf agent`.
 pub fn agent_command(args: &[String]) -> ExitCode {
     let Some((verb, rest)) = args.split_first() else {
         eprintln!("{}", agent_usage());
@@ -458,7 +419,6 @@ pub fn agent_command(args: &[String]) -> ExitCode {
     }
 }
 
-/// `leaf agent skill <name>`, which prints one skill for agents that take a file.
 fn skill(args: &[String]) -> ExitCode {
     match args {
         [name] => match skills::SKILLS.iter().find(|skill| skill.name == name) {
@@ -485,7 +445,6 @@ pub fn is_handoff(args: &[String]) -> bool {
     matches!(args, [name] if Agent::parse(name).is_some())
 }
 
-/// `leaf hook`, the entry point an agent's hook runs.
 pub fn command(args: &[String]) -> ExitCode {
     match args {
         [flag] if flag == "-h" || flag == "--help" => {
@@ -506,7 +465,6 @@ pub fn command(args: &[String]) -> ExitCode {
     }
 }
 
-/// What installing would change, and anything that can't be set up.
 fn plan_install(home: &Path, agents: &[Agent], exe: &Path) -> (Vec<FileChange>, Vec<String>) {
     let mut changes = Vec::new();
     let mut problems = Vec::new();
@@ -539,8 +497,6 @@ fn plan_install(home: &Path, agents: &[Agent], exe: &Path) -> (Vec<FileChange>, 
     (changes, problems)
 }
 
-/// The folders setup writes skills into: the shared ones always, so they're
-/// ready for an agent installed later, plus each detected agent's own.
 fn skill_dirs(home: &Path, agents: &[Agent]) -> Vec<PathBuf> {
     let mut dirs = skills::default_dirs(home);
     for agent in agents {
@@ -552,7 +508,6 @@ fn skill_dirs(home: &Path, agents: &[Agent]) -> Vec<PathBuf> {
     dirs
 }
 
-/// `1 file`, `3 files`.
 fn files(n: usize) -> String {
     if n == 1 {
         "1 file".to_owned()
@@ -561,7 +516,6 @@ fn files(n: usize) -> String {
     }
 }
 
-/// What setup would change, one line each, then the files it leaves alone.
 fn show_plan(home: &Path, changes: &[FileChange], planned: &[skills::Planned], diff: bool) {
     for change in changes {
         let verb = if change.before.is_some() {
@@ -704,19 +658,11 @@ fn setup(args: &[String]) -> ExitCode {
     }
 }
 
-// Running as an agent's hook. Whatever goes wrong, a hook steps aside
-// quietly (no output, exit 0) so the agent carries on as it would without
-// leaf, and says why on stderr.
-
-/// What a hook found to review.
 #[derive(Debug, Clone, PartialEq)]
 struct Handoff {
     plan: String,
-    /// The agent's own file holding the plan, when it keeps one.
     file: Option<PathBuf>,
-    /// Names this conversation, for the file leaf keeps the plan in.
     session: String,
-    /// The agent's tool input, which some answers send back.
     input: Value,
 }
 
@@ -726,7 +672,6 @@ fn str_at<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .filter(|text| !text.trim().is_empty())
 }
 
-/// The text between `<proposed_plan>` tags, which Codex's plan mode ends with.
 fn proposed_plan(message: &str) -> Option<String> {
     let start = message.rfind("<proposed_plan>")? + "<proposed_plan>".len();
     let end = start + message[start..].find("</proposed_plan>")?;
@@ -734,8 +679,6 @@ fn proposed_plan(message: &str) -> Option<String> {
     (!plan.is_empty()).then(|| plan.to_owned())
 }
 
-/// The plan an agent's hook input carries, or `None` when this call isn't
-/// a plan being handed over.
 fn handoff(agent: Agent, input: &Value, home: &Path) -> Option<Handoff> {
     let session = str_at(
         input,
@@ -815,7 +758,6 @@ fn handoff(agent: Agent, input: &Value, home: &Path) -> Option<Handoff> {
     }
 }
 
-/// Grok keeps the plan in `~/.grok/sessions/<folder>/<session>/plan.md`.
 fn grok_plan_file(home: &Path, session: &str) -> Option<PathBuf> {
     fs::read_dir(home.join(".grok/sessions"))
         .ok()?
@@ -837,9 +779,6 @@ fn safe_name(text: &str) -> String {
         .collect()
 }
 
-/// The file the person reviews: the agent's own when it holds the plan as
-/// handed over, else a copy kept with leaf's data, one per conversation so
-/// later rounds compare against it.
 fn review_file(agent: Agent, handoff: &Handoff, data: &Path) -> Result<PathBuf, String> {
     if let Some(path) = &handoff.file
         && fs::read_to_string(path).is_ok_and(|text| text == handoff.plan)
@@ -858,20 +797,16 @@ fn review_file(agent: Agent, handoff: &Handoff, data: &Path) -> Result<PathBuf, 
     Ok(path)
 }
 
-/// The file that records the last plan reviewed in this conversation.
 fn seen_path(agent: Agent, handoff: &Handoff, data: &Path) -> PathBuf {
     data.join("seen")
         .join(format!("{}-{}", agent.word(), safe_name(&handoff.session)))
 }
 
-/// Whether this exact plan was already reviewed in this conversation, for
-/// the agents whose hook fires at every turn's end.
 fn seen_before(agent: Agent, handoff: &Handoff, data: &Path) -> bool {
     let stamp = format!("{:016x}", fnv1a(&handoff.plan));
     fs::read_to_string(seen_path(agent, handoff, data)).is_ok_and(|seen| seen.trim() == stamp)
 }
 
-/// Records the plan as reviewed, so the same one isn't shown again.
 fn remember(agent: Agent, handoff: &Handoff, data: &Path) {
     let path = seen_path(agent, handoff, data);
     if let Some(parent) = path.parent() {
@@ -880,8 +815,6 @@ fn remember(agent: Agent, handoff: &Handoff, data: &Path) {
     let _ = fs::write(&path, format!("{:016x}", fnv1a(&handoff.plan)));
 }
 
-/// What the agent is told for an outcome; `None` says nothing, so it goes
-/// on as it would have without leaf.
 fn answer(agent: Agent, outcome: &Outcome, input: &Value) -> Option<Value> {
     let Outcome::Sent { verdict, text } = outcome else {
         return None;
@@ -908,7 +841,6 @@ fn answer(agent: Agent, outcome: &Outcome, input: &Value) -> Option<Value> {
         } else {
             json!({ "permission": "allow" })
         }),
-        // Still planning, so notes go back into the plan too.
         Agent::Codex => {
             (*verdict != Verdict::Approve).then(|| json!({ "decision": "block", "reason": text }))
         }
@@ -918,8 +850,6 @@ fn answer(agent: Agent, outcome: &Outcome, input: &Value) -> Option<Value> {
     }
 }
 
-/// Agents whose answer can't carry an approval's notes get them as their
-/// next message instead, typed into their pane.
 fn notes_by_message(agent: Agent) -> bool {
     matches!(agent, Agent::Claude | Agent::Grok | Agent::Cursor)
 }
@@ -973,8 +903,6 @@ fn run(agent: Agent) -> ExitCode {
             return ExitCode::SUCCESS;
         }
     };
-    // Only a review that went through counts as seen, so closing it or
-    // failing to open it leaves the plan open to a later try.
     if watches && matches!(outcome, Outcome::Sent { .. }) {
         remember(agent, &handoff, &data);
     }

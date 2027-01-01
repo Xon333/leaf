@@ -1,5 +1,3 @@
-//! `leaf extension` manages first-party providers and opt-in community programs.
-
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;

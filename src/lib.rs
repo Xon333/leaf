@@ -1,11 +1,7 @@
-//! Thin top-level crate wiring `leaf-app`, `leaf-pdf`, and (optionally) `leaf-models`.
-
 use std::process::ExitCode;
 
 pub use leaf_app::{Dispatcher, Feature};
 
-/// Native calls use linked features unless `launch` or `provider` selected a
-/// modular installation. They register their backends even when called directly.
 pub mod native {
     use super::{ExitCode, Feature, init};
 

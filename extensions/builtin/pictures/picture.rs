@@ -1,6 +1,3 @@
-//! A picture file opened on its own: one page holding the image, so `i`
-//! switches it between its own colors and the theme's, as in any document.
-
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,16 +7,12 @@ use image::RgbaImage;
 
 use crate::doc::{Doc, Source};
 
-/// Extensions leaf may open as pictures. HEIC, HEIF, AVIF and JPEG XL need
-/// macOS's `sips`, so `is_picture` rejects them elsewhere rather than
-/// failing to decode them; the shell completions gate them the same way.
 pub const EXTENSIONS: [&str; 27] = [
     "png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "ico", "tif", "tiff", "tga", "pnm",
     "pbm", "pgm", "ppm", "pam", "qoi", "hdr", "exr", "dds", "ff", "svg", "jxl", "heic", "heif",
     "avif",
 ];
 
-/// The extensions only macOS's `sips` can read.
 const SIPS_ONLY: [&str; 4] = ["heic", "heif", "avif", "jxl"];
 
 #[derive(Debug, thiserror::Error)]
@@ -60,8 +53,6 @@ impl Original {
     }
 }
 
-/// Hand the decode used to validate and measure the picture to the first
-/// frame. Later zooms read it again rather than holding a full-size photo.
 struct Picture {
     text: Rc<str>,
     path: PathBuf,
@@ -113,9 +104,6 @@ pub fn open(path: &Path) -> Result<Doc, PictureFailed> {
     let original =
         Original::read(path, &bytes).ok_or_else(|| PictureFailed::Undecodable { path: shown() })?;
     let size = match &original {
-        // An SVG's own size is often icon-sized; laid out at that size and
-        // stretched, it would show small and blurred. It is laid out as large
-        // as leaf draws one instead, keeping its shape, so it fills the window.
         Original::Vector(tree) => {
             let (w, h) = (tree.size().width(), tree.size().height());
             let scale = crate::prmedia::MAX_SVG_SIDE / w.max(h);
@@ -140,9 +128,6 @@ pub fn open(path: &Path) -> Result<Doc, PictureFailed> {
     })
 }
 
-/// The pictures beside `path` (itself included), in the order a file manager
-/// lists them: names compared without regard to case, with numbers counted as
-/// numbers, so `img2` comes before `img10`. Hidden files are left out.
 pub fn in_folder(path: &Path) -> Vec<PathBuf> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -165,8 +150,6 @@ pub fn in_folder(path: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, path)| path).collect()
 }
 
-/// The picture `step` places along from `path` in its folder, going round
-/// past either end. `None` when `path` has no neighbour.
 pub fn neighbour(path: &Path, step: i32) -> Option<PathBuf> {
     let all = in_folder(path);
     let here = all.iter().position(|p| p == path)?;
@@ -180,7 +163,6 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Compares names with each run of digits taken as a number.
 fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
     loop {
@@ -197,7 +179,6 @@ fn natural(a: &str, b: &str) -> std::cmp::Ordering {
                     digits.trim_start_matches('0').to_owned()
                 };
                 let (x, y) = (number(&mut a), number(&mut b));
-                // A longer number, with no leading zeros, is the bigger one.
                 let order = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
                 if order != std::cmp::Ordering::Equal {
                     return order;
@@ -214,8 +195,6 @@ fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// Formats the image crate can't read (HEIC, AVIF, JPEG XL), converted to PNG
-/// by macOS's `sips`.
 fn through_sips(path: &Path) -> Option<RgbaImage> {
     if !cfg!(target_os = "macos") {
         return None;

@@ -1,7 +1,3 @@
-//! HTML pages saved on disk, plain or bundled into one file, read as markdown.
-//! The page's text, links, tables and pictures show in the terminal's own font
-//! and colors; its stylesheets and scripts are left out.
-
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -14,8 +10,6 @@ use crate::markdown;
 
 const EXTENSIONS: [&str; 4] = ["html", "htm", "xhtml", "xht"];
 
-/// Tags whose contents aren't text to read: page settings, styling, code and
-/// drawings that only show in a browser.
 const SKIPPED: [&str; 9] = [
     "head", "script", "style", "noscript", "template", "iframe", "svg", "canvas", "object",
 ];
@@ -68,7 +62,6 @@ pub fn open(path: &Path) -> Result<Doc, HtmlFailed> {
     Ok(markdown::from_converted(title, &markdown, path))
 }
 
-/// The page as markdown, or `None` when it holds no text.
 pub(crate) fn to_markdown(html: &str) -> Option<String> {
     let converter = HtmlToMarkdown::builder()
         .options(Options {
@@ -83,7 +76,6 @@ pub(crate) fn to_markdown(html: &str) -> Option<String> {
     (!markdown.is_empty()).then_some(markdown)
 }
 
-/// The text of the page's `<title>`, with its common entities spelled out.
 fn title(html: &str) -> Option<String> {
     let raw = TITLE.captures(html)?.get(1)?.as_str();
     let text = raw

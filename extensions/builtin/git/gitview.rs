@@ -1,6 +1,3 @@
-//! One terminal for Git and review. The input loop owns selection and
-//! drafts. Background results must still match the requested generation.
-
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -50,15 +47,12 @@ enum Load {
 enum Update {
     Page(Box<Page>),
     Detail(Result<Box<Detail>>),
-    /// An automatic refresh found the same status and the same patch.
     Unchanged,
 }
 
 type Receiver<T> = mpsc::Receiver<Result<T>>;
-/// The first items of each section, for the sidebar's counts.
 type Glance = Vec<(Tab, Vec<Item>)>;
 
-/// Copies text to the clipboard through the terminal (OSC 52).
 fn clipboard(text: &str) -> Result<()> {
     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
     write!(io::stdout(), "\x1b]52;c;{encoded}\x07")
@@ -76,8 +70,6 @@ fn delivery_error(target: &agent::Agent, error: agent::AgentFailed) -> Failed {
     }
 }
 
-/// Whether a review target's path is this change's file. A removed line
-/// in a rename names the old path.
 fn names(change: &Change, path: &str) -> bool {
     let is = |p: &std::path::Path| p.to_str() == Some(path);
     is(&change.path) || change.from.as_deref().is_some_and(is)
@@ -115,8 +107,6 @@ struct Session {
     commit: String,
     amend: Option<(Option<String>, String)>,
     destination: Option<String>,
-    /// The last commit message an agent suggested, so an emptied draft
-    /// isn't filled again with the same text.
     suggestion: Option<String>,
 }
 
@@ -155,13 +145,10 @@ enum Task {
     Reviewed(Arc<Round>, Option<String>),
     Sent(String),
     Resolved,
-    /// A Git operation finished. The text says what it did.
     Done(String),
     Committed(Committed, Kind),
-    /// Git wanted a password or passphrase. Run it again in the terminal.
     Terminal(Box<Plan>),
     Blame(Box<Blame>),
-    /// What a custom command printed.
     Output(String, String),
 }
 
@@ -181,7 +168,6 @@ enum Input {
 enum Confirm {
     Git(Plan),
     Discard(Live, Unit),
-    /// Discard a folder's working edits, or delete its untracked files.
     Folder(Side, PathBuf),
     Resolve(Live),
     Group,
@@ -231,7 +217,6 @@ struct Hit {
     scroll_end: usize,
     items: Vec<(u16, usize)>,
     tabs: Vec<(Rect, Tab)>,
-    /// Toolbar buttons and the commit button, with the action each runs.
     buttons: Vec<(Rect, A)>,
     list: Rect,
     patch: Rect,
@@ -273,40 +258,25 @@ struct Workspace {
     started: Instant,
     foreground: Option<Foreground>,
     quit: bool,
-    /// Lanes for the History list, laid out when its page arrives.
     graph: Option<gitgraph::Graph>,
     graph_version: u64,
-    /// `None` when the terminal can't show Kitty graphics, or runs in tmux.
     kitty: Option<Kitty>,
-    /// Pixels in one cell, for drawing the graph at the screen's resolution.
     cell: (u16, u16),
-    /// The graph image on the terminal, and the rows and size it was drawn for.
     graph_image: Option<(GraphKey, kitty::Image)>,
-    /// Images to show after this frame's cells are drawn.
     placements: Vec<(kitty::Image, Rect)>,
-    /// History of one file instead of the branch.
     path: Option<PathBuf>,
-    /// Changes as a folder tree.
     tree: bool,
-    /// Whether wide windows show the sidebar of sections.
     sidebar: bool,
-    /// A commit to select when the next page arrives.
     want: Option<String>,
-    /// The other end of a range of commits selected with `v`.
     anchor: Option<usize>,
-    /// Commits copied with `C`, oldest first, with their subjects.
     copied: Vec<(String, String)>,
-    /// A commit, branch or tag marked with `=`: its name and commit.
     compare: Option<(String, String)>,
-    /// History of a branch other than HEAD.
     rev: Option<String>,
     commands: Vec<config::GitCommand>,
-    /// What the panels that aren't open show.
     glance: Vec<(Tab, Vec<Item>)>,
     glancing: Option<(PathBuf, Receiver<Glance>)>,
 }
 
-/// A row in the action list: a built-in action or a `[[git.commands]]` one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Action(A),
@@ -440,7 +410,6 @@ impl Workspace {
         self.items = page.items;
         self.index = page.index;
         self.want = None;
-        // A file's history skips commits, so its lanes would mislead.
         let graph = (self.tab == Tab::History && self.path.is_none()).then(|| {
             gitgraph::Graph::layout(self.items.iter().filter_map(|item| match item {
                 Item::Commit { oid, parents, .. } => Some((oid.as_str(), parents.as_slice())),
@@ -518,7 +487,6 @@ impl Workspace {
             redraw = true;
         }
         if self.task.is_some() {
-            // The spinner moves while the task runs.
             redraw = true;
         }
         if let Some((_, rx)) = &self.task
@@ -585,7 +553,6 @@ impl Workspace {
             && let Some(done) = poll(rx)
         {
             if *root == self.repo.root {
-                // A panel that can't be read stays as it was.
                 if let Ok(glance) = done {
                     self.glance = glance;
                 }
@@ -596,8 +563,6 @@ impl Workspace {
         if self.task.is_some() || self.dialog.is_some() || self.foreground.is_some() {
             return redraw;
         }
-        // An automatic read already in flight must not replace a visual
-        // selection with a fresh hunk just before the user presses stage.
         if self.body.stats.is_some() && self.pane.selecting() && self.requested.is_none() {
             return redraw;
         }
@@ -652,8 +617,6 @@ impl Workspace {
                 && let Some(known) = self.status.clone()
                 && !matches!(self.tab, Tab::Groups | Tab::Since)
             {
-                // Most refreshes find nothing new. Ask Git for the status and
-                // the shown patch only, and load the page when either moved.
                 let live = match &self.body.source {
                     Some(Source::Live(live)) => Some(live.clone()),
                     _ => None,
@@ -804,8 +767,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// The part of the live file an action covers: the whole file from the
-    /// list, otherwise the selected lines or the hunk under the cursor.
     fn unit(&self) -> Result<Unit> {
         if self.focus == Focus::List {
             Ok(Unit::File)
@@ -1075,8 +1036,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Runs an operation in the background, or hands the terminal to Git
-    /// when it may open an editor.
     fn run(&mut self, plan: Plan) {
         if plan.needs_terminal() {
             self.foreground = Some(Foreground::Operation(plan));
@@ -1571,19 +1530,14 @@ impl Workspace {
         Ok(())
     }
 
-    /// Whether an action applies to the selection. Several actions share a
-    /// key, and the key runs the first one in the table that fits.
     fn fits(&self, action: A) -> bool {
         self.context(action).unwrap_or(true)
     }
 
-    /// `Some` for an action tied to one kind of selection, saying whether
-    /// it fits the current one; `None` for an action that works anywhere.
     fn context(&self, action: A) -> Option<bool> {
         use A::*;
         let item = self.current();
         let commit = matches!(item, Some(Item::Commit { .. }));
-        // Rewriting needs the commit on the current branch, as History shows it.
         let own = commit && self.tab == Tab::History && self.path.is_none() && self.rev.is_none();
         Some(match action {
             CopySha => {
@@ -1620,7 +1574,6 @@ impl Workspace {
         })
     }
 
-    /// The commits in the `v` range, or the selected one, newest first.
     fn range_items(&self) -> Vec<&Item> {
         let Some(anchor) = self.anchor else {
             return self.current().into_iter().collect();
@@ -1643,8 +1596,6 @@ impl Workspace {
             .collect()
     }
 
-    /// Takes the hunk or lines under the cursor out of the selected commit
-    /// and stages them, so they can go into another commit with `A`.
     fn uncommit(&mut self) -> Result<()> {
         let (oid, _) = self.selected_commit()?;
         if self.focus != Focus::Patch {
@@ -1662,8 +1613,6 @@ impl Workspace {
             .ok_or(Failed::Format("commit patch"))?
             .to_owned();
         let unit = if self.pane.selecting() {
-            // Rows count from the top of the whole patch; the file's own
-            // patch starts at its header.
             let single = Diff::parse(text.clone());
             let shift =
                 diff.files()[file].header_row - single.files().first().map_or(0, |f| f.header_row);
@@ -1692,7 +1641,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Runs a `[[git.commands]]` entry with the selection filled in.
     fn custom(&mut self, index: usize) -> Result<()> {
         let Some(command) = self.commands.get(index).cloned() else {
             return Ok(());
@@ -1753,9 +1701,6 @@ impl Workspace {
         }
     }
 
-    /// Keeps one side of a conflict: the block under the cursor in the
-    /// patch, or every block from the list. A file left with no markers is
-    /// staged, which marks it resolved.
     fn keep(&mut self, side: Keep) -> Result<()> {
         let Some(Item::File(change)) = self.current() else {
             return fail("Select a conflicted file first.");
@@ -1797,7 +1742,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Adds the selected untracked path to the top .gitignore.
     fn ignore(&mut self) -> Result<()> {
         let path = match self.current() {
             Some(Item::File(change)) if change.side == Side::New => change.path.clone(),
@@ -1831,9 +1775,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// The action list: what fits the selection first, then your own
-    /// commands, then the rest. Actions for another kind of selection show
-    /// only when searched for. Each row says whether it fits.
     fn menu(&self, search: &Search) -> Vec<(Entry, bool)> {
         let query = search.query.text().to_lowercase();
         let wanted = |text: String| {
@@ -1844,7 +1785,6 @@ impl Workspace {
         let mut general = Vec::new();
         let mut elsewhere = Vec::new();
         for (name, action, _) in A::TABLE {
-            // The list itself is what these open.
             if matches!(action, A::Help | A::Actions) {
                 continue;
             }
@@ -1915,7 +1855,6 @@ impl Workspace {
                 if menu {
                     match self.menu(&search).get(search.selected) {
                         Some(&(entry, true)) => return self.run_entry(entry),
-                        // Listed so a search finds it, but it needs another selection.
                         Some((_, false)) => {
                             self.toast("that action needs a different selection");
                         }
@@ -1945,8 +1884,6 @@ impl Workspace {
             self.toast("draft kept");
             return;
         }
-        // Enter commits. A bound chord with ctrl does too, but a printable
-        // key never does: `c` must still type a c.
         let commit = key.kind == KeyEventKind::Press
             && ((key.code == KeyCode::Enter && key.modifiers.is_empty())
                 || (key.modifiers.contains(KeyModifiers::CONTROL)
@@ -2175,7 +2112,6 @@ impl Workspace {
         }
     }
 
-    /// Asks the terminal whether it shows Kitty graphics and how big a cell is.
     fn detect_images(&mut self) {
         use ratatui_image::picker::{Picker, ProtocolType};
         let Ok(picker) = Picker::from_query_stdio() else {
@@ -2188,7 +2124,6 @@ impl Workspace {
         }
     }
 
-    /// Takes the graph off the screen, as before handing the terminal over.
     fn clear_images(&mut self) -> io::Result<()> {
         self.placements.clear();
         match &mut self.kitty {
@@ -2197,7 +2132,6 @@ impl Workspace {
         }
     }
 
-    /// The screen was cleared: upload and place the graph again.
     fn forget_images(&mut self) {
         if let Some(kitty) = &mut self.kitty {
             kitty.reset();
@@ -2701,7 +2635,6 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert_eq!(app.session.commit, "Keep retry bounded");
         press(&mut app, KeyCode::Char('c'));
-        // Typing a key bound to commit types it; it doesn't commit.
         press(&mut app, KeyCode::Char('c'));
         assert!(app.task.is_none());
         let Some(Dialog::Commit(mut composer)) = app.dialog.take() else {

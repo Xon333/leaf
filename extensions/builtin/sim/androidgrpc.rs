@@ -1,6 +1,3 @@
-//! Streams Android Emulator frames from its local, authenticated gRPC service.
-//! The AppKit helper reads RGBA frames from this process over a pipe.
-
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -8,7 +5,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use tokio::net::TcpStream;
 
-// Subset of the SDK's emulator_controller.proto. Tags match the wire format.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ImageFormat {
     format: i32,
@@ -27,8 +23,6 @@ struct Image {
 const RGBA8888: i32 = 1;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const STREAM_SCREENSHOT: &str = "/android.emulation.control.EmulatorController/streamScreenshot";
-/// gRPC length-prefixed frame for `ImageFormat { format: RGBA8888, width: 0, height: 0 }`:
-/// flag=0 (uncompressed), length=2, field 1 varint = 1 (`0x08 0x01`).
 const REQUEST_FRAME: [u8; 7] = [0, 0, 0, 0, 2, 0x08, RGBA8888 as u8];
 
 struct Service {
@@ -338,8 +332,6 @@ pub fn frames(avd: &str) -> Result<(), String> {
         std::env::var("LEAF_SIM_ANDROID_SERIAL").map_err(|_| "no Android emulator serial")?;
     let service = Service::from_discovery(&serial, avd)
         .ok_or("the Android Emulator did not advertise an authenticated gRPC endpoint")?;
-    // The pane holds the writing end. EOF also stops an idle stream if the
-    // pane is killed before it can terminate its subprocess.
     std::thread::spawn(|| {
         let _ = io::stdin().read(&mut [0]);
         std::process::exit(0);
@@ -483,15 +475,13 @@ mod tests {
 
     #[test]
     fn decodes_protobuf_image_and_grpc_frame() {
-        // ImageFormat { format: 1, width: 2, height: 1 } -> 08 01 18 02 20 01
-        // Image { format: ..., pixels: [1,2,3,255, 4,5,6,255] }
         let fmt = [0x08, 0x01, 0x18, 0x02, 0x20, 0x01];
         let pixels = [1, 2, 3, 255, 4, 5, 6, 255];
         let mut msg = Vec::new();
-        msg.push(0x0a); // field 1, length-delimited
+        msg.push(0x0a);
         msg.push(fmt.len() as u8);
         msg.extend_from_slice(&fmt);
-        msg.push(0x22); // field 4, length-delimited
+        msg.push(0x22);
         msg.push(pixels.len() as u8);
         msg.extend_from_slice(&pixels);
 

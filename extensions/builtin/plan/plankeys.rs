@@ -1,11 +1,6 @@
-//! What `leaf plan` does from a key, and the keys it does it from until
-//! `[keys.plan]`, `[keys.plan_notes]` and `[keys.plan_quit]` in `config.toml`
-//! say otherwise.
-
 use crate::keymap::actions;
 
 actions! {
-    /// `quit_now` comes before `comment`: `ctrl+c` quits, `c` comments.
     pub enum PlanAction in "plan", "Reviewing a plan (leaf plan)" {
         QuitNow = "quit_now" ["ctrl+c"] "quit at once",
         Down = "down" ["j", "down"] "next line",
@@ -50,7 +45,6 @@ actions! {
 }
 
 actions! {
-    /// Any other key keeps the plan open.
     pub enum PlanQuitAction in "plan_quit", "leaf plan asking whether to quit with notes unsent" {
         Quit = "quit" ["q", "y"] "quit without sending",
         SendReview = "send_review" ["S"] "send the review instead",

@@ -1,71 +1,42 @@
-//! Comments on the layers of a `.leaf` design, and the message that takes
-//! them to the agent.
-//!
-//! The canvas (`src/design/canvas.html`) makes a comment when the person
-//! picks a layer and writes a note. It records what the agent needs to find
-//! the layer again: the artboard, a selector from the artboard down to the
-//! layer, its name and a slice of its HTML and styles. Comments are kept in
-//! leaf's data folder, keyed by the design's path, so the `.leaf` file stays
-//! the agent's alone and they survive closing the pane. Sending marks them
-//! sent; they stay on the canvas, dimmed, until deleted.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Longest a layer's HTML may be in a message, in characters.
 const HTML_LIMIT: usize = 1500;
-/// Longest a note may be, in characters.
 const NOTE_LIMIT: usize = 4000;
-/// The lines around quoted layer data. Layer text can't contain them: they
-/// are broken up wherever they appear in it.
 const DATA_START: &str = "----- layer data -----";
 const DATA_END: &str = "----- end of layer data -----";
 
-/// One comment on one layer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
     pub id: String,
-    /// The artboard's id.
     pub artboard: String,
-    /// The artboard's name, as shown on the canvas.
     #[serde(default)]
     pub artboard_name: String,
-    /// A selector for the layer, from the artboard's root. Empty when the
-    /// comment is on the whole artboard.
     #[serde(default)]
     pub path: String,
-    /// What the canvas calls the layer: its `data-name`, else its selector.
     #[serde(default)]
     pub layer: String,
-    /// The layer's HTML, cut short.
     #[serde(default)]
     pub html: String,
-    /// The styles that shape the layer, one `property: value` a line.
     #[serde(default)]
     pub styles: String,
     pub note: String,
     #[serde(default)]
     pub sent: bool,
-    /// Milliseconds since 1970, from the canvas.
     #[serde(default)]
     pub created: u64,
 }
 
-/// Held while a canvas writes a design's comments; the lock goes with it.
 pub struct Claim {
     _file: std::fs::File,
 }
 
 impl Comment {
-    /// Whether `note`, as the canvas sent it, is the `stored` note: the
-    /// store keeps notes cut to `NOTE_LIMIT`.
     pub fn same_note(note: &str, stored: &str) -> bool {
         cut(note, NOTE_LIMIT) == stored
     }
 
-    /// The comment with its text fields cut to size, so a page can't grow
-    /// the store or the message without bound.
     fn bounded(mut self) -> Self {
         self.id = cut(&self.id, 64);
         self.artboard = cut(&self.artboard, 200);
@@ -89,14 +60,12 @@ pub enum NotesFailed {
     Write { path: String, cause: String },
 }
 
-/// Where the comments on one design are kept.
 #[derive(Debug, Clone)]
 pub struct Notes {
     file: PathBuf,
 }
 
 impl Notes {
-    /// The store for the design at `design`, in leaf's data folder.
     pub fn for_design(design: &Path) -> Self {
         let key = std::fs::canonicalize(design)
             .unwrap_or_else(|_| design.to_path_buf())
@@ -113,9 +82,6 @@ impl Notes {
         Notes { file }
     }
 
-    /// Makes this process the one canvas writing these comments until the
-    /// returned guard drops. Two canvases on one design would each save
-    /// their own list over the other's.
     pub fn claim(&self) -> Result<Claim, String> {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)
@@ -131,7 +97,6 @@ impl Notes {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
-            // SAFETY: `file` is open for the call, and flock takes no pointers.
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
                 return Err(
                     "this design is already open in another canvas, and both would save comments over each other".into(),
@@ -141,7 +106,6 @@ impl Notes {
         Ok(Claim { _file: file })
     }
 
-    /// The saved comments, oldest first. None saved yet is an empty list.
     pub fn load(&self) -> Result<Vec<Comment>, NotesFailed> {
         let text = match std::fs::read_to_string(&self.file) {
             Ok(text) => text,
@@ -159,7 +123,6 @@ impl Notes {
         })
     }
 
-    /// Replaces the saved comments with `comments`.
     pub fn save(&self, comments: Vec<Comment>) -> Result<Vec<Comment>, NotesFailed> {
         let comments: Vec<Comment> = comments.into_iter().map(Comment::bounded).collect();
         let failed = |cause: String| NotesFailed::Write {
@@ -170,7 +133,6 @@ impl Notes {
             std::fs::create_dir_all(dir).map_err(|e| failed(e.to_string()))?;
         }
         let text = serde_json::to_string_pretty(&comments).map_err(|e| failed(e.to_string()))?;
-        // Written beside and renamed, so a crash never leaves half a file.
         let partial = self
             .file
             .with_extension(format!("json.{}.part", std::process::id()));
@@ -180,9 +142,6 @@ impl Notes {
     }
 }
 
-/// The message that takes the unsent comments to the agent, or `None` when
-/// every comment was sent already. `shown` is the design's path as the agent
-/// should open it.
 pub fn message(shown: &str, comments: &[Comment]) -> Option<String> {
     let open: Vec<&Comment> = comments
         .iter()
@@ -248,9 +207,6 @@ pub fn message(shown: &str, comments: &[Comment]) -> Option<String> {
     Some(out)
 }
 
-/// `comments` with each one `delivered` marked sent. A comment counts only
-/// while its note is the one delivered, so one edited or written while the
-/// message was on its way stays unsent.
 pub fn mark_delivered(comments: Vec<Comment>, delivered: &[Comment]) -> Vec<Comment> {
     comments
         .into_iter()
@@ -270,7 +226,6 @@ fn one_line(text: &str) -> String {
         .replace('`', "'")
 }
 
-/// `text` cut to `limit` characters, marked with … when cut.
 fn cut(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
@@ -280,7 +235,6 @@ fn cut(text: &str, limit: usize) -> String {
     out
 }
 
-/// Quoted data with the markers broken up, so it can't end the quote early.
 fn quoted(text: &str) -> String {
     text.replace(DATA_END, "----- end of layer data (quoted) -----")
         .replace(DATA_START, "----- layer data (quoted) -----")

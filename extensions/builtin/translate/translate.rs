@@ -1,7 +1,3 @@
-//! Reader translation. The `[translate]` table selects a command or a chat
-//! completions API. Translation runs in the background, one chunk at a time
-//! per worker, and stays in memory while the document is open.
-
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
@@ -17,19 +13,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// How the reader shows a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     #[default]
     Original,
-    /// The translation in place of the original.
     Translated,
-    /// Each block of the original, then its translation.
     Both,
 }
 
 impl Mode {
-    /// The mode after this one, going round.
     pub fn next(self) -> Mode {
         match self {
             Mode::Original => Mode::Translated,
@@ -40,21 +32,16 @@ impl Mode {
 }
 
 const DEFAULT_URL: &str = "https://api.openai.com/v1";
-/// A chunk is short, so a reply that takes longer than this has stalled.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// What does the translating: `[translate] engine`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EngineKind {
-    /// The program in `command`.
     #[default]
     Cmd,
-    /// A chat completions API, at `url`.
     OpenaiCompatible,
 }
 
-/// What `leaf config translate` prints under the path of `config.toml`.
 pub const EXAMPLE: &str = r#"# An OpenAI-compatible chat completions API
 [translate]
 engine = "openai-compatible"
@@ -69,30 +56,22 @@ key = "$OPENAI_API_KEY"           # the key itself, or $NAME to read a variable;
 # command = ["trans", "-b", ":{to}"]
 "#;
 
-/// The `[translate]` table. `to` is shared: a command can take it as `{to}`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub engine: EngineKind,
-    /// The language to translate into, as a code or in words.
     pub to: Option<String>,
-    /// For `cmd`: the program and its arguments. Markdown goes in on stdin, the translation comes out on stdout.
     pub command: Vec<String>,
-    /// For `openai-compatible`: the model, and the API's base address, which `/chat/completions` is added to.
     pub model: Option<String>,
     pub url: String,
-    /// The API key, or `$NAME` for the environment variable holding it. Left out for a server that needs none.
     pub key: Option<Secret>,
-    /// The older way to name the variable, still read.
     pub key_env: Option<String>,
 }
 
-/// Text that debug output must not show.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
 
 impl<'de> serde::Deserialize<'de> for Secret {
-    /// The derived error would quote the value it refused.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer)
             .map(Secret)
@@ -106,7 +85,6 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-/// Where the API key comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
     Env(String),
@@ -114,7 +92,6 @@ pub enum Key {
 }
 
 impl Key {
-    /// `translate.key` or the older `translate.key_env`. Errors never show the value of `key`.
     fn from_settings(key: Option<&Secret>, key_env: Option<&str>) -> Result<Option<Key>, String> {
         match (key, key_env) {
             (Some(_), Some(_)) => {
@@ -155,7 +132,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// What these settings translate with, or what is wrong with them.
     pub fn engine(&self) -> Result<Engine, String> {
         let to = self
             .to
@@ -199,7 +175,6 @@ impl Settings {
     }
 }
 
-/// A chat completions API that translates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Api {
     pub to: String,
@@ -242,7 +217,6 @@ impl Api {
         static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
             ureq::Agent::config_builder()
                 .http_status_as_error(false)
-                // The destination shown to the reader must be the one we contact.
                 .max_redirects(0)
                 .timeout_global(Some(CHUNK_TIMEOUT))
                 .build()
@@ -306,8 +280,6 @@ impl Api {
             .read_to_string()
             .map_err(network)?;
         if !status.is_success() {
-            // A service can quote the key back, and the reader shows its answer.
-            // JSON is read before the key is looked for, so escapes can't hide it.
             let redact = |text: String| match &key {
                 Some(key) => text.replace(key.as_str(), "***"),
                 None => text,
@@ -351,7 +323,6 @@ fn completion(host: &str, reply: &str) -> Result<String, TranslateFailed> {
         .ok_or_else(invalid)
 }
 
-/// What translates a page, as the settings resolve it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Engine {
     Command(Vec<String>),
@@ -359,7 +330,6 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// The variable that should hold the API key, when it holds none.
     pub fn missing_key(&self, lookup: impl Fn(&str) -> Option<String>) -> Option<&str> {
         let Engine::Api(api) = self else {
             return None;
@@ -372,7 +342,6 @@ impl Engine {
             .then_some(name.as_str())
     }
 
-    /// Where the page's text goes, for telling the reader.
     pub fn destination(&self) -> String {
         match self {
             Engine::Command(command) => command[0].clone(),
@@ -382,7 +351,6 @@ impl Engine {
         }
     }
 
-    /// Remember the effective destination without persisting command arguments or URLs.
     pub fn notice_key(&self) -> String {
         use sha2::{Digest, Sha256};
         let destination = match self {
@@ -452,17 +420,10 @@ pub enum TranslateFailed {
     NotText { program: String },
 }
 
-/// Most characters sent to the command at once. A page is cut into chunks
-/// of whole blocks about this long, so the first ones come back in seconds
-/// instead of the whole page in a minute.
 const CHUNK_CHARS: usize = 1200;
-/// Commands running at once, across every page, so a reader scrolling
-/// through many pages doesn't flood the service the command calls.
 const PARALLEL: usize = 4;
-/// Bound each translation response and each command stream, including diagnostics.
 const TRANSLATION_OUTPUT_LIMIT: u64 = 1024 * 1024;
 
-/// Marks a position in the original page or in the response for one chunk.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Origin {
     Source(usize),
@@ -471,7 +432,6 @@ pub(crate) enum Origin {
 
 pub(crate) struct PageText {
     pub markdown: Rc<str>,
-    /// Byte positions in the displayed Markdown and their stable origins.
     parts: Vec<(usize, Origin)>,
 }
 
@@ -599,7 +559,6 @@ impl Job {
                 for (a, b) in original.into_iter().zip(translation) {
                     append(a, &[(0, Origin::Source(source_at(a)))]);
                     if a.trim() != b.trim() {
-                        // Blank lines alone join consecutive Markdown lists.
                         if contains_list(a) && contains_list(b) {
                             append("---", &[]);
                         }
@@ -635,8 +594,6 @@ impl Job {
                 );
                 continue;
             }
-            // Keep the response's Markdown intact. Equal blocks keep their
-            // source positions even when the response inserts or drops a block.
             let origins: Vec<_> = if paired {
                 let mut origins = Vec::new();
                 for (a, b) in original.into_iter().zip(translation) {
@@ -679,7 +636,6 @@ impl Job {
     }
 }
 
-/// Runs up to four translation workers across the open document.
 pub struct Translator {
     engine: Engine,
     queue: Arc<Mutex<Queue>>,
@@ -712,7 +668,6 @@ impl Translator {
         self.engine.destination()
     }
 
-    /// Laying out a page never starts a request.
     pub fn display(&self, mode: Mode, number: usize, page: Rc<str>) -> PageText {
         if mode != Mode::Original
             && let Some(job) = self.jobs.borrow().get(&key(number, &page))
@@ -782,7 +737,6 @@ impl Translator {
         }
     }
 
-    /// Drops waiting chunks. Those already running finish and are kept.
     pub fn cancel(&self) {
         let Ok(mut queue) = self.queue.lock() else {
             return;
@@ -802,7 +756,6 @@ impl Translator {
             .any(|job| job.asked.iter().any(|asked| *asked))
     }
 
-    /// Collects answers and returns the pages whose layouts may have changed.
     pub fn receive(&self) -> HashSet<usize> {
         let mut changed = HashSet::new();
         let mut jobs = self.jobs.borrow_mut();
@@ -822,7 +775,6 @@ impl Translator {
     }
 }
 
-/// Drops the worker count under the same lock that finds the queue empty.
 fn work(queue: &Mutex<Queue>, tx: &Sender<Answer>, engine: &Engine) {
     loop {
         let task = {
@@ -865,7 +817,6 @@ fn slice_offset(parent: &str, slice: &str) -> usize {
     slice.as_ptr() as usize - parent.as_ptr() as usize
 }
 
-/// Top-level lists that need more than one request, with their item starts.
 fn oversized_lists(markdown: &str) -> Vec<(Range<usize>, Vec<usize>)> {
     use pulldown_cmark::{Event, Parser, Tag};
     let mut lists = Vec::new();
@@ -899,8 +850,6 @@ fn oversized_lists(markdown: &str) -> Vec<(Range<usize>, Vec<usize>)> {
     lists
 }
 
-/// Independent replies must rejoin the same list. Different list markers
-/// split a CommonMark list, even when all corresponding items are present.
 fn normalize_list_fragment(source: &str, mut answer: String) -> Result<String, TranslateFailed> {
     let (marker, original, _) = list_fragment(source).ok_or(TranslateFailed::ListStructure)?;
     let (_, translated, markers) = list_fragment(&answer).ok_or(TranslateFailed::ListStructure)?;
@@ -932,8 +881,6 @@ fn list_fragment(markdown: &str) -> Option<(&str, Vec<(usize, bool)>, Vec<usize>
                 let ordered = *lists.last()?;
                 items.push((lists.len(), ordered));
                 if lists.len() == 1 {
-                    // Parser positions begin at the item's marker. Skip the digits
-                    // in an ordered list, leaving the single delimiter byte.
                     let token = markdown[span.start..].trim_start_matches([' ', '\t']);
                     let start = slice_offset(markdown, token);
                     let delimiter = token.bytes().take_while(u8::is_ascii_digit).count();
@@ -990,7 +937,6 @@ fn paired_items(
     }
 }
 
-/// Request boundaries leave nested lists, code blocks and individual items intact.
 fn chunks(page: &str) -> Vec<Chunk> {
     let mut chunks: Vec<Chunk> = Vec::new();
     let mut push = |span: Range<usize>, list: Option<Range<usize>>| match chunks.last_mut() {
@@ -1023,7 +969,6 @@ fn chunks(page: &str) -> Vec<Chunk> {
     chunks
 }
 
-/// Sends `input` to `command` on stdin and returns what it prints.
 fn run(command: &[String], input: &str) -> Result<String, TranslateFailed> {
     run_with_deadline(command, input, CHUNK_TIMEOUT)
 }
@@ -1062,7 +1007,6 @@ fn run_with_deadline(
             let write = async {
                 let result = stdin.write_all(input.as_bytes()).await;
                 drop(stdin);
-                // Keep the exit diagnostic if the command failed too.
                 Ok(result)
             };
             let (input_result, out, err) = futures_util::future::try_join3(
@@ -1071,8 +1015,6 @@ fn run_with_deadline(
                 command_output(stderr, &program, "stderr"),
             )
             .await?;
-            // Keep the leader unreaped until the pipes close. Its descendants
-            // can inherit them, even if the command itself has already exited.
             let status = child.wait().await.map_err(start_error)?;
             Ok::<_, TranslateFailed>((status, input_result, out, err))
         };
@@ -1082,7 +1024,6 @@ fn run_with_deadline(
                 failure => {
                     #[cfg(unix)]
                     if let Some(group) = group {
-                        // The child started a process group whose leader is this PID.
                         unsafe { libc::kill(-(group as libc::pid_t), libc::SIGKILL) };
                     }
                     let _ = child.kill().await;
@@ -1146,7 +1087,6 @@ fn contains_list(markdown: &str) -> bool {
     })
 }
 
-/// Ranges whose internal blank lines belong to the same Markdown block.
 fn unsplittable_blocks(markdown: &str) -> Vec<Range<usize>> {
     use pulldown_cmark::{Event, Parser, Tag};
     let mut ranges: Vec<Range<usize>> = Vec::new();
@@ -1160,8 +1100,6 @@ fn unsplittable_blocks(markdown: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-/// Markdown cut at blank lines, keeping a fenced block whole even when it
-/// holds blank lines.
 fn blocks(markdown: &str) -> Vec<&str> {
     let mut blocks = Vec::new();
     let mut start: Option<usize> = None;
@@ -1249,7 +1187,6 @@ mod tests {
         Engine::Command(vec!["sh".into(), "-c".into(), script.into()])
     }
 
-    /// Waits for the page's translation the way the reader does.
     fn settle(translator: &Translator, mode: Mode, page: &str) -> Shown {
         loop {
             match translator.show(mode, page.into()) {
@@ -1356,7 +1293,6 @@ mod tests {
         ));
     }
 
-    /// Pages whose blocks are long enough that each is a chunk of its own.
     fn page_of(words: &[&str]) -> String {
         let blocks: Vec<String> = words
             .iter()
@@ -1656,8 +1592,6 @@ mod tests {
         }
     }
 
-    // Consume the POST before closing the socket; unread bytes can reset it before
-    // the client receives the fixture's response.
     fn read_request(stream: &mut std::net::TcpStream) -> (String, Vec<u8>) {
         use std::io::{BufRead, BufReader, Read};
         let mut reader = BufReader::new(stream);
@@ -1928,7 +1862,6 @@ mod tests {
         assert!(!why.message().contains("123456"), "{why}");
     }
 
-    /// What a service that refuses the key `FAKE-KEY/123` with `reply` shows.
     fn refusal(reply: &'static str) -> String {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();

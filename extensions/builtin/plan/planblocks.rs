@@ -1,7 +1,3 @@
-//! Splits a plan's Markdown into the blocks Margin reviews one at a time,
-//! finds where a quoted passage sits in the source, and finds the Mermaid
-//! diagrams in a block.
-
 use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -10,52 +6,37 @@ use crate::render::MARKDOWN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockKind {
-    /// A heading and the paragraphs under it.
     Section,
-    /// A top-level list item, with anything nested in it.
     Item,
     Code,
     Table,
     Quote,
     Paragraph,
-    /// Raw HTML, math, a definition list or anything else on its own.
     Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
-    /// 1-based, as the gutter shows it.
     pub index: usize,
-    /// Source lines, 1-based and inclusive.
     pub lines: (usize, usize),
-    /// The headings this block sits under, outermost first; a section's own
-    /// heading is the last.
     pub heading: Vec<String>,
     pub kind: BlockKind,
-    /// The block's source lines.
     pub text: String,
 }
 
-/// A ```mermaid fence in a block's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mermaid {
-    /// The fence, from its opening line to its closing one, in bytes of the text.
     pub range: Range<usize>,
-    /// The diagram's source: what's between the fences.
     pub source: String,
-    /// The source's lines, 1-based and inclusive, in the text.
     pub lines: (usize, usize),
 }
 
-/// The ```mermaid fences in `text`, in order.
 pub fn mermaid(text: &str) -> Vec<Mermaid> {
     if !text.contains("```") && !text.contains("~~~") {
         return Vec::new();
     }
     let lines = Lines::new(text);
     let mut out = Vec::new();
-    // The fence, its source, and the bytes the source spans, as the parser
-    // reads them: inside a quote or a list, without the marks before each line.
     let mut open: Option<(Range<usize>, String, Option<Range<usize>>)> = None;
     for (event, range) in Parser::new_ext(text, MARKDOWN).into_offset_iter() {
         match event {
@@ -92,7 +73,6 @@ pub fn mermaid(text: &str) -> Vec<Mermaid> {
     out
 }
 
-/// A top-level piece of the document, before paragraphs join their heading.
 enum Piece {
     Heading(HeadingLevel, String),
     Paragraph,
@@ -111,12 +91,10 @@ fn kind_of(tag: &Tag) -> BlockKind {
     }
 }
 
-/// The top-level pieces and their byte ranges. A list gives one piece per item.
 fn pieces(source: &str) -> Vec<(Piece, Range<usize>)> {
     let options = MARKDOWN | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let mut out = Vec::new();
     let mut depth = 0usize;
-    // Set while inside a top-level list, so its items are taken one by one.
     let mut in_list = false;
     let mut heading: Option<(HeadingLevel, String, Range<usize>)> = None;
     for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
@@ -163,7 +141,6 @@ fn pieces(source: &str) -> Vec<(Piece, Range<usize>)> {
     out
 }
 
-/// 1-based line of each byte offset.
 struct Lines {
     starts: Vec<usize>,
 }
@@ -179,7 +156,6 @@ impl Lines {
         self.starts.partition_point(|start| *start <= byte)
     }
 
-    /// The first and last line a byte range covers, ignoring a trailing newline.
     fn span(&self, source: &str, range: &Range<usize>) -> (usize, usize) {
         let text = &source[range.clone()];
         let end = range.start + text.trim_end().len();
@@ -204,15 +180,10 @@ fn source_lines(source: &str, lines: (usize, usize)) -> String {
         .join("\n")
 }
 
-/// The plan's blocks in order: each heading with everything under it up to
-/// the next heading or rule, and the content before the first heading (or
-/// between a rule and a heading) as a block of its own. Every line of content
-/// is in exactly one block; front matter, rules and blank lines are in none.
 pub fn blocks(source: &str) -> Vec<Block> {
     let lines = Lines::new(source);
     let mut out: Vec<Block> = Vec::new();
     let mut path: Vec<(HeadingLevel, String)> = Vec::new();
-    // Whether the last block takes what comes next.
     let mut open = false;
     for (piece, range) in pieces(source) {
         let span = lines.span(source, &range);
@@ -260,8 +231,6 @@ pub fn blocks(source: &str) -> Vec<Block> {
     out
 }
 
-/// A line with Markdown's marks taken off and its spaces squeezed, so a
-/// passage copied from the rendered plan matches its source.
 fn plain(line: &str) -> String {
     let mut text = line.trim_start();
     loop {
@@ -292,10 +261,6 @@ fn plain(line: &str) -> String {
     unmarked.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `[label](target)` becomes `label`, so a quote copied from the rendered
-/// plan matches the link syntax in its source. Inline code renders as
-/// written, so link syntax inside it stays; and a `[` opens a link only when
-/// its `](` comes before any other `[`.
 fn links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -338,9 +303,6 @@ fn links(text: &str) -> String {
     out
 }
 
-/// Where a link label that starts `text` ends: the `](` after it, looked
-/// for outside inline code, so a label may hold code. `None` when another
-/// `[` comes first or there's no `](`.
 fn label_end(text: &str) -> Option<usize> {
     let mut at = 0;
     while at < text.len() {
@@ -364,8 +326,6 @@ fn label_end(text: &str) -> Option<usize> {
     None
 }
 
-/// The source lines a quoted passage spans, when it can be found: its first
-/// line's text on some line, and its last line's text on that line or after.
 pub fn locate(source: &str, quote: &str) -> Option<(usize, usize)> {
     let wanted: Vec<String> = quote
         .lines()
@@ -385,8 +345,6 @@ pub fn locate(source: &str, quote: &str) -> Option<(usize, usize)> {
     locate_joined(&plains, &wanted.join(" "))
 }
 
-/// A passage that crosses source lines where Markdown only wraps, like a
-/// paragraph written over several lines: looked for in the lines joined up.
 fn locate_joined(plains: &[String], wanted: &str) -> Option<(usize, usize)> {
     let mut joined = String::new();
     let mut starts = Vec::with_capacity(plains.len());
@@ -535,8 +493,6 @@ Loose closing paragraph.
             links("Run [the `leaf` command](https://x) now"),
             "Run the `leaf` command now"
         );
-        // Quoting the second line's link text must not land on the code
-        // example above it.
         let source = "Write `[a](b)` here\nWrite a here";
         assert_eq!(locate(source, "Write a here"), Some((2, 2)));
     }
@@ -591,7 +547,6 @@ Loose closing paragraph.
                 continue;
             }
             let found = locate(PLAN, &text).map(|(first, _)| first);
-            // An earlier line holding the same words is a fair answer too.
             let earliest = PLAN
                 .lines()
                 .map(plain)

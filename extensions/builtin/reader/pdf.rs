@@ -1,6 +1,3 @@
-//! PDF pages as markdown: text blocks become paragraphs, headings, lists,
-//! tables and code; images and vector drawings become figures.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,10 +19,6 @@ use crate::memory;
 use leaf_app::pdf::Loading;
 pub use leaf_app::pdf::PdfOpenFailed;
 
-/// One line of text. `top` is its top edge on the page, in PDF points; `left`
-/// and `right` are its edges as shares of the page width; `mono` marks code.
-/// Text on one row in separate runs (table cells, a list number and its item)
-/// comes as separate lines with the same `top`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub text: String,
@@ -42,11 +35,9 @@ pub struct Line {
 pub enum Block {
     Text(Vec<Line>),
     Image(String),
-    /// A message from the reader itself, e.g. a page that failed to parse.
     Note(String),
 }
 
-/// A block once the page is laid out: tables found among the text.
 #[derive(Debug, Clone)]
 enum Laid {
     Text(Vec<Line>),
@@ -55,56 +46,30 @@ enum Laid {
     Table(Vec<Vec<String>>),
 }
 
-/// Document-wide typography, learned from a sample of pages.
 #[derive(Debug, Clone)]
 pub struct Layout {
-    /// Font size of body text.
     pub body: f32,
-    /// Sizes larger than body, biggest first; index 0 is `#`.
     pub heading_sizes: Vec<f32>,
-    /// Usual top-to-top distance between lines inside a paragraph.
     pub pitch: f32,
-    /// Normalized text of running headers and footers to drop.
     pub running: HashSet<String>,
-    /// Usual width of a full line of body text, as a share of the page width.
     pub measure: f32,
 }
 
-/// Images smaller than this (in PDF points) are icons, bullets or rules, not content.
 const MIN_IMAGE_SIZE: f32 = 40.0;
-/// Embedded images are scaled down to this width; terminals never show more.
 const MAX_IMAGE_PIXELS_WIDE: u32 = 800;
-/// Widest an image is drawn, in pixels: a full text column on a large high-density screen.
 const MAX_RENDER_PIXELS_WIDE: u32 = 3000;
-/// Share (in percent) of mupdf's cache kept after reading a page: enough for
-/// the fonts the next page likely shares, not the whole book's.
 const PAGE_CACHE_SHARE: u32 = 50;
-/// Pages read before a PDF opened from a file is opened afresh. mupdf keeps
-/// every object it has parsed until the document closes, so a search through
-/// a whole book would otherwise hold all of them; opening a huge book takes
-/// a fifth of a second, so this is rare.
 const REOPEN_AFTER: usize = 512;
-/// Markdown of this many pages is kept; the ones furthest from the reader go first.
 const CACHED_PAGES: usize = 64;
-/// Pages read to learn the layout, spread evenly through the document.
 const SAMPLE_PAGES: usize = 24;
-/// Shapes in a vector drawing; thinner paths are rules, underlines and borders.
 const MIN_SHAPE_SIZE: f32 = 4.0;
-/// A cluster of at least this many shapes is a drawing (one box is a shaded panel).
 const MIN_FIGURE_SHAPES: usize = 3;
-/// Shapes this close (in points) belong to the same drawing.
 const FIGURE_GAP: f32 = 8.0;
-/// Diagram labels are short; a line this long touching shapes means a boxed panel of prose.
 const MAX_LABEL_LENGTH: usize = 60;
-/// Labels this close (in points) to a drawing's shapes are part of it; a caption sits further off.
 const LABEL_REACH: f32 = 4.0;
-/// A line whose middle is this close to the page's middle (as a share of the width) is centered.
 const CENTER_SLACK: f32 = 0.03;
-/// Lines narrower than this share of a full line can show they are centered; full lines are centered trivially.
 const CENTER_MAX_WIDTH: f32 = 0.85;
-/// Cells whose left edges are this close (as a share of the page width) share a column.
 const COLUMN_SLACK: f32 = 0.02;
-/// A line counts as code when at least this share of its characters are monospace.
 const MONO_SHARE: f32 = 0.8;
 
 fn re(pattern: &str) -> Regex {
@@ -112,31 +77,24 @@ fn re(pattern: &str) -> Regex {
 }
 
 static BULLET: LazyLock<Regex> = LazyLock::new(|| re(r"^[•◦▪▸►‣⁃●○■□–»›✓✔➢➤◆◇-]\s*"));
-/// A numbered list item: "1. ", "12) ". Longer numbers are years or figures, not items.
 static ORDERED: LazyLock<Regex> = LazyLock::new(|| re(r"^(\d{1,3})[.)]\s+"));
-/// A run that is only a list marker, set apart from its item text.
 static MARKER: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:[•◦▪▸►‣⁃●○■□–»›✓✔➢➤◆◇-]|\d{1,3}[.)]|\(?[a-z\d]{1,3}\))$"));
-/// Figure and table captions.
 static CAPTION: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^(?:Figure|Fig\.|Table|Listing|Algorithm|Chart|Exhibit)\s*[\dA-Z]+(?:[.-]\d+)*[.:]\s")
 });
-/// A URL broken at the end of a line, after a character a URL breaks at.
 static URL_BREAK: LazyLock<Regex> = LazyLock::new(|| re(r"https?://(?:\S*[/.\-_?=&#~])?$"));
 static BOLD_FONT_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)bold|black|heavy|semibold"));
 static ITALIC_FONT_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)italic|oblique"));
-/// Monospace font names; code in PDFs is set in one of these.
 static MONO_FONT_NAME: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)mono|courier|consol|menlo|monaco|inconsolata|typewriter|code|cmtt|txtt|lmtt")
 });
-/// A page label like "xiv | Preface", "Chapter 3 | 57" or a bare "57".
 static PAGE_LABEL: LazyLock<Regex> = LazyLock::new(|| {
     let number = r"(?:\d+|m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))";
     re(&format!(
         r"(?i)^(?:{number}\s*\|.{{0,60}}|.{{0,60}}\|\s*{number}|{number})$"
     ))
 });
-/// Line-end hyphens: ASCII, Unicode hyphens, and the "!" some fonts map their hyphen glyph to.
 static LINE_END_HYPHEN: LazyLock<Regex> = LazyLock::new(|| re(r"[a-z][-‐!]$"));
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| re(r"\d+"));
 static SPACES: LazyLock<Regex> = LazyLock::new(|| re(r"\s+"));
@@ -149,7 +107,6 @@ fn round_half(n: f32) -> f32 {
     (n * 2.0).round() / 2.0
 }
 
-/// Weights by value, keeping first-seen order so ties go to the earliest value.
 struct Tally<K>(Vec<(K, usize)>);
 
 impl<K: PartialEq + Copy> Tally<K> {
@@ -173,7 +130,6 @@ impl<K: PartialEq + Copy> Tally<K> {
     }
 }
 
-/// Sizes are multiples of half a point, so they compare exactly in half points.
 fn half_points(size: f32) -> i32 {
     (size * 2.0).round() as i32
 }
@@ -195,7 +151,6 @@ fn block_text(lines: &[Line]) -> String {
     SPACES.replace_all(&joined, " ").trim().to_owned()
 }
 
-/// Normalizes page numbers so "Page 3" and "Page 4" count as the same running header.
 fn running_key(text: &str) -> String {
     DIGITS.replace_all(text, "#").trim().to_owned()
 }
@@ -204,7 +159,6 @@ fn starts_with(text: &str, test: impl Fn(char) -> bool) -> bool {
     text.chars().next().is_some_and(test)
 }
 
-/// Joins wrapped lines into a paragraph, undoing end-of-line hyphenation and mending URLs.
 fn join_lines<S: AsRef<str>>(lines: &[S]) -> String {
     let mut acc = String::new();
     for line in lines {
@@ -224,8 +178,6 @@ fn join_lines<S: AsRef<str>>(lines: &[S]) -> String {
     acc
 }
 
-/// Keeps a paragraph that starts like markdown syntax ("10. Title", "# 1")
-/// from parsing as a list, heading or quote, with an invisible word joiner.
 fn escape_leading(text: &str) -> String {
     if LEADING_SYNTAX.is_match(text) {
         format!("\u{2060}{text}")
@@ -234,9 +186,6 @@ fn escape_leading(text: &str) -> String {
     }
 }
 
-/// Table-of-contents entries: dot leaders ("Title. . . . . 57") collapse to
-/// "Title · 57", and entries set apart by wide gaps ("A      4 B      9") get
-/// a line each.
 fn collapse_leaders(text: &str) -> String {
     let text = LEADERS.replace_all(text, " · ");
     GAPPED_ENTRY
@@ -249,7 +198,6 @@ fn tidy(text: &str) -> String {
     escape_leading(&collapse_leaders(text))
 }
 
-/// A table-of-contents entry ends in its page number; "3. Methods · 41" is not a list item.
 fn is_toc_entry(text: &str) -> bool {
     TOC_ENTRY.is_match(&collapse_leaders(text))
 }
@@ -269,9 +217,6 @@ impl Marker {
     }
 }
 
-/// A paragraph, or a list when it opens with a bullet or a number. Each line
-/// that opens with the same kind of marker starts a new item. The flag tells
-/// the caller to keep it tight against neighbouring list items.
 fn paragraph_markdown(lines: &[Line]) -> (String, bool) {
     let texts: Vec<&str> = lines
         .iter()
@@ -317,7 +262,6 @@ fn paragraph_markdown(lines: &[Line]) -> (String, bool) {
     (md, true)
 }
 
-/// Code lines as set: line breaks kept, trailing spaces dropped, the shared indent removed.
 fn code_text(lines: &[Line]) -> String {
     let texts: Vec<&str> = lines.iter().map(|l| l.text.trim_end()).collect();
     let indent = texts
@@ -332,22 +276,18 @@ fn code_text(lines: &[Line]) -> String {
         .join("\n")
 }
 
-/// A code fence longer than any backtick run inside, so the code can't close it early.
 fn fenced(code: &str) -> String {
     let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(3.max(longest + 1));
     format!("{fence}\n{code}\n{fence}")
 }
 
-/// What line spacing is judged against.
 #[derive(Clone, Copy)]
 struct Spacing {
     body: f32,
     pitch: f32,
 }
 
-/// The most common top-to-top distance between consecutive same-size lines.
-/// Lines inside paragraphs outnumber paragraph breaks, so this is the line pitch.
 fn line_pitch(pages: &[Vec<Block>]) -> f32 {
     let mut deltas = Tally::new();
     for page in pages {
@@ -372,12 +312,10 @@ fn line_pitch(pages: &[Vec<Block>]) -> f32 {
     deltas.most_common().unwrap_or(0) as f32
 }
 
-/// Sizes this close are one size set with a little jitter.
 fn same_size(a: f32, b: f32) -> bool {
     (a - b).abs() <= 0.5
 }
 
-/// Top-to-top distance of wrapped lines at `size`: the body pitch, scaled up for larger type.
 fn pitch_at(spacing: Spacing, size: f32) -> f32 {
     spacing.pitch
         * if spacing.body > 0.0 {
@@ -387,16 +325,12 @@ fn pitch_at(spacing: Spacing, size: f32) -> f32 {
         }
 }
 
-/// Whether `next` sits one line below `prev`, as the next line of the same
-/// paragraph. A line starting lowercase continues the sentence, so it may sit
-/// a little further away.
 fn wraps(prev: &Line, next: &Line, spacing: Spacing) -> bool {
     let continues = starts_with(next.text.trim(), |c| c.is_ascii_lowercase());
     let delta = next.top - prev.top;
     delta > 0.0 && delta <= pitch_at(spacing, next.size) * if continues { 1.6 } else { 1.15 }
 }
 
-/// mupdf can put a heading and its body in one block; split where the font size changes.
 fn split_by_size(lines: Vec<Line>) -> Vec<Vec<Line>> {
     let mut groups: Vec<Vec<Line>> = Vec::new();
     for line in lines {
@@ -408,7 +342,6 @@ fn split_by_size(lines: Vec<Line>) -> Vec<Vec<Line>> {
     groups
 }
 
-/// mupdf can put two paragraphs in one block; split where the gap between lines is wider than a line.
 fn split_by_gap(lines: Vec<Line>, spacing: Spacing) -> Vec<Vec<Line>> {
     let mut groups: Vec<Vec<Line>> = Vec::new();
     for line in lines {
@@ -426,9 +359,6 @@ fn split_by_gap(lines: Vec<Line>, spacing: Spacing) -> Vec<Vec<Line>> {
     groups
 }
 
-/// Some PDFs put every line in its own text block. Rejoins consecutive blocks
-/// with the same size and boldness that sit one line pitch apart, so wrapped
-/// paragraphs, list items and two-line headings come back together.
 fn merge_wrapped(blocks: Vec<Laid>, spacing: Spacing) -> Vec<Laid> {
     let mut merged: Vec<Laid> = Vec::new();
     for block in blocks {
@@ -449,7 +379,6 @@ fn merge_wrapped(blocks: Vec<Laid>, spacing: Spacing) -> Vec<Laid> {
     merged
 }
 
-/// Lines on one row, left to right. Lines come in reading order, so a row's lines are adjacent.
 fn rows_of(lines: &[Line]) -> Vec<Vec<Line>> {
     let mut rows: Vec<Vec<Line>> = Vec::new();
     for line in lines {
@@ -462,7 +391,6 @@ fn rows_of(lines: &[Line]) -> Vec<Vec<Line>> {
     }
     for row in &mut rows {
         row.sort_by(|a, b| a.left.total_cmp(&b.left));
-        // Fake bold prints a run twice, a hair apart; the copy inside the other goes.
         let copies: Vec<usize> = (0..row.len())
             .filter(|&i| {
                 let line = &row[i];
@@ -482,7 +410,6 @@ fn rows_of(lines: &[Line]) -> Vec<Vec<Line>> {
     rows
 }
 
-/// One row as one line: the runs joined by spaces.
 fn join_row(row: &[Line]) -> Line {
     let mut line = row[0].clone();
     if row.len() > 1 {
@@ -503,12 +430,10 @@ fn join_rows(lines: &[Line]) -> Vec<Line> {
     rows_of(lines).iter().map(|row| join_row(row)).collect()
 }
 
-/// A row of cells: two or more runs, the first not a list marker set apart from its item.
 fn is_table_row(row: &[Line]) -> bool {
     row.len() >= 2 && !MARKER.is_match(row[0].text.trim())
 }
 
-/// Left edges of the columns the cells line up in, left to right.
 fn columns_of<'a>(rows: impl IntoIterator<Item = &'a Vec<Line>>) -> Vec<f32> {
     let mut lefts: Vec<f32> = rows
         .into_iter()
@@ -534,8 +459,6 @@ fn cell_text(lines: &[Line]) -> String {
     }
 }
 
-/// Turns rows of cells into a table. A row with nothing in the first column
-/// carries on the cells of the row above, wrapped onto a second line.
 fn table_of(rows: &[Vec<Line>]) -> Laid {
     let columns = columns_of(rows.iter().filter(|r| is_table_row(r)));
     let column = |line: &Line| {
@@ -567,8 +490,6 @@ fn table_of(rows: &[Vec<Line>]) -> Laid {
     )
 }
 
-/// Finds tables: runs of adjacent blocks whose rows hold cells lining up in
-/// two or more columns. Rows in every other block join into single lines.
 fn tabulate(blocks: Vec<Block>) -> Vec<Laid> {
     let mut out: Vec<Laid> = Vec::new();
     let mut run: Vec<Vec<Line>> = Vec::new();
@@ -597,7 +518,6 @@ fn tabulate(blocks: Vec<Block>) -> Vec<Laid> {
         };
         let rows = rows_of(&lines);
         if rows.iter().any(|r| is_table_row(r)) {
-            // A table's rows sit close together; a block far below starts afresh.
             let adjacent = match (run.last(), rows.first()) {
                 (Some(prev), Some(first)) => first[0].top - prev[0].top < prev[0].size * 4.0,
                 _ => false,
@@ -615,7 +535,6 @@ fn tabulate(blocks: Vec<Block>) -> Vec<Laid> {
     out
 }
 
-/// Text and images in reading order, with paragraphs split and rejoined.
 fn arrange(blocks: Vec<Laid>, spacing: Spacing) -> Vec<Laid> {
     let split = blocks
         .into_iter()
@@ -631,7 +550,6 @@ fn arrange(blocks: Vec<Laid>, spacing: Spacing) -> Vec<Laid> {
     merge_wrapped(split, spacing)
 }
 
-/// A rendered block of markdown, with the lines it came from (none for images, code and tables).
 struct Piece {
     md: String,
     list: bool,
@@ -661,8 +579,6 @@ fn table_markdown(rows: &[Vec<String>]) -> String {
         .join("\n")
 }
 
-/// Centered text: every span's middle is the page's middle, and some span is
-/// short enough for that to mean something. Spans are (left, right).
 fn is_centered(spans: &[(f32, f32)], measure: f32) -> bool {
     !spans.is_empty()
         && spans
@@ -673,10 +589,6 @@ fn is_centered(spans: &[(f32, f32)], measure: f32) -> bool {
             .any(|(l, r)| r - l < measure * CENTER_MAX_WIDTH)
 }
 
-/// Joins pieces into the page's markdown. List items in a row form one list.
-/// Centered text goes in a `<div align="center">` block, which the viewer
-/// draws centered; a centered list is judged as a whole, since its items are
-/// aligned with each other inside the centered column.
 fn join_pieces(pieces: &[Piece], measure: f32) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
@@ -711,7 +623,6 @@ fn join_pieces(pieces: &[Piece], measure: f32) -> String {
     out.join("\n\n")
 }
 
-/// A rectangle on the page, in PDF points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Region {
     x0: f32,
@@ -749,7 +660,6 @@ impl Region {
         self.y1 - self.y0
     }
 
-    /// Where a line sits on a page `width` points wide.
     fn of_line(line: &Line, width: f32) -> Region {
         Region {
             x0: line.left * width,
@@ -765,10 +675,6 @@ impl Region {
     }
 }
 
-/// Vector drawings (diagrams, charts) on a page, to show as images. Shapes
-/// that touch or nearly touch group into one drawing. A lone box is a shaded
-/// panel and a page-sized one a backdrop, not drawings; a group touching long
-/// lines of text is a boxed panel of prose, or icons beside paragraphs.
 fn figure_regions(paths: &[Region], lines: &[Line], width: f32, height: f32) -> Vec<Region> {
     let mut groups: Vec<(Region, usize)> = Vec::new();
     for &path in paths {
@@ -787,8 +693,6 @@ fn figure_regions(paths: &[Region], lines: &[Line], width: f32, height: f32) -> 
         });
         groups.push(group);
     }
-    // Arrows and connectors are too thin to be shapes, but one touching two
-    // groups joins them into one drawing.
     for &path in paths {
         let thin = path.width() < MIN_SHAPE_SIZE || path.height() < MIN_SHAPE_SIZE;
         if !thin || path.width().max(path.height()) > width * 0.5 {
@@ -806,7 +710,6 @@ fn figure_regions(paths: &[Region], lines: &[Line], width: f32, height: f32) -> 
             }
         }
     }
-    // Growing a group can bring it near one passed over earlier.
     'merge: loop {
         for i in 0..groups.len() {
             for j in i + 1..groups.len() {
@@ -832,7 +735,6 @@ fn figure_regions(paths: &[Region], lines: &[Line], width: f32, height: f32) -> 
             x1: r.x1 + 2.0,
             y1: r.y1 + 2.0,
         })
-        // Labels that poke out of the shapes, or sit just outside them, still belong to the drawing.
         .map(|region| {
             let reach = Region {
                 x0: region.x0 - LABEL_REACH,
@@ -854,10 +756,6 @@ fn figure_regions(paths: &[Region], lines: &[Line], width: f32, height: f32) -> 
         .collect()
 }
 
-/// Learns body size, heading sizes, line pitch, measure and running headers
-/// from a sample of pages. Body text is the most common size; larger sizes
-/// become headings ranked by size. Text no bigger than body on at least half
-/// the sampled pages is a running header or footer.
 pub fn analyze(pages: &[Vec<Block>]) -> Layout {
     let text_lines = || {
         pages.iter().flatten().flat_map(|b| match b {
@@ -888,7 +786,6 @@ pub fn analyze(pages: &[Vec<Block>]) -> Layout {
         let seen: HashSet<String> = arrange(laid, spacing)
             .iter()
             .filter_map(|b| match b {
-                // A title repeated on a cover is not a running header.
                 Laid::Text(lines) if block_size(lines) <= body + 0.5 => {
                     Some(running_key(&block_text(lines)))
                 }
@@ -911,7 +808,6 @@ pub fn analyze(pages: &[Vec<Block>]) -> Layout {
         HashSet::new()
     };
 
-    // Jitter makes one heading size read as two; the larger stands for both.
     let mut candidates: Vec<f32> = sizes
         .0
         .iter()
@@ -942,7 +838,6 @@ pub fn analyze(pages: &[Vec<Block>]) -> Layout {
     }
 }
 
-/// Turns pages into markdown using a layout learned by `analyze`.
 pub fn render(pages: &[Vec<Block>], layout: &Layout) -> String {
     let spacing = Spacing {
         body: layout.body,
@@ -952,7 +847,6 @@ pub fn render(pages: &[Vec<Block>], layout: &Layout) -> String {
         text.is_empty() || layout.running.contains(&running_key(text)) || PAGE_LABEL.is_match(text)
     };
     let mut pieces: Vec<Piece> = Vec::new();
-    // Back-to-back code blocks gather here and print as one fence.
     let mut code: Vec<String> = Vec::new();
     let flush_code = |code: &mut Vec<String>, pieces: &mut Vec<Piece>| {
         if !code.is_empty() {
@@ -961,7 +855,6 @@ pub fn render(pages: &[Vec<Block>], layout: &Layout) -> String {
         code.clear();
     };
     for page in pages {
-        // Headers and footers go before tables are found, so they don't join one as a row.
         let kept: Vec<Block> = page
             .iter()
             .filter(|b| match b {
@@ -972,7 +865,6 @@ pub fn render(pages: &[Vec<Block>], layout: &Layout) -> String {
             .collect();
         for block in arrange(tabulate(kept), spacing) {
             let lines = match block {
-                // Code is set no bigger than body text; a large monospace line is a title.
                 Laid::Text(lines)
                     if lines.iter().all(|l| l.mono) && block_size(&lines) <= layout.body =>
                 {
@@ -1031,7 +923,6 @@ pub fn render(pages: &[Vec<Block>], layout: &Layout) -> String {
                 }
             } else {
                 let (md, list) = paragraph_markdown(&lines);
-                // A paragraph set wholly in italics (a stated question, a pull quote) keeps them.
                 let italic = !list && lines.iter().all(|l| l.italic) && !md.contains('*');
                 Piece {
                     md: if italic { format!("*{md}*") } else { md },
@@ -1046,13 +937,11 @@ pub fn render(pages: &[Vec<Block>], layout: &Layout) -> String {
     join_pieces(&pieces, layout.measure)
 }
 
-/// Analyze and render in one step, for documents already fully read.
 #[cfg(test)]
 pub fn to_markdown(pages: &[Vec<Block>]) -> String {
     render(pages, &analyze(pages))
 }
 
-/// Indexes of `count` pages spread evenly across a document of `total` pages.
 fn sample_pages(total: usize, count: usize) -> Vec<usize> {
     if total <= count {
         return (0..total).collect();
@@ -1060,10 +949,6 @@ fn sample_pages(total: usize, count: usize) -> Vec<usize> {
     (0..count).map(|i| i * total / count).collect()
 }
 
-/// An image a page shows: one embedded in the PDF, or a region of the page
-/// drawn as vectors. Both are drawn only when shown. An embedded image is
-/// found again by its place among the page's image blocks rather than kept:
-/// mupdf holds an image's compressed data, and soon its pixels, while it lives.
 enum PdfImage {
     Embedded {
         page: usize,
@@ -1095,7 +980,6 @@ impl PdfImage {
     }
 }
 
-/// Pixel size an embedded image decodes to, read from its header without decoding.
 fn decoded_size(image: &mupdf::Image) -> (u32, u32) {
     let (w, h) = (image.width().max(1), image.height().max(1));
     let scale = (MAX_IMAGE_PIXELS_WIDE as f32 / w as f32).min(1.0);
@@ -1105,7 +989,6 @@ fn decoded_size(image: &mupdf::Image) -> (u32, u32) {
     )
 }
 
-/// Pixel size and scale a page region renders at.
 fn region_size(region: Region) -> (f32, u32, u32) {
     let scale = MAX_IMAGE_PIXELS_WIDE as f32 / region.width();
     (
@@ -1115,7 +998,6 @@ fn region_size(region: Region) -> (f32, u32, u32) {
     )
 }
 
-/// Opaque RGBA pixels of an RGB pixmap with alpha.
 fn rgba(pixmap: &Pixmap) -> Option<RgbaImage> {
     let (w, h, n) = (pixmap.width(), pixmap.height(), pixmap.n() as usize);
     let stride = pixmap.stride() as usize;
@@ -1131,7 +1013,6 @@ fn rgba(pixmap: &Pixmap) -> Option<RgbaImage> {
     Some(out)
 }
 
-/// Draws an embedded image into a small opaque buffer, on white.
 fn decode_embedded(
     image: &mupdf::Image,
     width: u32,
@@ -1156,7 +1037,6 @@ fn decode_embedded(
     Ok(rgba(&pixmap))
 }
 
-/// Renders a region of a page, text and all, on white, `width` pixels wide.
 fn render_region(
     page: &Page,
     region: Region,
@@ -1183,7 +1063,6 @@ fn render_region(
     Ok(rgba(&pixmap))
 }
 
-/// Reads one page into blocks, registering the images it shows.
 fn read_page(
     document: &Document,
     i: usize,
@@ -1197,7 +1076,6 @@ fn read_page(
     );
     let text_page = page.to_text_page(TextPageFlags::PRESERVE_IMAGES)?;
 
-    // Each block with its top edge, so drawings can go where they sit on the page.
     enum Raw {
         Text(Vec<Line>),
         Image(mupdf::Image, f32, f32),
@@ -1266,7 +1144,6 @@ fn read_page(
         }
     }
 
-    // Vector drawings show as images of their part of the page; the labels inside go with them.
     let paths: Vec<Region> = page
         .drawings()?
         .iter()
@@ -1343,7 +1220,6 @@ fn read_page(
     Ok(placed.into_iter().map(|(_, b)| b).collect())
 }
 
-/// The `block`th image (1-based) on a page, read again, counted as `read_page` counts them.
 fn embedded_image(
     document: &Document,
     page: usize,
@@ -1359,7 +1235,6 @@ fn embedded_image(
     Ok(images.nth(block.saturating_sub(1)))
 }
 
-/// One malformed page must not lose the whole document: note it and keep going.
 fn safe_read_page(
     document: &Document,
     i: usize,
@@ -1374,12 +1249,9 @@ fn safe_read_page(
 }
 
 struct PdfSource {
-    /// The file to open afresh, for a PDF that came from one.
     path: Option<PathBuf>,
-    /// The document pages are read from, and how many pages it has read.
     document: RefCell<(Document, usize)>,
     layout: Layout,
-    /// Markdown of pages read lately, so turning back and forth reads nothing twice.
     pages: RefCell<HashMap<usize, Rc<str>>>,
     images: RefCell<HashMap<String, PdfImage>>,
 }
@@ -1390,7 +1262,6 @@ impl PdfSource {
         if document.1 >= REOPEN_AFTER
             && let Some(path) = &self.path
         {
-            // If it fails to open again, the open one carries on.
             if let Ok(fresh) = open_file(path) {
                 *document = (fresh, 0);
             }
@@ -1399,7 +1270,6 @@ impl PdfSource {
         safe_read_page(&document.0, index, &self.images)
     }
 
-    /// Forgets the page furthest from `index` once too many are kept, and its images.
     fn evict(&self, index: usize) {
         let mut pages = self.pages.borrow_mut();
         if pages.len() < CACHED_PAGES {
@@ -1452,24 +1322,15 @@ impl Source for PdfSource {
         self.images.borrow().get(id).map(PdfImage::size)
     }
 
-    // Decoded each time it's shown rather than kept: a book's worth of pixels doesn't fit in memory.
-    // An image mupdf cannot decode is left out; the text around it still shows.
-    // Drawings render sharp at the width they're shown; embedded images never beyond their own pixels.
     fn decode(&self, id: &str, width: u32) -> Option<RgbaImage> {
         let width = width.clamp(1, MAX_RENDER_PIXELS_WIDE);
         let drawn = self.draw(self.images.borrow().get(id)?, width);
-        // The decoded pixels are the bulk of what mupdf now holds, and are kept by the viewer while shown.
         memory::shrink_mupdf_cache(0);
         drawn.ok().flatten()
     }
 }
 
-/// Opens a PDF or EPUB. Only a small sample of pages is read up front, to learn
-/// the layout; the rest are read as they are shown. A PDF returns at once; an
-/// EPUB first lays out the whole book to count its pages.
 pub fn open(path: &Path) -> Result<Doc, PdfOpenFailed> {
-    // Checked up front for a clear message; mupdf then reads the file as it
-    // needs it, so a large PDF is never held in memory whole.
     std::fs::File::open(path).map_err(|e| PdfOpenFailed {
         message: if e.kind() == std::io::ErrorKind::PermissionDenied {
             format!(
@@ -1488,8 +1349,6 @@ pub fn open(path: &Path) -> Result<Doc, PdfOpenFailed> {
     from_document(open_file(path), Some(path.to_owned()), &source, &fallback)
 }
 
-/// Opens the PDF at `path`. mupdf takes a path as bytes on Unix and as
-/// UTF-8 on Windows, where a path that isn't UTF-8 can't be named to it.
 fn open_file(path: &Path) -> Result<Document, mupdf::Error> {
     #[cfg(unix)]
     return Document::open(path);
@@ -1497,8 +1356,6 @@ fn open_file(path: &Path) -> Result<Document, mupdf::Error> {
     return Document::open(&*path.to_string_lossy());
 }
 
-/// `open` for PDF bytes already in hand (a download, say). `source` names the
-/// PDF in errors; `fallback_title` is used when the PDF has no title of its own.
 pub fn from_bytes(bytes: &[u8], source: &str, fallback_title: &str) -> Result<Doc, PdfOpenFailed> {
     from_document(
         Document::from_bytes(bytes, "application/pdf"),
@@ -1519,7 +1376,6 @@ fn from_document(
             "Could not open {source} ({e}). It may be encrypted or damaged. Open it in another reader to confirm it is valid."
         ),
     };
-    // Exact ICC color matching is most of the work of decoding a photo, and a terminal can't show the difference.
     mupdf::Context::get().disable_icc();
     let document = document.map_err(failed)?;
     let page_count = document.page_count().map_err(failed)?.max(0) as usize;
@@ -1529,22 +1385,17 @@ fn from_document(
         .map(|i| safe_read_page(&document, i, &images))
         .collect();
     let layout = analyze(&sample);
-    // What the sample pages loaded is no use to the page the reader opens on.
     memory::shrink_mupdf_cache(0);
     let title = document
         .metadata(MetadataName::Title)
         .ok()
         .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty());
-    // A PDF's outline and an EPUB's table of contents both come back here, as
-    // plain data: a damaged one costs the document its bookmarks, not its pages.
     let bookmarks = document
         .outlines()
         .as_deref()
         .map(bookmarks_in)
         .unwrap_or_default();
-    // A reflowable book (EPUB) lays itself out again on every open, which takes
-    // seconds for a long one, so it is never opened afresh.
     let path = path.filter(|_| !document.is_reflowable().unwrap_or(false));
     Ok(Doc {
         title: title.unwrap_or_else(|| fallback_title.to_owned()),
@@ -1560,14 +1411,7 @@ fn from_document(
     })
 }
 
-/// The document's own outline as a flat list in reading order: each entry that
-/// goes to a page, and the entries under it one level deeper.
-///
-/// An entry with nowhere to go (a part heading, say) is passed over, and what
-/// hangs under it keeps that entry's depth rather than indent under a parent
-/// the outline doesn't show.
 fn bookmarks_in(outlines: &[mupdf::Outline]) -> Vec<Bookmark> {
-    // Read by a loop, not by recursion: an outline may nest deeper than the loader's stack.
     let mut pending: Vec<(&mupdf::Outline, usize)> =
         outlines.iter().rev().map(|outline| (outline, 0)).collect();
     let mut bookmarks = Vec::new();
@@ -1632,7 +1476,6 @@ mod tests {
     fn prose(top: f32) -> Block {
         text(vec![line(BODY, top)])
     }
-    /// Four lines of body text at a 12pt pitch, so the page has a line pitch to judge gaps by.
     fn body(top: f32) -> Block {
         text((0..4).map(|i| line(BODY, top + i as f32 * 12.0)).collect())
     }
@@ -2123,8 +1966,6 @@ mod tests {
                     entry("Nested", at(2), Vec::new()),
                 ],
             ),
-            // An entry with nowhere to go is passed over; what hangs under it
-            // keeps its depth rather than indent under a parent nobody sees.
             entry("Part", None, vec![entry("Under a part", at(1), Vec::new())]),
         ])
         .expect("the outline is set");

@@ -1,7 +1,3 @@
-//! A spinner on stderr for slow commands such as `leaf upgrade`: each step
-//! spins while it runs, then leaves `✓ step` or `✗ step` behind. When stderr
-//! isn't a terminal only those finished lines are written.
-
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,10 +7,8 @@ use std::time::Duration;
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const TICK: Duration = Duration::from_millis(80);
 
-/// What's spinning, shared with the thread that draws it.
 struct Shared {
     label: String,
-    /// Text after the label that changes as the step goes, such as a size.
     detail: Mutex<String>,
     stop: AtomicBool,
 }
@@ -37,7 +31,6 @@ impl Spinner {
                 let mut frame = 0;
                 while !shared.stop.load(Ordering::Relaxed) {
                     let line = format!("{} {}", FRAMES[frame % FRAMES.len()], shared.line());
-                    // A stderr that can't be written to only loses the animation.
                     let _ =
                         write!(io::stderr(), "\r\x1b[2K{line}").and_then(|_| io::stderr().flush());
                     frame += 1;
@@ -48,7 +41,6 @@ impl Spinner {
         Spinner { shared, drawing }
     }
 
-    /// Shows `detail` after the label, such as how much is downloaded.
     pub fn detail(&self, detail: String) {
         if let Ok(mut current) = self.shared.detail.lock() {
             *current = detail;
@@ -82,7 +74,6 @@ impl Shared {
     }
 }
 
-/// Runs `work` with a spinner labelled `label`, and leaves a ✓ or ✗ line.
 pub fn step<T, E>(label: &str, work: impl FnOnce(&Spinner) -> Result<T, E>) -> Result<T, E> {
     let spinner = Spinner::start(label);
     let result = work(&spinner);
@@ -90,7 +81,6 @@ pub fn step<T, E>(label: &str, work: impl FnOnce(&Spinner) -> Result<T, E>) -> R
     result
 }
 
-/// `bytes` as megabytes, one decimal: `3.2 MB`.
 pub fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_000_000.0)
 }

@@ -1,6 +1,3 @@
-//! Markdown files and links, read as written. Images beside the file (or
-//! relative to the link) show inline, along with Mermaid diagrams and TeX math.
-
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,7 +28,6 @@ pub enum MarkdownFailed {
     Read { path: String, cause: std::io::Error },
 }
 
-/// YAML (`---`) or TOML (`+++`) front matter: settings for site generators, not text to read.
 static FRONT_MATTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A(?:---\r?\n(?s:.*?)\r?\n(?:---|\.\.\.)|\+\+\+\r?\n(?s:.*?)\r?\n\+\+\+)[ \t]*(?:\r?\n|\z)").expect("pattern is valid")
 });
@@ -39,14 +35,12 @@ static IMG_SRC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']*)(["'])"#).expect("pattern is valid")
 });
 
-/// Where a document's relative image paths start from.
 #[derive(Clone, Copy)]
 enum Base<'a> {
     Dir(&'a Path),
     Url(&'a Url),
 }
 
-/// Whether `href` is relative to the document rather than a full address.
 fn is_relative(href: &str) -> bool {
     !href.is_empty()
         && !href.contains("://")
@@ -55,16 +49,12 @@ fn is_relative(href: &str) -> bool {
         && !href.starts_with('#')
 }
 
-/// Where an embedded image's bytes are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Image {
-    /// A file beside the document.
     File(PathBuf),
-    /// Bytes carried in the document itself, as a `data:` URI.
     Inline(Vec<u8>),
 }
 
-/// The bytes of a `data:image/…` URI, base64 or percent-encoded.
 fn data_uri(href: &str) -> Option<Vec<u8>> {
     let rest = href.strip_prefix("data:")?;
     let (meta, data) = rest.split_once(',')?;
@@ -89,10 +79,6 @@ fn data_uri(href: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Points relative images where the viewer finds them: files beside a local
-/// document and `data:` images become embedded ids the source decodes, and
-/// paths in a linked document become full URLs. Returns the markdown and each
-/// id's image.
 fn localize<'a>(markdown: &'a str, base: Base) -> (Cow<'a, str>, Vec<Image>) {
     if !markdown.contains("![") && !markdown.contains('<') {
         return (Cow::Borrowed(markdown), Vec::new());
@@ -142,12 +128,9 @@ fn localize<'a>(markdown: &'a str, base: Base) -> (Cow<'a, str>, Vec<Image>) {
     (splice(markdown, edits), images)
 }
 
-/// The id of the `index`th diagram in a document.
 const DIAGRAM: &str = "mermaid-";
 
 thread_local! {
-    /// Diagrams drawn for the last document, by source, so a reload only starts
-    /// the JavaScript runtime for diagrams that changed.
     static DRAWN: RefCell<HashMap<String, Option<Diagram>>> = RefCell::default();
 }
 
@@ -175,8 +158,6 @@ fn cached(
     })
 }
 
-/// Replaces each ```mermaid block that can be drawn with a figure of the
-/// drawing. Returns the markdown and the diagrams, by index.
 fn diagrams(
     markdown: &str,
     draw: impl FnOnce(&[String]) -> Vec<Option<Diagram>>,
@@ -198,7 +179,6 @@ fn diagrams(
     let mut edits = Vec::new();
     for ((range, _), diagram) in blocks.into_iter().zip(drawn) {
         let Some(diagram) = diagram else { continue };
-        // A paragraph of its own, so it's a figure and not part of the text before or after.
         edits.push((
             range,
             format!(
@@ -211,7 +191,6 @@ fn diagrams(
     (splice(markdown, edits), found)
 }
 
-/// `markdown` with each range replaced by its text.
 pub(crate) fn splice(markdown: &str, edits: Vec<(Range<usize>, String)>) -> Cow<'_, str> {
     if edits.is_empty() {
         return Cow::Borrowed(markdown);
@@ -219,7 +198,6 @@ pub(crate) fn splice(markdown: &str, edits: Vec<(Range<usize>, String)>) -> Cow<
     let mut out = String::with_capacity(markdown.len());
     let mut at = 0;
     for (range, text) in edits {
-        // Each image and HTML piece is its own span; none sits inside another.
         if range.start < at {
             continue;
         }
@@ -236,7 +214,6 @@ struct MarkdownSource {
     images: Vec<Image>,
     diagrams: Vec<Diagram>,
     formulas: RefCell<HashMap<String, Option<Formula>>>,
-    /// Pixel sizes read from file headers, asked for on every layout.
     sizes: RefCell<HashMap<usize, Option<(u32, u32)>>>,
 }
 
@@ -266,8 +243,6 @@ impl Source for MarkdownSource {
         self.text.clone()
     }
 
-    // An image that's missing or in a format leaf can't decode is left out;
-    // the text around it still shows.
     fn image_size(&self, id: &str) -> Option<(u32, u32)> {
         if let Some(diagram) = self.diagram(id) {
             return Some(diagram.size);
@@ -306,7 +281,6 @@ impl Source for MarkdownSource {
             };
             return Some(image.into_rgba8());
         }
-        // The SVG's intrinsic size sets the layout, not the display resolution.
         let tree = crate::prmedia::svg(&bytes)?;
         crate::prmedia::draw_svg(&tree, width)
     }
@@ -323,10 +297,6 @@ impl Source for MarkdownSource {
     }
 }
 
-/// MDX is Markdown with JSX mixed in. Most MDX files are plain Markdown with
-/// front matter, so they read as Markdown. JSX is read as HTML: a component's
-/// tags are hidden and the text inside shows unformatted, and `import` and
-/// `export` lines show as a paragraph.
 const EXTENSIONS: [&str; 3] = ["md", "markdown", "mdx"];
 
 pub fn is_markdown(path: &Path) -> bool {
@@ -355,14 +325,11 @@ pub fn open(path: &Path) -> Result<Doc, MarkdownFailed> {
     ))
 }
 
-/// The pixel size an SVG declares, or `None` when `bytes` aren't one.
 fn svg_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let size = crate::prmedia::svg(bytes)?.size();
     Some((size.width().ceil() as u32, size.height().ceil() as u32))
 }
 
-/// A document converted to markdown from a local file (an HTML page, say),
-/// with its images found beside `path`.
 pub fn from_converted(title: String, text: &str, path: &Path) -> Doc {
     document(
         title,
@@ -371,7 +338,6 @@ pub fn from_converted(title: String, text: &str, path: &Path) -> Doc {
     )
 }
 
-/// A markdown document downloaded from `url`.
 pub fn from_url(title: String, text: &str, url: &Url) -> Doc {
     document(title, text, Base::Url(url))
 }
@@ -594,8 +560,6 @@ mod tests {
         assert_eq!(found.len(), 1);
     }
 
-    /// Runs `examples/mermaid.md` through the real runtime and rasterizer.
-    /// Skipped when neither bun nor node is installed.
     #[test]
     fn unchanged_diagrams_are_not_drawn_again() {
         let svg = r#"<svg width="10" height="5"></svg>"#;
@@ -632,7 +596,6 @@ mod tests {
         }
         let md = include_str!("../../../examples/mermaid.md");
         let (out, found) = diagrams(md, mermaid::render);
-        // 10 mermaid blocks; only the invalid one stays as code.
         assert_eq!(found.len(), 9, "markdown after drawing:\n{out}");
         assert!(out.contains("```mermaid\nthis is not a diagram at all\n```"));
         assert!(out.contains("```rust\nfn main() {"));

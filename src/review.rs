@@ -1,11 +1,7 @@
-//! A Margin review: the notes left on a plan or a diff, and the verdict they
-//! go back to the agent with, rendered as one numbered message.
-
 use std::fmt::Write as _;
 
 use crate::comment::{Anchor, Side};
 
-/// What the reviewer decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Approve,
@@ -61,14 +57,11 @@ impl Verdict {
     }
 }
 
-/// Where a plan note points: a whole block, or a passage selected in one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanTarget {
     Block {
-        /// 1-based, as the gutter shows it.
         index: usize,
         heading: Vec<String>,
-        /// Source lines, 1-based and inclusive.
         lines: (usize, usize),
         text: String,
     },
@@ -79,7 +72,6 @@ pub enum PlanTarget {
     },
 }
 
-/// What a plan note asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanEdit {
     Comment(String),
@@ -103,7 +95,6 @@ pub struct PlanNote {
     pub edit: PlanEdit,
 }
 
-/// Where a code note points: a whole file, or lines in it with the hunk around them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeTarget {
     File { path: String },
@@ -119,7 +110,6 @@ impl CodeTarget {
     }
 }
 
-/// A note on code is always a comment: a file can't be "removed" by a note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeNote {
     pub target: CodeTarget,
@@ -129,7 +119,6 @@ pub struct CodeNote {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notes {
     Plan(Vec<PlanNote>),
-    /// In diff order: the caller sorts them by file, then line.
     Code(Vec<CodeNote>),
 }
 
@@ -142,28 +131,20 @@ impl Notes {
     }
 }
 
-/// How a review screen was left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// A verdict was sent; `text` is the rendered review.
     Sent { verdict: Verdict, text: String },
-    /// Closed without a verdict.
     Closed,
 }
 
-/// One round's review, ready to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review {
-    /// What was reviewed: a plan's path, or a diff's title.
     pub subject: String,
-    /// The plan's round, from the second submission on.
     pub round: Option<u32>,
     pub global: Option<String>,
     pub notes: Notes,
 }
 
-/// A quoted block longer than this is cut, so the agent sees which block
-/// without reading all of it again.
 const QUOTE_LINES: usize = 6;
 
 impl Review {
@@ -171,8 +152,6 @@ impl Review {
         self.notes.len() > 0 || self.global.as_deref().is_some_and(|g| !g.trim().is_empty())
     }
 
-    /// The verdict that goes out: an approval with notes says so, so notes
-    /// are never sent under a bare "go ahead".
     pub fn verdict(&self, asked: Verdict) -> Verdict {
         match asked {
             Verdict::Approve if self.has_notes() => Verdict::ApproveWithNotes,
@@ -181,7 +160,6 @@ impl Review {
         }
     }
 
-    /// The message the agent receives.
     pub fn render(&self, asked: Verdict) -> String {
         let verdict = self.verdict(asked);
         let mut out = String::new();
@@ -292,7 +270,6 @@ fn render_plan(out: &mut String, notes: &[PlanNote]) {
 }
 
 fn render_code(out: &mut String, notes: &[CodeNote]) {
-    // Grouped by file, files in the order they first appear.
     let mut files: Vec<&str> = Vec::new();
     for note in notes {
         let path = note.target.path();
@@ -303,7 +280,6 @@ fn render_code(out: &mut String, notes: &[CodeNote]) {
     let mut number = 0;
     for file in files {
         let _ = writeln!(out, "\n## {file}");
-        // The whole-file notes first, then the line notes in order.
         let in_file = notes.iter().filter(|note| note.target.path() == file);
         let (whole, lines): (Vec<&CodeNote>, Vec<&CodeNote>) =
             in_file.partition(|note| matches!(note.target, CodeTarget::File { .. }));
@@ -325,8 +301,6 @@ fn render_code(out: &mut String, notes: &[CodeNote]) {
                     };
                     let hunk = hunk.trim_end();
                     if hunk.is_empty() {
-                        // The anchored lines left the diff, so there's nothing
-                        // to quote; the note still goes.
                         let _ = writeln!(
                             out,
                             "\n### {number}. {range} ({side})\n\n{}",

@@ -1,6 +1,3 @@
-//! Sources for the Git workspace. The outline is cheap to browse. Only the
-//! selected item loads its diff, and only a live change grants stage access.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -138,7 +135,6 @@ pub enum Item {
         parents: Vec<String>,
         subject: String,
         by: String,
-        /// Branch and tag names that point here, as `git log` decorates them.
         refs: Vec<String>,
     },
     Branch {
@@ -165,13 +161,10 @@ pub enum Item {
         name: String,
         url: String,
     },
-    /// A folder of changes in the tree view, on one side.
     Dir {
         side: Side,
         path: PathBuf,
     },
-    /// A submodule, with the commit it is at and Git's state mark: `-` not
-    /// checked out, `+` at another commit than recorded, `U` conflicted.
     Submodule {
         path: PathBuf,
         oid: String,
@@ -199,7 +192,6 @@ impl Item {
         }
     }
 
-    /// The commit a history, reflog, branch or tag row points at.
     pub fn oid(&self) -> Option<&str> {
         match self {
             Self::Commit { oid, .. }
@@ -385,7 +377,6 @@ fn tags(repo: &Checkout) -> Result<Vec<Item>> {
             let [name, oid, peeled, subject] = fields.as_slice() else {
                 return Err(Failed::Format("tag record"));
             };
-            // An annotated tag names its tag object; the commit is under it.
             let oid = if peeled.is_empty() { oid } else { peeled };
             Ok(Item::Tag {
                 name: label(name),
@@ -447,7 +438,6 @@ fn reflog(repo: &Checkout, basis: &Basis, limit: usize) -> Result<Vec<Item>> {
         .collect()
 }
 
-/// Submodules from `git submodule status`, when the repository has any.
 fn submodules(repo: &Checkout) -> Result<Vec<Item>> {
     if !repo.root.join(".gitmodules").exists() {
         return Ok(Vec::new());
@@ -466,7 +456,6 @@ fn submodules(repo: &Checkout) -> Result<Vec<Item>> {
         .collect())
 }
 
-/// One line of `git blame`: the commit that last changed it and who wrote it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blamed {
     pub oid: String,
@@ -474,13 +463,11 @@ pub struct Blamed {
     pub text: String,
 }
 
-/// Who last changed each line of a committed file.
 pub fn blame(repo: &Checkout, path: &Path) -> Result<Vec<Blamed>> {
     let raw = repo.paths(&["blame", "--porcelain"], &[path])?;
     Ok(parse_blame(&String::from_utf8_lossy(&raw)))
 }
 
-/// Porcelain blame names each commit's author once, at its first line.
 fn parse_blame(text: &str) -> Vec<Blamed> {
     let mut authors = std::collections::HashMap::<&str, String>::new();
     let mut lines = Vec::new();
@@ -504,8 +491,6 @@ fn parse_blame(text: &str) -> Vec<Blamed> {
     lines
 }
 
-/// Changes as a folder tree: each side's files under rows for their
-/// folders, so a folder can be staged or discarded at once.
 fn tree(changes: &[Change]) -> Vec<Item> {
     let mut items = Vec::new();
     let mut open: Vec<PathBuf> = Vec::new();
@@ -590,7 +575,6 @@ impl Detail {
                     ));
                 }
                 let (live, diff) = Live::load(repo, &status.basis, change)?;
-                // The list section already says which side this is.
                 let info = match change.side {
                     Side::Conflict => "working result · x compares base, ours and theirs",
                     _ => "",
@@ -716,7 +700,6 @@ impl Detail {
                 let raw = match side {
                     Side::Index => repo.diff(&["--cached"], &[path])?,
                     Side::New => {
-                        // Untracked files have no diff in Git; list them.
                         let names = status
                             .changes
                             .iter()
@@ -760,16 +743,11 @@ impl Detail {
     }
 }
 
-/// How many commits the sidebar reads ahead of opening History.
 const GLANCE: usize = 24;
 
-/// The sections that aren't open, so the sidebar can count them: every
-/// local branch, worktree and stash, and the first commits. Changes come
-/// from the status the workspace already has.
 pub fn glance(repo: &Checkout, basis: &Basis) -> Result<Vec<(Tab, Vec<Item>)>> {
     let mut local = branches(repo)?;
     local.retain(|item| matches!(item, Item::Branch { remote: false, .. }));
-    // The branch you are on reads first.
     local.sort_by_key(
         |item| !matches!(item, Item::Branch { name, .. } if basis.branch.as_ref() == Some(name)),
     );
@@ -791,15 +769,10 @@ pub struct Request {
     pub round: Option<Arc<Round>>,
     pub side: Conflict,
     pub limit: usize,
-    /// History of one file instead of the branch.
     pub path: Option<PathBuf>,
-    /// Show changes as a folder tree.
     pub tree: bool,
-    /// A commit to select once the list arrives.
     pub want: Option<String>,
-    /// History of this branch instead of HEAD.
     pub rev: Option<String>,
-    /// A commit to compare the selected commit, branch or tag against.
     pub compare: Option<String>,
 }
 

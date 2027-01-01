@@ -1,9 +1,7 @@
-// On macOS: xcrun swiftc src/browser.swift src/rex-layout.swift src/browser/surface.swift src/pane-output.swift tests/browser_layout/main.swift -o /tmp/leaf-layout
 import AppKit
 
 typealias Object = [String: Any]
 
-// Run this test executable as a stand-in for Rex so we can observe what actually gets sent.
 let args = CommandLine.arguments
 if args.contains("--context-menu") { try checkContextMenu() }
 
@@ -84,7 +82,6 @@ var failures = [String]()
 func checkResize(_ condition: Bool, _ message: String) {
     if !condition { failures.append(message) }
 }
-// Read the tab bar's configured edge rather than always reserving its row above the panes.
 for compact in [false, true] {
     let edge: CGFloat = compact ? 0 : 8
     let toolbar: CGFloat = compact ? 41 : 46
@@ -137,7 +134,6 @@ for compact in [false, true] {
     }
 }
 
-// Visible browser frames recorded for the same Rex float in both window modes.
 let partialFloat = Placement(rect: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.6), focused: true,
                              floating: true, gapOffset: .zero, layerBounds: nil)
 let windowedHost = CGRect(x: 122, y: 87, width: 1512, height: 938)
@@ -146,7 +142,6 @@ let frameCases: [(Object, CGRect, CGRect)] = [
     (["tabStyle": "vertical", "sidebarPosition": "right"], CGRect(x: 258, y: 343, width: 635, height: 495), CGRect(x: 158, y: 291, width: 743, height: 603)),
     (["tabStyle": "vertical", "sidebarPosition": "left"], CGRect(x: 480, y: 315, width: 635, height: 517), CGRect(x: 380, y: 291, width: 743, height: 603)),
     (["tabStyle": "horizontal", "tabBarEdge": "top"], CGRect(x: 281, y: 346, width: 746, height: 493), CGRect(x: 180, y: 321, width: 854, height: 581)),
-    // Rex's windowed card spans y=299..<809: the header takes 36pt and the bottom border 1pt.
     (["tabStyle": "horizontal", "tabBarEdge": "bottom"], CGRect(x: 281, y: 335, width: 746, height: 473), CGRect(x: 180, y: 283, width: 854, height: 581)),
 ]
 for (settings, windowed, fullscreen) in frameCases {
@@ -173,7 +168,6 @@ func frame(_ snapshot: Object, _ id: String = "web") -> CGRect? {
 }
 let tile = layer("tiled", full, "base")
 var floating = layer("floating", card, "web")
-// Float frame: (308, 342) to (1108, 842). Paint to the 1pt border, but yield input in the outer 8pt.
 let whole = frame(view([tile, floating]))!
 let placed = SessionView.placement(view([tile, floating]), block: "web")!
 precondition(whole == CGRect(x: 309, y: 378, width: 798, height: 463))
@@ -186,19 +180,17 @@ precondition(corner.resized(dx: 200, dy: 125) == CGRect(x: 0.125, y: 0.25, width
 precondition(corner.resized(dx: 4000, dy: 4000) == CGRect(x: 0.125, y: 0.25, width: 0.875, height: 0.75))
 precondition(frame(view([tile, floating]), "base") == nil)
 
-// A narrow float still uses the same visible border and minimum size.
 func smallFloat(_ w: Double, _ h: Double) -> CGRect? {
     frame(view([tile, layer("floating", [0.125, 0.25, w / 1600, h / 1000], "web")]))
 }
 precondition(smallFloat(96, 104)?.size == CGSize(width: 94, height: 67))
-precondition(smallFloat(83, 98) != nil)  // original body 81 × 61
-precondition(smallFloat(82, 104) == nil) // original width exactly 80
-precondition(smallFloat(96, 97) == nil)  // original height exactly 60
+precondition(smallFloat(83, 98) != nil)
+precondition(smallFloat(82, 104) == nil)
+precondition(smallFloat(96, 97) == nil)
 
 floating["layout"] = ["rect": card, "split": ["direction": "horizontal",
     "before": ["block_id": "left", "rect": [0.125, 0.25, 0.25, 0.5]] as Object,
     "after": ["block_id": "web", "rect": [0.375, 0.25, 0.25, 0.5]] as Object] as Object] as Object
-// Both children keep the same outer frame, not a second grip at their shared divider.
 precondition(frame(view([tile, floating]), "left") == CGRect(x: 309, y: 378, width: 394, height: 463))
 let right = CGRect(x: 713, y: 378, width: 394, height: 463)
 precondition(frame(view([tile, floating])) == right)
@@ -217,7 +209,6 @@ let minimized = view([tile, floating])
 precondition(frame(minimized) == nil && SessionView.contains(minimized, block: "web"))
 precondition(frame(minimized, "base") == frame(view([tile]), "base"))
 
-// The float's lower edge and tiled split share a fraction, but not a screen coordinate.
 var splitTile = tile
 splitTile["layout"] = ["rect": full, "split": ["direction": "vertical",
     "before": ["block_id": "top", "rect": [0, 0, 1, 0.5]] as Object,
@@ -231,7 +222,6 @@ let upper = layer("floating", [0, 0, 1, 0.5], "upper")
 let covered = SessionView.placement(view([splitTile, upper]), block: "web")!
 precondition(noHeaders.body(covered, in: shortHost) == nil)
 
-// Shrink a two-direction split from either corner. Only the grabbed child's body must stay visible.
 func splitCorner(_ r: CGRect, first: Bool) -> Object {
     func rect(_ r: CGRect) -> [Double] { [Double(r.minX), Double(r.minY), Double(r.width), Double(r.height)] }
     func leaf(_ r: CGRect, _ id: String) -> Object { ["rect": rect(r), "block_id": id] }
@@ -256,7 +246,6 @@ for first in [true, false] {
     precondition(frame(splitCorner(clamped, first: first)) != nil, "a valid drag hid its own split child")
 }
 
-// On a canvas starting at -650, the clamped child's two edges can straddle half-point ties.
 let offsetHost = CGRect(x: -658, y: 0, width: 1331, height: 1050)
 let offsetLayer = CGRect(x: 0.5625, y: 0.25, width: 0.25, height: 0.5)
 let offsetChild = SessionView.placement(splitCorner(offsetLayer, first: false), block: "web")!
@@ -267,7 +256,6 @@ let roundedChild = SessionView.placement(splitCorner(offsetClamped, first: false
 precondition(offsetClamped.width < offsetLayer.width && chrome.body(roundedChild, in: offsetHost) != nil,
              "rounding the clamped edges hid the split child")
 
-// Keep the first request in flight on the main queue until the desired sequence of input events is complete.
 enum DragSequence: CaseIterable { case switchAfterRelease, cancelSecond, finishSecond, continueSecond, differentLayer }
 func checkResizeDelivery(_ sequence: DragSequence) throws {
     let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -310,7 +298,7 @@ func checkResizeDelivery(_ sequence: DragSequence) throws {
         }
         if sequence != .cancelSecond {
             precondition(browser.handleEdgeEvent(mouse(.leftMouseUp, 120)))
-            if sequence == .finishSecond { expected.removeLast() } // newest completed size for this layer wins
+            if sequence == .finishSecond { expected.removeLast() }
             expected.append((grip.id, grip.resized(dx: 100, dy: 0)))
         }
     }
@@ -328,7 +316,6 @@ func checkResizeDelivery(_ sequence: DragSequence) throws {
 }
 for sequence in DragSequence.allCases { try checkResizeDelivery(sequence) }
 
-// The same snapshots reach both helpers, including after the sender's async resize has completed.
 let initialLayout = splitCorner(placed.rect, first: true)
 let resizedBounds = corner.resized(dx: 200, dy: 125)
 let resizedLayout = splitCorner(resizedBounds, first: true)
@@ -339,15 +326,12 @@ for block in ["web", "other-col"] {
     browser.shown = true
     browser.apply(resizedLayout)
     checkResize(browser.shown && browser.settleUntil < Date(), "layer resize hid \(block)")
-    // A different split within the same outer bounds is still a layout transition.
     browser.apply(splitCorner(resizedBounds, first: false))
     precondition(!browser.shown && browser.settleUntil > Date())
-    // Coalesced snapshots may change both the layer bounds and the split at once.
     browser.shown = true
     browser.settleUntil = .distantPast
     browser.apply(initialLayout)
     precondition(!browser.shown && browser.settleUntil > Date())
-    // Dragging the float moves the layer without resizing it; the page follows it live.
     browser.shown = true
     browser.settleUntil = .distantPast
     browser.placement = SessionView.placement(initialLayout, block: block)
@@ -355,7 +339,6 @@ for block in ["web", "other-col"] {
     checkResize(browser.shown && browser.settleUntil < Date(), "layer move hid \(block)")
 }
 
-// Dragging a float by its header moves the page with the pointer, but not from the resize edge.
 let dragBody = NSRect(x: 300, y: 200, width: 800, height: 460)
 let dragRect = CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.5)
 let drag = FloatDrag.start(at: NSPoint(x: 600, y: 680), frame: dragBody, header: 36, rect: dragRect)
@@ -365,8 +348,6 @@ precondition(FloatDrag.start(at: NSPoint(x: 302, y: 680), frame: dragBody, heade
 precondition(FloatDrag.start(at: NSPoint(x: 600, y: 400), frame: dragBody, header: 36, rect: dragRect) == nil)
 precondition(FloatDrag.start(at: NSPoint(x: 600, y: 202), frame: dragBody, header: 0, rect: dragRect) == nil)
 
-// The drag handler moves the page, keeps it above Rex's window, and places it at the release point.
-// A window of this process stands in for Rex's.
 let rexStandIn = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [], backing: .buffered, defer: false)
 rexStandIn.orderFront(nil)
 let dragged = Browser(host: .rex(session: "fixture", block: "web"))
@@ -378,7 +359,7 @@ dragged.lastFrame = dragBody
 dragged.floatDrag = drag
 dragged.followFloatDrag(to: NSPoint(x: 650, y: 600), released: false)
 precondition(dragged.window.frame == NSRect(x: 350, y: 120, width: 800, height: 460))
-let orderDeadline = Date().addingTimeInterval(2) // the window server applies ordering asynchronously
+let orderDeadline = Date().addingTimeInterval(2)
 while !dragged.directlyAbove(CGWindowID(rexStandIn.windowNumber)) && Date() < orderDeadline {
     RunLoop.main.run(until: Date().addingTimeInterval(0.01))
 }
@@ -387,11 +368,9 @@ dragged.followFloatDrag(to: NSPoint(x: 700, y: 650), released: true)
 precondition(dragged.window.frame == NSRect(x: 400, y: 170, width: 800, height: 460) && dragged.floatDrag?.released != nil,
              "the release point wasn't applied before the drag ended")
 dragged.followFloatDrag(to: NSPoint(x: 900, y: 900), released: false)
-precondition(dragged.lastFrame.origin == NSPoint(x: 400, y: 170)) // ignores events after the release
+precondition(dragged.lastFrame.origin == NSPoint(x: 400, y: 170))
 dragged.window.orderOut(nil)
 
-// Mission Control can hide the window while Leaf still expects it to be shown.
-// Re-present the existing view, even when the browser block isn't focused.
 let recovered = Browser(host: .rex(session: "fixture", block: "web"))
 let existingWebView = recovered.web
 let hostWindow = RexWindow(number: CGWindowID(rexStandIn.windowNumber), pid: getpid(), bounds: dragBody)
@@ -413,7 +392,6 @@ if !failures.isEmpty {
     exit(1)
 }
 
-// A different session in Rex's sidebar doesn't change this session's focused block.
 let selected = #"{"sessionID":"fixture"}"#
 precondition(Chrome.sessionID(from: Data(selected.utf8)) == "fixture")
 precondition(Chrome.sessionID(from: selected) == "fixture")
@@ -432,18 +410,17 @@ precondition(!sidebar.shown && !sidebar.focusWhenShown && sidebar.placement?.foc
 sidebar.shownSession = "fixture"
 precondition(sidebar.sessionIsShown && sidebar.web === page)
 sidebar.shownSession = nil
-precondition(sidebar.sessionIsShown) // unreadable preference: use session.view
+precondition(sidebar.sessionIsShown)
 
 sidebar.chrome = chrome
-sidebar.lastFrame = CGRect(x: 100, y: 100, width: 400, height: 200) // AppKit origin
-sidebar.lastExternalClick = (CGPoint(x: 300, y: 318), 10) // this pane's 36pt header
+sidebar.lastFrame = CGRect(x: 100, y: 100, width: 400, height: 200)
+sidebar.lastExternalClick = (CGPoint(x: 300, y: 318), 10)
 precondition(!sidebar.clickedOutsidePane(at: 10.25))
-sidebar.lastExternalClick = (CGPoint(x: 300, y: 180), 10) // body
+sidebar.lastExternalClick = (CGPoint(x: 300, y: 180), 10)
 precondition(!sidebar.clickedOutsidePane(at: 10.25))
-sidebar.lastExternalClick = (CGPoint(x: 50, y: 200), 10) // sidebar or sibling pane
+sidebar.lastExternalClick = (CGPoint(x: 50, y: 200), 10)
 precondition(sidebar.clickedOutsidePane(at: 10.25) && !sidebar.clickedOutsidePane(at: 10.76))
 
-// Exercise activation reclaim during the settle interval without taking focus from the real Rex app.
 if let front = NSWorkspace.shared.frontmostApplication {
     sidebar.rex = RexWindow(number: 0, pid: front.processIdentifier, bounds: .zero)
     sidebar.settleUntil = Date().addingTimeInterval(1)
@@ -451,7 +428,7 @@ if let front = NSWorkspace.shared.frontmostApplication {
     sidebar.shown = true
     sidebar.reclaimFocusAfterActivation()
     precondition(!sidebar.window.isKeyWindow && sidebar.focusRequestedByActivation == nil && !sidebar.focusWhenShown)
-    sidebar.shown = false // lastFrame may not yet include the new header: decide only once shown.
+    sidebar.shown = false
     sidebar.lastExternalClick = (CGPoint(x: 50, y: 200), 10)
     sidebar.reclaimFocusAfterActivation(at: 10.25)
     precondition(sidebar.focusRequestedByActivation == 10.25 && !sidebar.focusWhenShown)
@@ -461,7 +438,6 @@ if let front = NSWorkspace.shared.frontmostApplication {
     precondition(sidebar.focusRequestedByActivation == nil && !sidebar.focusWhenShown)
 }
 
-// Rex raises its normal window before delivering the next activation notification.
 let pane = Browser(host: .rex(session: "fixture", block: "web"))
 pane.applicationActivated(Notification(name: NSWorkspace.didActivateApplicationNotification,
     userInfo: [NSWorkspace.applicationUserInfoKey: NSRunningApplication.current]))
@@ -480,9 +456,9 @@ func activated(_ pid: pid_t, _ exe: URL?, _ level: NSWindow.Level, body: CGRect?
     pane.updateLevel(for: pid, executable: exe, body: body, windowsAbove: { _ in above })
     precondition(pane.window.level == level && !pane.window.isKeyWindow)
 }
-activated(-11, executable, .floating)    // Same executable, different PID.
+activated(-11, executable, .floating)
 activated(rexWindow.pid, nil, .floating)
-activated(-12, lookalike, .normal)       // Matching basename alone isn't another Leaf pane.
+activated(-12, lookalike, .normal)
 activated(-11, executable, .floating)
 activated(-12, nil, .normal)
 
@@ -498,7 +474,6 @@ for level in [NSWindow.Level.normal, .floating] {
     activated(-11, executable, .floating, body: body.offsetBy(dx: body.width + 1, dy: 0), above: [occluder])
     activated(-11, executable, .normal, body: body, above: [occluder])
 }
-// Pop-up menus already sit above the level Leaf can reach.
 activated(-11, executable, .floating, body: body, above: [window(45, -12, body, level: .popUpMenu)])
 activated(rexWindow.pid, nil, .floating)
 precondition(pane.rexOverlay(covering: body, of: rexWindow, windows: [window(43, rexWindow.pid, body), rexEntry]))
@@ -507,8 +482,6 @@ precondition(pane.rexOverlay(covering: body, of: rexWindow, windows: [panel, rex
 precondition(!pane.rexOverlay(covering: body, of: rexWindow, windows: [rexEntry, panel]))
 precondition(!pane.rexOverlay(covering: body, of: rexWindow, windows: [thirdWindow, rexEntry]))
 
-// A click dismisses the panel while an older session.view request is in flight.
-// Wait for the next snapshot, which selects the terminal.
 pane.shown = true
 pane.wasFocusedInRex = true
 pane.refreshing = true

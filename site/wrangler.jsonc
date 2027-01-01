@@ -2,7 +2,6 @@
   "name": "leaf-site",
   "compatibility_date": "2026-10-01",
   "main": "./src/worker.js",
-  // The root runs the worker first, so curl gets the install script there.
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -17,7 +16,6 @@
   "vars": {
     "DODO_ENV": "live_mode"
   },
-  // Sponsor payments, written by the Dodo webhook.
   "kv_namespaces": [
     {
       "binding": "SPONSORS",

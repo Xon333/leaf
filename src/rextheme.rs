@@ -1,31 +1,14 @@
-//! Rex's theme, read from the Mac app's settings. Until the app showing a pane
-//! claims it, the terminal leaf talks to answers color queries with built-in
-//! defaults, so asking the terminal can't be relied on as leaf starts. The
-//! settings are read through cfprefsd, which has a switch the moment Rex
-//! makes it; the plist on disk catches up only seconds later.
-//!
-//! They're only the theme on screen when the Rex app showing the pane runs on
-//! this machine. A pane on a remote Rex host is shown by the app on the
-//! person's own Mac, whose settings this host can't read, while the host may
-//! have a Rex app of its own with another theme, or in light mode.
-//! [`shown_elsewhere`] tells the two apart. There, the showing app gives the
-//! pane its theme once it claims it, and the terminal answers color queries
-//! with that theme from then on (see `Scheme::Pushed`).
-
 use serde_json::Value;
 
 use crate::mono::Rgb;
 use crate::theme::Theme;
 
-/// Rex's preferences domain.
 #[cfg(target_os = "macos")]
 const DOMAIN: &str = "com.superlogical.rex";
-/// Rex's built-in themes, inside the app.
 const CATALOG: &str =
     "Contents/Resources/SuperUI_SuperDesignTokens.bundle/Contents/Resources/themes.json";
 const APPS: [&str; 2] = ["Rex Beta.app", "Rex.app"];
 
-/// Whether leaf runs in a Rex pane.
 pub fn inside_rex() -> bool {
     crate::agent::inside_rex()
 }
@@ -36,9 +19,6 @@ fn home() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-/// The theme Rex shows now. `None` outside Rex, in a pane another machine's
-/// Rex app shows, on a host without Rex's settings, or when they can't be
-/// read; the caller then asks the terminal.
 #[cfg(target_os = "macos")]
 pub fn active() -> Option<Theme> {
     use crate::prefs::{self, Pref};
@@ -51,7 +31,6 @@ pub fn active() -> Option<Theme> {
     let light = match text("Workspace.appearance").as_deref() {
         Some("light") => true,
         Some("dark") => false,
-        // Following macOS, whose AppleInterfaceStyle exists only in dark mode.
         _ => prefs::read_global("AppleInterfaceStyle")
             .as_ref()
             .and_then(Pref::text)
@@ -78,11 +57,6 @@ pub fn active() -> Option<Theme> {
     None
 }
 
-/// Whether this Rex pane follows the terminal instead of this machine's
-/// settings: another machine's Rex app shows it, or one is attached and no
-/// app claimed the pane in time, so which one will is unknown. Either way, the app that claims it
-/// gives it its theme, which the terminal then answers with. Every Rex pane
-/// off macOS does: Rex's app runs only on a Mac.
 #[cfg_attr(test, allow(dead_code))]
 pub fn shown_elsewhere() -> bool {
     inside_rex() && !shown_here()
@@ -93,14 +67,6 @@ fn shown_here() -> bool {
     false
 }
 
-/// Whether a Rex app on this machine shows this pane, so the settings here
-/// are its own. Asked once, since it takes `rex` calls and the theme is read
-/// again every quarter second. With no other machine's app attached, it's
-/// this one's. Otherwise a pane no app has claimed yet is asked about again
-/// for up to `CLAIM_WAIT`, since the claim comes about half a second after a
-/// pane opens; still unclaimed then, it follows the terminal
-/// (`Scheme::Pushed`). When Rex itself can't be asked in time, the settings
-/// here are used, as before.
 #[cfg(target_os = "macos")]
 fn shown_here() -> bool {
     use std::time::{Duration, Instant};
@@ -130,7 +96,6 @@ fn shown_here() -> bool {
                 return local;
             }
             if Instant::now() >= deadline {
-                // Still unclaimed: follow the terminal until an app claims it.
                 return false;
             }
             std::thread::sleep(Duration::from_millis(150));
@@ -138,9 +103,6 @@ fn shown_here() -> bool {
     })
 }
 
-/// A `rex` call's JSON output, or `None` when it fails or takes over a
-/// second, so a stuck Rex server can't hold up leaf's start. A call that
-/// overruns is killed, so none is left behind.
 #[cfg(target_os = "macos")]
 fn rex_json(args: &[&str]) -> Option<Value> {
     use std::io::Read;
@@ -154,8 +116,6 @@ fn rex_json(args: &[&str]) -> Option<Value> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    // Read on another thread so a large reply can't fill the pipe and stall
-    // the child; the read ends once the child exits or is killed.
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut text = String::new();
@@ -180,8 +140,6 @@ fn rex_json(args: &[&str]) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// Whether an app reached Rex other than over its local socket, from the
-/// `client.list` API: only then can another machine show a pane.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn remote_app_attached(clients: &Value) -> bool {
     clients
@@ -198,10 +156,6 @@ fn remote_app_attached(clients: &Value) -> bool {
         })
 }
 
-/// Whether the client showing `block` reached Rex over its local socket, from
-/// `rex block ls --json` and the `client.list` API. The client showing a pane
-/// owns it; a pane just opened may not have an owner yet, so the owner of
-/// another pane in its window stands in. `None` when no owner is known.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn shown_by_local_app(blocks: &Value, clients: &Value, block: &str) -> Option<bool> {
     let blocks = blocks.get("blocks")?.as_array()?;
@@ -227,7 +181,6 @@ fn shown_by_local_app(blocks: &Value, clients: &Value, block: &str) -> Option<bo
     Some(entry.pointer("/principal/transport")?.as_str()? == "unix")
 }
 
-/// The built-in themes, read once: they only change when Rex updates.
 #[cfg(target_os = "macos")]
 fn catalog() -> Option<&'static [Value]> {
     static CATALOG_THEMES: std::sync::OnceLock<Option<Vec<Value>>> = std::sync::OnceLock::new();
@@ -248,7 +201,6 @@ fn catalog() -> Option<&'static [Value]> {
         .as_deref()
 }
 
-/// A built-in theme: hex colors under `source`.
 fn catalog_theme(entry: &Value, id: &str) -> Option<Theme> {
     if entry.get("id")?.as_str()? != id {
         return None;
@@ -271,9 +223,6 @@ fn catalog_theme(entry: &Value, id: &str) -> Option<Theme> {
     })
 }
 
-/// A theme the user made or imported, saved as `{red, green, blue,
-/// colorSpace}` colors under `palette`, with hand-picked ANSI colors in
-/// `paletteOverrides`.
 fn custom_theme(themes: &Value, id: &str) -> Option<Theme> {
     let entry = themes
         .as_array()?
@@ -298,7 +247,6 @@ fn custom_theme(themes: &Value, id: &str) -> Option<Theme> {
     })
 }
 
-/// `#RRGGBB` or `RRGGBB`.
 fn hex(text: &str) -> Option<Rgb> {
     let digits = text.strip_prefix('#').unwrap_or(text);
     if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -308,7 +256,6 @@ fn hex(text: &str) -> Option<Rgb> {
     Some([channel(0)?, channel(2)?, channel(4)?])
 }
 
-/// A color Rex stored as 0–1 channels, in sRGB or Display P3.
 fn stored(color: &Value) -> Option<Rgb> {
     let channel = |name: &str| color.get(name)?.as_f64();
     let rgb = [channel("red")?, channel("green")?, channel("blue")?];
@@ -320,8 +267,6 @@ fn stored(color: &Value) -> Option<Rgb> {
     Some(rgb.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8))
 }
 
-/// Display P3 to sRGB: both share sRGB's transfer curve, so decode, convert
-/// the primaries, and encode again. Colors outside sRGB are clipped.
 fn p3_to_srgb(rgb: [f64; 3]) -> [f64; 3] {
     let decode = |c: f64| {
         if c <= 0.04045 {
@@ -416,8 +361,6 @@ mod tests {
 
     #[test]
     fn the_app_showing_a_pane_is_local_only_over_the_unix_socket() {
-        // A remote host's session: this Mac's app (over Tailscale) shows the
-        // window, while the host's own Rex app is attached too.
         let clients = json!({ "clients": [
             { "client_id": "client:host-app",
               "principal": { "kind": "peer", "transport": "unix" },
@@ -436,7 +379,6 @@ mod tests {
             shown_by_local_app(&blocks, &clients, "block:agent"),
             Some(false)
         );
-        // Not owned yet: its window's owner shows it.
         assert_eq!(
             shown_by_local_app(&blocks, &clients, "block:review"),
             Some(false)
@@ -472,7 +414,6 @@ mod tests {
         assert_eq!(hex("0a0b0c"), Some([10, 11, 12]));
         assert_eq!(hex("#0a0b"), None);
         assert_eq!(hex("#zz0b0c"), None);
-        // White and gray stay put; a P3 red is clipped to sRGB's red.
         let p3 = |r: f64, g: f64, b: f64| json!({ "red": r, "green": g, "blue": b, "colorSpace": "displayP3" });
         assert_eq!(stored(&p3(1.0, 1.0, 1.0)), Some([255, 255, 255]));
         assert_eq!(stored(&p3(1.0, 0.0, 0.0)), Some([255, 0, 0]));

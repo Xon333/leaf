@@ -1,24 +1,11 @@
-//! Office files: Word documents, slide decks and spreadsheets, opened for
-//! reading. Edit them in Word, PowerPoint, Excel, Google's apps or
-//! LibreOffice; leaf shows them.
-//!
-//! leaf reads the files itself, on every platform, with nothing else
-//! installed. Decks and documents can be shown two ways (`o` switches): as
-//! designed, in their own fonts, colors and layout, or as text in the
-//! terminal's font. Spreadsheets too: as a sheet, or as tables.
-
 use std::path::Path;
 
 use crate::doc::Doc;
 
-/// What an office file holds, which decides how it's shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// A word-processing document.
     Words,
-    /// A slide deck, shown slide by slide.
     Slides,
-    /// A spreadsheet.
     Sheets,
 }
 
@@ -28,7 +15,6 @@ const SHEETS: [&str; 9] = [
     "xlsx", "xlsm", "xlsb", "xls", "xla", "xlam", "ods", "csv", "tsv",
 ];
 
-/// Formats leaf can't read, and the format to save them as instead.
 const OLDER: [(&str, &str); 9] = [
     ("doc", ".docx"),
     ("rtf", ".docx"),
@@ -63,7 +49,6 @@ impl Kind {
     }
 }
 
-/// Advice for an office format leaf doesn't read, such as `.doc` or `.key`.
 pub fn older(path: &Path) -> Option<String> {
     let ext = extension(path)?;
     let (_, instead) = OLDER.iter().find(|(e, _)| *e == ext)?;
@@ -73,7 +58,6 @@ pub fn older(path: &Path) -> Option<String> {
     ))
 }
 
-/// Opens an office file of any kind.
 pub fn open(path: &Path) -> Result<Doc, String> {
     match Kind::of(path) {
         Some(Kind::Words) => crate::word::open(path).map_err(|e| e.to_string()),
@@ -88,8 +72,6 @@ pub fn open(path: &Path) -> Result<Doc, String> {
     }
 }
 
-/// A picture's size in pixels as `picture_pixels` gives it, turned upright
-/// by its EXIF orientation, read from its header without decoding it.
 pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
     use image::ImageDecoder;
     use image::metadata::Orientation;
@@ -111,7 +93,6 @@ pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
     header.or_else(|| crate::prmedia::decode(bytes).map(|p| p.dimensions()))
 }
 
-/// A picture's pixels, scaled down to at most `width` pixels wide.
 pub fn picture_pixels(bytes: &[u8], width: u32) -> Option<image::RgbaImage> {
     Some(crate::scale::fit_width(
         crate::prmedia::decode(bytes)?,

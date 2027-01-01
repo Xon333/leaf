@@ -1,20 +1,14 @@
-// Shared Rex pane geometry for the browser, simulator and model overlays.
 import AppKit
 
-/// Where a block sits in the active window, as fractions of the pane area.
 struct Placement: Equatable {
     let rect: CGRect
     let focused: Bool
     let floating: Bool
-    /// The correction for the gaps introduced by each split above the block.
     let gapOffset: CGRect
-    /// The outer floating layer, in the same normalized coordinates as `rect`.
     let layerBounds: CGRect?
     var layerID: String? = nil
     var upperLayers: [CGRect] = []
 
-    /// The floating layer moved or changed size, but the block kept its slot within it.
-    /// All helpers see this in session.view, even after the last resize command has completed.
     func followsLayer(from old: Placement?) -> Bool {
         guard let old, floating, old.floating, let layerID, old.layerID == layerID,
               let a = old.layerBounds, let b = layerBounds,
@@ -41,9 +35,6 @@ enum SessionView {
                       width: numbers[2].doubleValue, height: numbers[3].doubleValue)
     }
 
-    /// Finds a block in a layout tree and carries the split-gap correction back
-    /// up to the layer's coordinate system. Rex's rects already include the
-    /// layer's position, so a floating layer's bounds must not be applied again.
     static func find(_ block: String, in node: Any?) -> BlockPlacement? {
         if let object = node as? [String: Any] {
             if object["block_id"] as? String == block, let rect = rect(object["rect"]) {
@@ -80,16 +71,12 @@ enum SessionView {
                 for item in layer["blocks"] as? [[String: Any]] ?? [] where item["block_id"] as? String == block {
                     return true
                 }
-                // The layout tree names every placed block too; checked as
-                // well so a view without `blocks` never closes the browser.
                 if find(block, in: layer["layout"]) != nil { return true }
             }
         }
         return false
     }
 
-    /// The block's place in the active window. Tiled and floating layers share
-    /// the same normalized coordinate system in `session.view`.
     static func placement(_ view: [String: Any], block: String) -> Placement? {
         guard let active = view["active_window_id"] as? String,
               let window = (view["windows"] as? [[String: Any]])?.first(where: { $0["window_id"] as? String == active })
@@ -104,8 +91,6 @@ enum SessionView {
             guard let kind = layer["kind"] as? String, kind == "tiled" || kind == "floating",
                   layer["state"] as? String != "minimized",
                   let found = find(block, in: layer["layout"]) else { continue }
-            // Higher floating layers may cover the browser. Resolve their bounds in
-            // screen points because the tiled and floating canvases can start at different heights.
             var upperLayers = [CGRect]()
             for upper in layers.dropFirst(index + 1) {
                 guard upper["state"] as? String != "minimized", let layout = upper["layout"], !(layout is NSNull) else { continue }
@@ -120,13 +105,9 @@ enum SessionView {
     }
 }
 
-/// The space Rex's window chrome takes around and between tiled panes, read
-/// from Rex's own preferences so it tracks the person's settings.
 struct Chrome: Equatable {
     var top: CGFloat, left: CGFloat, right: CGFloat, bottom: CGFloat
     var gap: CGFloat, header: CGFloat, radius: CGFloat
-    /// The top of Rex's floating canvas. It can include a title area that the
-    /// tiled pane area does not have when tabs are vertical.
     var floatTop: CGFloat
 
     static let cardRadius: CGFloat = 10
@@ -153,8 +134,6 @@ struct Chrome: Equatable {
         CFPreferencesAppSynchronize(domain)
         let compact = setting("paneDensity") as? String == "compact"
         let edge: CGFloat = compact ? 0 : 8
-        // Measured from Rex 0.1.0-preview.23. Compact panes are split by a
-        // 1pt rule under a 34pt header.
         var chrome = Chrome(top: compact ? 41 : 46, left: edge, right: edge, bottom: edge,
                             gap: compact ? 1 : 8, header: compact ? 34 : 36, radius: compact ? 0 : cardRadius,
                             floatTop: compact ? 41 : 46)
@@ -166,8 +145,6 @@ struct Chrome: Equatable {
         let toolbar = setting("toolbarBehavior") as? String ?? "alwaysShow"
         if vertical || toolbar != "alwaysShow" { chrome.top = edge }
         if bottomTabs && toolbar == "alwaysShow" {
-            // Horizontal tabs take the same space on either edge. Reserve it
-            // below both canvases when Rex places the tab bar at the bottom.
             chrome.bottom = chrome.top
             chrome.top = edge
         }
@@ -181,13 +158,10 @@ struct Chrome: Equatable {
             }
             needsTitleStrip = onRight || collapsed
         }
-        // Bottom tabs and sidebars that leave the window controls exposed reserve
-        // a title strip above windowed floats. Tiled panes use the whole canvas.
         chrome.floatTop = chrome.top + (needsTitleStrip && !fullScreen && toolbar == "alwaysShow" ? 34 : 0)
         return chrome
     }
 
-    /// Rex's light or dark choice; nil when it follows macOS.
     static func appearance() -> NSAppearance? {
         CFPreferencesAppSynchronize(domain)
         switch setting("appearance") as? String {
@@ -197,7 +171,6 @@ struct Chrome: Equatable {
         }
     }
 
-    /// The outer frame of a Rex floating layer in screen points, with a top-left origin.
     func floatingFrame(_ layer: CGRect, in window: CGRect) -> CGRect {
         let width = window.width - left - right
         let height = window.height - floatTop - bottom
@@ -206,14 +179,12 @@ struct Chrome: Equatable {
                       width: layer.width * width, height: layer.height * height)
     }
 
-    /// The block's body in screen points (top-left origin), inside `window`.
     func body(_ placement: Placement, in window: CGRect) -> CGRect? {
         let top = placement.floating ? floatTop : self.top
         let width = window.width - left - right
         let height = window.height - top - bottom
         let fraction = placement.rect
         let gapOffset = placement.gapOffset
-        // Gap corrections are signed. CGRect's minX/width accessors standardize negative sizes.
         let x = window.minX + left + fraction.minX * width + gapOffset.origin.x * gap
         let y = window.minY + top + fraction.minY * height + gapOffset.origin.y * gap
         let right = x + fraction.width * width + gapOffset.size.width * gap
@@ -238,7 +209,6 @@ struct RexWindow {
 }
 
 enum WindowServer {
-    /// On-screen windows front to back.
     static func list() -> [[String: Any]] {
         CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     }
@@ -261,13 +231,11 @@ enum WindowServer {
         }
     }
 
-    /// AppKit exposes fullscreen state only for our own windows. Query the Rex window's
-    /// live Space membership; the saved Spaces preference can lag even after a transition.
     static let isFullScreen: (CGWindowID) -> Bool = {
         typealias Connection = @convention(c) () -> UInt32
         typealias CopySpaces = @convention(c) (UInt32, UInt32, CFArray) -> Unmanaged<CFArray>?
         typealias SpaceType = @convention(c) (UInt32, UInt64) -> Int32
-        let loaded = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        let loaded = UnsafeMutableRawPointer(bitPattern: -2)
         guard let connection = dlsym(loaded, "CGSMainConnectionID"),
               let copy = dlsym(loaded, "CGSCopySpacesForWindows"),
               let kind = dlsym(loaded, "CGSSpaceGetType") else { return { _ in false } }
@@ -278,11 +246,10 @@ enum WindowServer {
             let cid = mainConnection()
             let allSpaces: UInt32 = 7
             let spaces = copySpaces(cid, allSpaces, [window] as CFArray)?.takeRetainedValue() as? [NSNumber] ?? []
-            return spaces.contains { spaceType(cid, $0.uint64Value) == 4 } // fullscreen Space
+            return spaces.contains { spaceType(cid, $0.uint64Value) == 4 }
         }
     }()
 
-    /// One window's current bounds, if it's still on screen.
     static func bounds(of number: CGWindowID) -> CGRect? {
         let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], number) as? [[String: Any]] ?? []
         guard let item = info.first, (item[kCGWindowIsOnscreen as String] as? Bool) ?? false,

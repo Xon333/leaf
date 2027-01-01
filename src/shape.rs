@@ -1,19 +1,9 @@
-//! Tidies a freehand stroke into the shape it was meant to be: a straight
-//! line, a triangle, a rectangle (or other four-sided shape), an ellipse or
-//! a circle. Anything else, such as handwriting, stays as drawn.
-//!
-//! The mouse only reports which cell it's in, and cells are taller than they
-//! are wide, so shapes are judged in pixels, not cells.
-
 use std::f32::consts::{PI, TAU};
 
 use crate::stroke::Point;
 
-/// A line within this many degrees of flat or upright is snapped to it.
 const SNAP_DEGREES: f32 = 8.0;
-/// A turn gentler than this at a corner means it isn't one.
 const MIN_CORNER_DEGREES: f32 = 30.0;
-/// Points around a tidied ellipse.
 const ELLIPSE_POINTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,7 +18,6 @@ impl Px {
     }
 }
 
-/// How far `p` is from the segment `a`–`b`.
 fn off_segment(p: Px, a: Px, b: Px) -> f32 {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let length = dx * dx + dy * dy;
@@ -42,8 +31,6 @@ fn off_segment(p: Px, a: Px, b: Px) -> f32 {
     })
 }
 
-/// The few points that keep the path within `tolerance` of where it was
-/// (Ramer–Douglas–Peucker).
 fn simplify(path: &[Px], tolerance: f32) -> Vec<Px> {
     let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
         return Vec::new();
@@ -65,19 +52,15 @@ fn simplify(path: &[Px], tolerance: f32) -> Vec<Px> {
     }
 }
 
-/// How sharply the path turns at `b` on its way from `a` to `c`, in degrees.
 fn turn(a: Px, b: Px, c: Px) -> f32 {
     let (u, v) = ((b.x - a.x, b.y - a.y), (c.x - b.x, c.y - b.y));
     let angle = (u.0 * v.1 - u.1 * v.0).atan2(u.0 * v.0 + u.1 * v.1);
     angle.abs().to_degrees()
 }
 
-/// The corners of a closed path: simplified, then with points that are
-/// barely a turn, or crowd a neighbor, dropped.
 fn corners(path: &[Px], size: f32) -> Vec<Px> {
     let diagonal = size * std::f32::consts::SQRT_2;
     let mut corners = simplify(path, diagonal * 0.07);
-    // The path ends where it began, so the last point is the first again.
     corners.pop();
     loop {
         let n = corners.len();
@@ -155,7 +138,6 @@ impl Bounds {
     }
 }
 
-/// A straight line from the first point to the last, if the path keeps close to one.
 fn straight(path: &[Px], first: Px, last: Px, cell_h: f32) -> Option<Vec<Px>> {
     let chord = first.distance(last);
     let wobble = path
@@ -186,8 +168,6 @@ fn straight(path: &[Px], first: Px, last: Px, cell_h: f32) -> Option<Vec<Px>> {
     Some(vec![first, end])
 }
 
-/// How far the path strays from the ellipse filling its bounds, on average,
-/// as a share of the radius.
 fn ellipse_misfit(path: &[Px], bounds: &Bounds) -> f32 {
     let (rx, ry) = (bounds.width() / 2.0, bounds.height() / 2.0);
     let (cx, cy) = (bounds.left + rx, bounds.top + ry);
@@ -198,7 +178,6 @@ fn ellipse_misfit(path: &[Px], bounds: &Bounds) -> f32 {
     total / path.len() as f32
 }
 
-/// The ellipse filling `bounds`, made a circle when it's nearly round.
 fn ellipse(bounds: &Bounds) -> Vec<Px> {
     let (mut rx, mut ry) = (bounds.width() / 2.0, bounds.height() / 2.0);
     let (cx, cy) = (bounds.left + rx, bounds.top + ry);
@@ -208,7 +187,6 @@ fn ellipse(bounds: &Bounds) -> Vec<Px> {
     }
     (0..=ELLIPSE_POINTS)
         .map(|i| {
-            // Starting at the top, like a pen would.
             let a = i as f32 / ELLIPSE_POINTS as f32 * TAU - PI / 2.0;
             Px {
                 x: cx + rx * a.cos(),
@@ -218,8 +196,6 @@ fn ellipse(bounds: &Bounds) -> Vec<Px> {
         .collect()
 }
 
-/// A four-cornered shape: its bounds when each corner sits near a different
-/// corner of them, otherwise the corners joined as drawn.
 fn four_sided(corners: &[Px], bounds: &Bounds) -> Vec<Px> {
     let reach = bounds.width().min(bounds.height()) * 0.3;
     let boxed = bounds.corners();
@@ -240,9 +216,6 @@ fn four_sided(corners: &[Px], bounds: &Bounds) -> Vec<Px> {
     closed
 }
 
-/// The shape a stroke was meant to be, as points in the same cells to be
-/// joined with straight lines; `None` when it isn't near enough to one and
-/// should stay as drawn. `cell` is a cell's size in pixels.
 pub fn tidy(points: &[Point], cell: (u16, u16)) -> Option<Vec<Point>> {
     let (cw, ch) = (cell.0.max(1) as f32, cell.1.max(1) as f32);
     let path: Vec<Px> = points
@@ -258,7 +231,6 @@ pub fn tidy(points: &[Point], cell: (u16, u16)) -> Option<Vec<Point>> {
     }
     let bounds = Bounds::of(&path);
     let size = bounds.width().max(bounds.height());
-    // Dots and dashes are too small to judge.
     if size < ch * 1.5 {
         return None;
     }
@@ -267,7 +239,6 @@ pub fn tidy(points: &[Point], cell: (u16, u16)) -> Option<Vec<Point>> {
     let shape = if !closed {
         straight(&path, first, last, ch)?
     } else if bounds.width() < ch || bounds.height() < ch {
-        // A loop squashed flat is a line drawn there and back.
         return None;
     } else {
         let misfit = ellipse_misfit(&path, &bounds);
@@ -301,7 +272,6 @@ mod tests {
 
     const CELL: (u16, u16) = (8, 16);
 
-    /// The cells a mouse passes through going straight from `a` to `b`, as cell middles.
     fn drag(a: (i32, i32), b: (i32, i32)) -> Vec<Point> {
         let steps = (b.0 - a.0).abs().max((b.1 - a.1).abs()).max(1);
         (0..=steps)
@@ -315,7 +285,6 @@ mod tests {
             .collect()
     }
 
-    /// A path through `corners`, cell by cell.
     fn through(corners: &[(i32, i32)]) -> Vec<Point> {
         let mut path = Vec::new();
         for pair in corners.windows(2) {
@@ -363,7 +332,6 @@ mod tests {
         let rect = pixels(&tidy(&path, CELL).unwrap());
         assert_eq!(rect.len(), 5);
         assert_eq!(rect[0], rect[4]);
-        // Two lefts, two rights, two tops, two bottoms: an upright rectangle.
         let xs: Vec<f32> = rect[..4].iter().map(|p| p.0).collect();
         let ys: Vec<f32> = rect[..4].iter().map(|p| p.1).collect();
         assert_eq!(xs[0], xs[3]);
@@ -386,7 +354,6 @@ mod tests {
         assert_eq!(triangle[0], triangle[3]);
     }
 
-    /// A loop round an ellipse of `rx` × `ry` pixels, through the cells it crosses.
     fn ring(rx: f32, ry: f32, wobble: f32) -> Vec<Point> {
         let mut path: Vec<Point> = Vec::new();
         for i in 0..=120 {

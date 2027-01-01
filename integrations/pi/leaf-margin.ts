@@ -1,16 +1,8 @@
-/**
- * leaf-margin: hand plans and changes to the person for review in leaf.
- *
- * Installed by `leaf agent setup`. Delete this file to remove it.
- * Run `leaf agent setup` again to refresh it; edit a copy rather than this file.
- */
-
 import { Type } from "@earendil-works/pi-ai";
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const LEAF = "__LEAF__";
 
-/** Runs leaf until the person sends the review, and hands it to the model. */
 async function review(pi: ExtensionAPI, args: string[], signal?: AbortSignal) {
 	const result = await pi.exec(LEAF, [...args, "--wait"], { signal });
 	const text = (result.stdout || result.stderr || "").trim();
@@ -47,8 +39,6 @@ const splitArgs = (text: string): string[] => {
 			if (ch === quote) quote = null;
 			else current += ch;
 		} else if ((ch === '"' || ch === "'") && current === "") {
-			// Quotes open only at a token's start, so an apostrophe inside a
-			// word (it's-a.patch, /Users/o'neil) stays literal.
 			quote = ch;
 		} else if (/\s/.test(ch)) {
 			if (current) {

@@ -1,6 +1,3 @@
-//! Syntax lexer generated from `vendor/highlights/highlights.wasm`.
-//! See `docs/development.md` for the command to regenerate it.
-
 #[allow(clippy::all, dead_code, reason = "Generated from the bundled Highlights module")]
 #[rustfmt::skip]
 #[path = "../../../vendor/highlights/highlights.rs"]

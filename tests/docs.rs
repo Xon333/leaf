@@ -1,5 +1,3 @@
-//! Run `leaf docs` from a home directory with no project or external network.
-
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::process::Command;

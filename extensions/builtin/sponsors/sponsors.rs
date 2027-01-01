@@ -1,9 +1,3 @@
-//! `leaf sponsors`: a full-screen view of everyone on the
-//! site's sponsor list (`/api/sponsors`, biggest backers first): the newest
-//! sponsor in a spotlight of their own, everyone else in a centred grid of
-//! round faces. Faces are Kitty graphics where the terminal draws them and
-//! half-block pixels elsewhere. Piped, it prints a plain list instead.
-
 use std::io::{self, IsTerminal, Write};
 use std::thread;
 use std::time::Duration;
@@ -22,8 +16,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::kitty::{self, Kitty};
 
-/// The newest sponsor, shown in the spotlight: their GitHub login, or their
-/// name if they have none. Updated by hand when someone new joins.
 const NEWEST: &str = "wonglauren";
 
 const LIST_URL: &str = "https://leaf.dipxsy.app/api/sponsors";
@@ -33,11 +25,9 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_LIST_BYTES: u64 = 1 << 20;
 const MAX_AVATAR_BYTES: u64 = 4 << 20;
 
-/// Cells per grid card across, and a card's height: face, gap, name, login.
 const CARD: u16 = 18;
 const CARD_HEIGHT: u16 = GRID_FACE.rows + 3;
 const ROW_GAP: u16 = 1;
-/// The spotlight's box: border and padding around face, gap, name, login.
 const SPOT_WIDTH: u16 = 40;
 const SPOT_HEIGHT: u16 = SPOT_FACE.rows + 7;
 
@@ -50,7 +40,6 @@ struct Size {
 const GRID_FACE: Size = Size { cols: 12, rows: 6 };
 const SPOT_FACE: Size = Size { cols: 20, rows: 10 };
 
-/// Background hues for sponsors without a GitHub face, as on the site.
 const HUES: [[u8; 3]; 6] = [
     [0x5b, 0x9a, 0x6e],
     [0x4f, 0x86, 0xc6],
@@ -81,8 +70,6 @@ struct Entry {
     github: Option<String>,
 }
 
-/// A sponsor as shown: names and logins come from strangers through the
-/// checkout form, so both are cleaned before they reach the terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Sponsor {
     name: String,
@@ -98,14 +85,11 @@ impl Sponsor {
     }
 }
 
-/// Where a face comes from.
 enum Source {
     Picture(RgbaImage),
     Initial { letter: char, color: [u8; 3] },
 }
 
-/// A face ready to draw at one size: half-block pixels, a Kitty image when
-/// the terminal takes them, and the letter over an initial's disc.
 struct Face {
     size: Size,
     pixels: RgbaImage,
@@ -125,7 +109,6 @@ struct Wall {
     scroll: u16,
 }
 
-/// `leaf sponsors`: shows the sponsors until q.
 pub fn run() -> Result<(), SponsorsFailed> {
     let tty = io::stdout().is_terminal() && io::stdin().is_terminal();
     if tty {
@@ -142,7 +125,6 @@ pub fn run() -> Result<(), SponsorsFailed> {
     let sponsors = sponsors?;
     if !tty {
         let mut out = io::stdout().lock();
-        // A closed pipe (`leaf sponsors | head`) only cuts the list short.
         let _ = print_plain(&mut out, &sponsors);
         return Ok(());
     }
@@ -266,7 +248,6 @@ fn parse(body: &str) -> Result<Vec<Sponsor>, SponsorsFailed> {
         .collect())
 }
 
-/// `text` without control characters (escape sequences among them) or runs of space.
 fn clean(text: &str) -> String {
     text.split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
@@ -274,7 +255,6 @@ fn clean(text: &str) -> String {
         .join(" ")
 }
 
-/// A GitHub login: letters, digits and single inner hyphens, at most 39.
 fn is_login(login: &str) -> bool {
     !login.is_empty()
         && login.len() <= 39
@@ -286,8 +266,6 @@ fn is_login(login: &str) -> bool {
         && !login.contains("--")
 }
 
-/// Every sponsor's face, fetched side by side. A face that doesn't come
-/// (no GitHub login, offline, not a picture) is their initial instead.
 fn sources_of(sponsors: &[Sponsor]) -> Vec<Source> {
     let fetches: Vec<_> = sponsors
         .iter()
@@ -366,8 +344,6 @@ fn face(source: &Source, size: Size, kitty: Option<&mut Kitty>, font: (u32, u32)
     }
 }
 
-/// `picture` cropped square, scaled and cut to a circle centred in a
-/// `width` × `height` canvas, with a softened edge.
 fn round(picture: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     let (w, h) = picture.dimensions();
     let side = w.min(h).max(1);
@@ -388,16 +364,13 @@ fn round(picture: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     canvas
 }
 
-/// The wall's content, top to bottom, in rows from its top.
 struct Layout {
     height: u16,
     spotlight: Option<u16>,
-    /// Where the grid starts, and cards per row.
     grid: Option<(u16, u16)>,
 }
 
 fn layout(width: u16, spotlight: bool, rest: usize) -> Layout {
-    // Title, thanks, then a blank row.
     let mut y = 3;
     let spot = spotlight.then(|| {
         let at = y + 1;
@@ -418,7 +391,6 @@ fn layout(width: u16, spotlight: bool, rest: usize) -> Layout {
     }
 }
 
-/// Draws the wall and returns the Kitty images to place.
 fn draw(f: &mut Frame, wall: &mut Wall) -> Vec<(kitty::Image, Rect)> {
     let area = f.area();
     let view = Rect {
@@ -427,7 +399,6 @@ fn draw(f: &mut Frame, wall: &mut Wall) -> Vec<(kitty::Image, Rect)> {
     };
     let plan = layout(view.width, wall.spotlight.is_some(), wall.rest.len());
     wall.scroll = wall.scroll.min(plan.height.saturating_sub(view.height));
-    // Short walls sit in the middle of the screen; tall ones scroll.
     let top = view.height.saturating_sub(plan.height) / 2;
     let offset = i32::from(top) - i32::from(wall.scroll);
     let mut canvas = Canvas {
@@ -461,7 +432,6 @@ fn draw(f: &mut Frame, wall: &mut Wall) -> Vec<(kitty::Image, Rect)> {
         let face_x = view.x + view.width.saturating_sub(SPOT_FACE.cols) / 2;
         canvas.face(&card.face, face_x, y + 2);
         let below = y + 2 + SPOT_FACE.rows + 1;
-        // Inside the border, so the box's sides stay whole.
         let inner = width.saturating_sub(2);
         canvas.span(x + 1, below, &centre(&card.sponsor.name, inner), bold);
         if let Some(login) = &card.sponsor.github {
@@ -509,7 +479,6 @@ fn draw(f: &mut Frame, wall: &mut Wall) -> Vec<(kitty::Image, Rect)> {
     wanted
 }
 
-/// The screen, with the wall's rows shifted by the scroll.
 struct Canvas<'a> {
     buf: &'a mut Buffer,
     view: Rect,
@@ -518,7 +487,6 @@ struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
-    /// The screen row of wall row `y`, if it's in view.
     fn row(&self, y: u16) -> Option<u16> {
         let screen = i32::from(y) + self.offset;
         (0..i32::from(self.view.height))
@@ -548,7 +516,6 @@ impl Canvas<'_> {
 
     fn frame(&mut self, x: u16, y: u16, width: u16) {
         let (Some(top), Some(bottom)) = (self.row(y), self.row(y + SPOT_HEIGHT - 1)) else {
-            // Partly scrolled out: the box is left off rather than cut open.
             return;
         };
         Block::bordered()
@@ -574,7 +541,6 @@ impl Canvas<'_> {
             return;
         }
         if let Some(image) = face.image {
-            // A picture only goes up whole; half in view would spill past the edge.
             if let (Some(top), Some(_)) = (self.row(y), self.row(y + face.size.rows - 1)) {
                 self.wanted.push((
                     image,
@@ -648,7 +614,6 @@ fn plain_name(s: &Sponsor) -> String {
     }
 }
 
-/// `text` centred in `width` cells, cut short with `…` if it doesn't fit.
 fn centre(text: &str, width: u16) -> String {
     let width = usize::from(width);
     let room = width.saturating_sub(2);

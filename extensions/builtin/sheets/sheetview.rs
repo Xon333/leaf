@@ -1,12 +1,3 @@
-//! A spreadsheet or CSV file as a grid of cells you move around, the way a
-//! spreadsheet app shows it: column letters and row numbers, the first row
-//! pinned as the header, a cursor cell and a selection you make with keys or
-//! the mouse. Sorting and filtering change only what is shown. Cells come
-//! from `sheet::load`, so CSV, TSV, Excel and OpenDocument files all open
-//! here; `leaf open` sends them here instead of to the reader. CSV and TSV
-//! files can be edited, with undo, and are written only when saved (see
-//! `csvfile`); workbooks are only read.
-
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::io::{self, Write as _};
@@ -36,14 +27,10 @@ use crate::theme::{self, Theme};
 #[path = "../sqlite/dbview.rs"]
 pub mod dbview;
 
-/// Narrowest and widest a column opens at, in cells, before padding.
 const MIN_WIDTH: u16 = 3;
 const MAX_WIDTH: u16 = 40;
-/// Rows looked at to size a column, so a long file opens at once.
 const SIZING_ROWS: usize = 2000;
-/// Rows the wheel scrolls at a time.
 const WHEEL: usize = 3;
-/// What a spreadsheet shows in a cell whose formula failed; drawn in red.
 const ERRORS: [&str; 10] = [
     "#DIV/0!",
     "#N/A",
@@ -65,8 +52,6 @@ pub enum SheetViewFailed {
     Terminal(#[from] io::Error),
 }
 
-/// A cell, by its line on screen (0 is the header row, then the shown rows
-/// in order) and its column in the sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pos {
     row: usize,
@@ -79,33 +64,21 @@ enum Sort {
     Down,
 }
 
-/// One sheet and how it is being looked at.
 struct Tab {
     sheet: Sheet,
     widths: Vec<u16>,
-    /// Whether most of a column's cells are numbers, so its header lines up
-    /// with them on the right.
     numeric: Vec<bool>,
-    /// The rows shown under the header, by index into `sheet.rows`, in order.
     order: Vec<usize>,
     sort: Option<(usize, Sort)>,
-    /// The column and the text its cells must hold to be shown.
     filter: Option<(usize, String)>,
     cursor: Pos,
-    /// The other corner of the selection, while there is one.
     anchor: Option<Pos>,
-    /// The first shown row under the header (an index into `order`) and the
-    /// first shown column.
     top: usize,
     left: usize,
-    /// Whether the next draw scrolls to the cursor. Off after the wheel.
     follow: bool,
-    /// Database grids use the SQL column names as the only header.
     database: bool,
 }
 
-/// A cell's text as a number, for sorting, totals and alignment. Thousands
-/// separators, a currency sign and a percent sign are allowed.
 fn value(text: &str) -> Option<f64> {
     let t = text.trim();
     let (negative, t) = match t.strip_prefix('-') {
@@ -132,7 +105,6 @@ fn value(text: &str) -> Option<f64> {
     Some(if negative { -n } else { n })
 }
 
-/// Whether `t` groups its whole part by thousands with commas, as `1,234.5`.
 fn grouped(t: &str) -> bool {
     let whole = t.split('.').next().unwrap_or(t);
     let Some((first, rest)) = whole.split_once(',') else {
@@ -145,7 +117,6 @@ fn grouped(t: &str) -> bool {
             .all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// A number as the status line shows it: grouped by thousands.
 fn shown_number(n: f64) -> String {
     let text = sheet::number(n);
     let (sign, rest) = match text.strip_prefix('-') {
@@ -163,7 +134,6 @@ fn shown_number(n: f64) -> String {
     }
 }
 
-/// A column's width from its widest cell among the first rows.
 fn widths(sheet: &Sheet) -> Vec<u16> {
     let columns = sheet.rows.first().map_or(0, Vec::len);
     (0..columns)
@@ -181,8 +151,6 @@ fn widths(sheet: &Sheet) -> Vec<u16> {
         .collect()
 }
 
-/// Whether more than half of each column's filled cells under the header
-/// are numbers, among the first rows.
 fn numeric(sheet: &Sheet) -> Vec<bool> {
     let columns = sheet.rows.first().map_or(0, Vec::len);
     (0..columns).map(|c| numeric_column(sheet, c)).collect()
@@ -202,7 +170,6 @@ fn numeric_column(sheet: &Sheet, col: usize) -> bool {
     numbers * 2 > filled
 }
 
-/// Cell text on one line: line breaks and tabs become spaces.
 fn one_line(text: &str) -> Cow<'_, str> {
     let text = text.trim();
     let replace = |c: char| c != ' ' && (c.is_whitespace() || c.is_control());
@@ -225,7 +192,6 @@ fn contains(cell: &str, lower: &str) -> bool {
     }
 }
 
-/// `text` cut to `width` cells, with `…` when something was cut.
 fn fit(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
@@ -286,7 +252,6 @@ impl Tab {
         self.widths.len()
     }
 
-    /// Lines on screen: the header and the shown rows. 0 for an empty sheet.
     fn lines(&self) -> usize {
         if self.sheet.rows.is_empty() {
             0
@@ -295,7 +260,6 @@ impl Tab {
         }
     }
 
-    /// The row in `sheet.rows` a line shows.
     fn source(&self, line: usize) -> Option<usize> {
         match line {
             0 => (!self.sheet.rows.is_empty()).then_some(0),
@@ -310,7 +274,6 @@ impl Tab {
             .map_or("", String::as_str)
     }
 
-    /// Where a cell sits in the file, as `B12`.
     fn address(&self, pos: Pos) -> String {
         let (top, left) = self.sheet.origin;
         let row = self.source(pos.row).unwrap_or(0);
@@ -326,7 +289,6 @@ impl Tab {
             .map(String::as_str)
     }
 
-    /// Moves the cursor, growing the selection when `extend`.
     fn go(&mut self, to: Pos, extend: bool) {
         if extend {
             self.anchor.get_or_insert(self.cursor);
@@ -348,7 +310,6 @@ impl Tab {
         self.go(to, extend);
     }
 
-    /// The selection's corners: top left and bottom right.
     fn selection(&self) -> (Pos, Pos) {
         let a = self.anchor.unwrap_or(self.cursor);
         let b = self.cursor;
@@ -369,7 +330,6 @@ impl Tab {
         (from.row..=to.row).contains(&pos.row) && (from.col..=to.col).contains(&pos.col)
     }
 
-    /// The selection as tab-separated text, one line per row.
     fn copy_text(&self) -> String {
         let (from, to) = self.selection();
         (from.row..=to.row)
@@ -383,8 +343,6 @@ impl Tab {
             .join("\n")
     }
 
-    /// How many selected cells hold something, and the sum of those that
-    /// hold numbers with how many there are.
     fn stats(&self) -> (usize, f64, usize) {
         let (from, to) = self.selection();
         let mut filled = 0;
@@ -408,8 +366,6 @@ impl Tab {
         (filled, sum, numbers)
     }
 
-    /// Sorts and filters the rows again, keeping the cursor on its row when
-    /// that row is still shown.
     fn arrange(&mut self) {
         let keep = self.source(self.cursor.row);
         let rows = &self.sheet.rows;
@@ -429,7 +385,6 @@ impl Tab {
             order.sort_by(|a, b| {
                 let ordering = compare(key(a), key(b));
                 match sort {
-                    // Empty cells stay at the bottom either way.
                     Sort::Down if !key(a).trim().is_empty() && !key(b).trim().is_empty() => {
                         ordering.reverse()
                     }
@@ -452,7 +407,6 @@ impl Tab {
         );
     }
 
-    /// Up, down, then as the file has it.
     fn cycle_sort(&mut self) {
         let col = self.cursor.col;
         self.sort = match self.sort {
@@ -463,8 +417,6 @@ impl Tab {
         self.arrange();
     }
 
-    /// The next cell after (or before) the cursor that holds `query`,
-    /// reading row by row and wrapping around.
     fn find(&self, query: &str, forward: bool) -> Option<Pos> {
         let query = query.to_lowercase();
         let columns = self.columns();
@@ -488,8 +440,6 @@ impl Tab {
             .find(|&pos| contains(self.cell(pos), &query))
     }
 
-    /// The cell `text` names, such as `B12`, `b12` or `12`, in the file's
-    /// own letters and numbers.
     fn locate(&self, text: &str) -> Result<Pos, String> {
         let text = text.trim().to_ascii_uppercase();
         let split = text
@@ -552,7 +502,6 @@ impl Tab {
         }
     }
 
-    /// Swapping leaves the inverse edit in the same snapshot for redo.
     fn restore(&mut self, mut snapshot: Snapshot) -> Snapshot {
         let columns = self.columns();
         match &mut snapshot.cells {
@@ -655,8 +604,6 @@ impl Tab {
         }
     }
 
-    /// Drops the sort and the filter, so lines are rows in the file's
-    /// order again. Says whether there was either.
     fn unsorted(&mut self) -> bool {
         let had = self.sort.is_some() || self.filter.is_some();
         if had {
@@ -667,8 +614,6 @@ impl Tab {
         had
     }
 
-    /// Adds an empty row next to the cursor's. Expects `unsorted` first, so
-    /// the new row shows where it went.
     fn insert_row(&mut self, below: bool) -> SavedCells {
         if self.widths.is_empty() {
             self.widths.push(8);
@@ -696,7 +641,6 @@ impl Tab {
         }
     }
 
-    /// The rows the selection covers, by index into `sheet.rows`.
     fn selected_rows(&self) -> Vec<usize> {
         let (from, to) = self.selection();
         (from.row..=to.row)
@@ -720,7 +664,6 @@ impl Tab {
             .collect()
     }
 
-    /// Deletes the selected rows. The caller checks that some row is left.
     fn delete_rows(&mut self, mut indices: Vec<usize>) -> SavedCells {
         let line = self.selection().0.row;
         indices.sort_unstable();
@@ -737,7 +680,6 @@ impl Tab {
         SavedCells::Rows { indices, removed }
     }
 
-    /// Adds an empty column right of the cursor's. Expects `unsorted` first.
     fn insert_column(&mut self) -> SavedCells {
         if self.sheet.rows.is_empty() {
             return self.insert_row(false);
@@ -769,7 +711,6 @@ impl Tab {
             .collect()
     }
 
-    /// Returning to file order leaves only the cursor's column selected.
     fn delete_column(&mut self) -> SavedCells {
         let col = self.cursor.col;
         let cells = self.take_column(col);
@@ -780,7 +721,6 @@ impl Tab {
     }
 }
 
-/// Keep source row numbers: the order on screen can change before undo.
 enum SavedCells {
     Range {
         col: usize,
@@ -802,15 +742,12 @@ struct Snapshot {
     cursor: Pos,
 }
 
-/// Text being typed at the bottom of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Prompt {
     Find(TextBox),
     GoTo(TextBox),
     Filter(TextBox),
-    /// The cursor's cell, being edited.
     Edit(TextBox),
-    /// A question for the agent about the selected cells.
     Ask(TextBox),
 }
 
@@ -826,10 +763,8 @@ impl Prompt {
     }
 }
 
-/// Edits kept for undo; the oldest go first.
 const UNDO_LIMIT: usize = 200;
 
-/// Where things were drawn, for the mouse.
 #[derive(Debug, Default, Clone)]
 struct Geometry {
     gutter: u16,
@@ -837,10 +772,8 @@ struct Geometry {
     header_y: u16,
     body_y: u16,
     body_rows: u16,
-    /// Each shown column's first and last x, and its index.
     columns: Vec<(u16, u16, usize)>,
     status_y: u16,
-    /// Each sheet tab's first and last x, and its index.
     tabs: Vec<(u16, u16, usize)>,
 }
 
@@ -882,38 +815,25 @@ struct App {
     keys: Keymap<SheetAction>,
     colors: Colors,
     prompt: Option<Prompt>,
-    /// The last text found, for `n` and `N`.
     found: Option<String>,
     notice: Option<String>,
     help: bool,
     copy: Option<String>,
     quit: bool,
     geometry: Geometry,
-    /// Whether the left button is held after pressing on a cell.
     dragging: bool,
-    /// Whether the pointer moved during the current drag.
     dragged: bool,
-    /// The CSV or TSV file edits are saved to; `None` for a workbook,
-    /// which leaf only reads.
     file: Option<CsvFile>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
-    /// How many edits deep the undo list was when the file last matched
-    /// the screen; `None` once that point is lost.
     saved_at: Option<usize>,
-    /// Set by `q` with edits unsaved, so the next `q` quits anyway.
     quit_armed: bool,
-    /// The file's full path, for the agent to find it.
     source: Option<String>,
-    /// Sends a question to the agent; says which agent took it.
     send: Send,
 }
 
-/// Hands text to the agent and names the agent that took it.
 type Send = Box<dyn Fn(&str) -> Result<String, String>>;
 
-/// Rows of a selection sent to the agent, so a whole column of a long
-/// file stays a message.
 const ASK_ROWS: usize = 200;
 
 impl App {
@@ -947,8 +867,6 @@ impl App {
         }
     }
 
-    /// The selected cells as the agent reads them: where they are, then
-    /// the header and the selected rows as tab-separated text.
     fn ask_context(&self) -> Option<String> {
         let tab = self.tabs.get(self.current)?;
         let (from, to) = tab.selection();
@@ -960,8 +878,6 @@ impl App {
                 format!("{}:{}", tab.address(a), tab.address(b))
             }
         };
-        // Sorting or a filter can make the shown rows a jumble of file
-        // rows, which one range would misname, so each row gets its own.
         let sources: Vec<Option<usize>> = (from.row..=to.row).map(|r| tab.source(r)).collect();
         let in_file_order = sources
             .windows(2)
@@ -1029,7 +945,6 @@ impl App {
         self.saved_at != Some(self.undo.len())
     }
 
-    /// Whether edits can be saved; says why not when they can't.
     fn editable(&mut self) -> bool {
         if self.file.is_none() {
             self.notice = Some(
@@ -1040,7 +955,6 @@ impl App {
         self.file.is_some()
     }
 
-    /// Keep only what the edit takes out, for undo.
     fn record(&mut self, edit: impl FnOnce(&mut Tab) -> SavedCells) {
         let Some(tab) = self.tabs.get_mut(self.current) else {
             return;
@@ -1056,7 +970,6 @@ impl App {
         }
     }
 
-    /// Undoes (or, with `redo`, redoes) the last edit.
     fn step_history(&mut self, redo: bool) {
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
@@ -1089,7 +1002,6 @@ impl App {
         }
     }
 
-    /// Does an editing action; false when it isn't one.
     fn edit(&mut self, action: SheetAction) -> bool {
         use SheetAction as A;
         let editing = matches!(
@@ -1222,7 +1134,6 @@ impl App {
         }
     }
 
-    /// Does `action`; false when it doesn't apply, so a shared key can try the next.
     fn act(&mut self, action: SheetAction) -> bool {
         use SheetAction as A;
         let page = self.body_rows();
@@ -1360,7 +1271,6 @@ impl App {
         }
     }
 
-    /// The cell under a point, by its line on screen and column.
     fn hit(&self, x: u16, y: u16) -> Option<Pos> {
         let g = &self.geometry;
         let tab = self.tabs.get(self.current)?;
@@ -1429,7 +1339,6 @@ impl App {
                     && y == letters_y
                     && let Some(col) = column
                 {
-                    // A column letter selects the whole column.
                     if let Some(tab) = self.tab() {
                         tab.go(Pos { row: 0, col }, false);
                         tab.go(
@@ -1445,7 +1354,6 @@ impl App {
                 if x < gutter
                     && let Some(row) = self.hit(gutter, y).map(|p| p.row)
                 {
-                    // A row number selects the whole row.
                     if let Some(tab) = self.tab() {
                         tab.go(Pos { row, col: 0 }, false);
                         tab.go(
@@ -1571,7 +1479,6 @@ impl App {
                     (format!("Edit {address}"), t)
                 }
             };
-            // A long text shows the part around the cursor.
             let head = format!(" {label}: ");
             let room = width.saturating_sub(head.width() + 2);
             let (before, after) = text.shown(room.saturating_sub(1));
@@ -1594,7 +1501,6 @@ impl App {
             }
             return;
         }
-        // Sheet tabs, or the file's name for a single sheet.
         let mut x = area.x + 1;
         if self.tabs.len() > 1 {
             for (i, tab) in self.tabs.iter().enumerate() {
@@ -1635,8 +1541,6 @@ impl App {
         buf.set_string(area.right() - 1 - right.width() as u16, y, &right, style);
     }
 
-    /// What the status line says on the right: totals for a selection, else
-    /// where the cursor is, with any sort or filter.
     fn summary(&self) -> String {
         let Some(tab) = self.tabs.get(self.current) else {
             return String::new();
@@ -1723,8 +1627,6 @@ impl App {
     }
 }
 
-/// The grid: the cell bar, column letters, the pinned header row, a rule,
-/// then as many rows as fit.
 fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &mut Geometry) {
     let dim = Style::default().fg(DIM);
     let bold = Style::default().add_modifier(Modifier::BOLD);
@@ -1742,7 +1644,6 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
         .saturating_sub(g.body_y + u16::from(!tab.database));
     let body_rows = usize::from(g.body_rows.max(1));
 
-    // Scroll to the cursor after it moved.
     if tab.follow {
         if tab.cursor.row > 0 {
             let line = tab.cursor.row - 1;
@@ -1769,7 +1670,6 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
     }
     tab.top = tab.top.min(tab.order.len().saturating_sub(1));
 
-    // The cell bar: where the cursor is, and its whole text or formula.
     let cursor = tab.cursor;
     let address = if tab.database {
         let column = one_line(tab.cell(Pos {
@@ -1807,7 +1707,6 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
         Style::default(),
     );
 
-    // Columns that fit, from `left`.
     let mut x = area.x + gutter;
     for col in tab.left..tab.columns() {
         if x >= area.right() {
@@ -1821,7 +1720,6 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
     let (sel_from, sel_to) = tab.selection();
     let selecting = tab.anchor.is_some();
 
-    // Column letters, the cursor's in the accent.
     for &(from, to, col) in g.columns.iter().filter(|_| !tab.database) {
         let label = letters(left_origin + col);
         let w = usize::from(to - from + 1);
@@ -1888,7 +1786,6 @@ fn draw_grid(tab: &mut Tab, colors: &Colors, area: Rect, buf: &mut Buffer, g: &m
     };
 
     draw_row(buf, g.header_y, 0, tab);
-    // The rule under the header, crossing at each column.
     let rule_end = g
         .columns
         .last()
@@ -1917,8 +1814,6 @@ pub fn run(path: &Path, keys: Keymap<SheetAction>) -> Result<(), SheetViewFailed
         previous(info);
     }));
     let mut terminal = ratatui::init();
-    // Asked in raw mode, so the reply is read here byte by byte. Asked
-    // before, it arrived late and was read as typed keys.
     let colors = Colors::of(Theme::query());
     let mut app = App::new(title.clone(), sheets, keys, colors);
     app.file = file;
@@ -1953,8 +1848,6 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Res
         if app.quit {
             return Ok(());
         }
-        // Takes every waiting event before drawing again, so a fast drag
-        // paints once per batch.
         let mut event = event::read()?;
         loop {
             match event {
@@ -2033,7 +1926,6 @@ mod tests {
             .collect()
     }
 
-    /// The screen column where `needle` starts in a drawn row.
     fn column_of(row: &str, needle: &str) -> u16 {
         let at = row.find(needle).expect("drawn");
         row[..at].width() as u16
@@ -2070,12 +1962,10 @@ mod tests {
     fn numbers_sit_at_the_right_of_their_column() {
         let mut app = app(vec![people()]);
         let rows = screen(&mut app, 60, 10);
-        // "Age" is 3 wide but "1,200" is 5: 36 is pushed right.
         let ada = &rows[4];
         let age_at = ada.find("36").unwrap();
         let linus_at = rows[6].find("1,200").unwrap();
         assert_eq!(age_at + 2, linus_at + 5);
-        // The header of a column of numbers lines up with them too.
         assert_eq!(
             column_of(&rows[2], "Age") + 3,
             column_of(&rows[6], "1,200") + 5
@@ -2219,7 +2109,6 @@ mod tests {
         );
         assert_eq!(app.copy.as_deref(), Some("Grace\t85\nLinus\t1,200"));
         assert_eq!(app.notice.as_deref(), Some("Copied 4 cells."));
-        // A bare click moves the cursor without copying.
         app.copy = None;
         app.mouse(click(MouseEventKind::Down(MouseButton::Left), x, 5));
         app.mouse(click(MouseEventKind::Up(MouseButton::Left), x, 5));
@@ -2291,7 +2180,6 @@ mod tests {
         assert_eq!(screen(&mut app, 60, 10)[0], " B2  =30+6  →  36");
     }
 
-    /// A CSV file of `text` in its own folder, opened as `leaf open` would.
     fn csv_app(name: &str, text: &str) -> (App, PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("leaf-sheetedit-{name}-{}", std::process::id()));
@@ -2627,7 +2515,6 @@ mod tests {
         assert!(app.quit);
     }
 
-    /// An app whose agent keeps what it is sent.
     fn asking() -> (App, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
         let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let mut app = app(vec![people()]);

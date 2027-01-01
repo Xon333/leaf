@@ -1,9 +1,3 @@
-//! `leaf open` with nothing named: browse for a document, the way Rex's
-//! Go to Directory does. The field holds a path; what follows its last `/`
-//! narrows that folder's folders and documents. Enter or tab on a folder goes
-//! into it; enter on a document opens it. Documents read lately come first
-//! while the field is untouched. A link typed out opens as it is.
-
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -18,14 +12,12 @@ use crate::textbox::TextBox;
 use crate::{Feature, builtin, doc, home};
 
 const READABLE: [&str; 2] = ["pdf", "epub"];
-/// Most recent documents listed.
 const RECENT: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     Folder(PathBuf),
     Document(PathBuf),
-    /// Read before: a path or a link, and how far in.
     Recent {
         target: String,
         percent: usize,
@@ -75,7 +67,6 @@ pub(crate) fn expand(typed: &str) -> PathBuf {
     }
 }
 
-/// The folder a field names, and the text narrowing it.
 pub fn split(typed: &str) -> (PathBuf, String) {
     match typed.rfind('/') {
         Some(at) => (expand(&typed[..=at]), typed[at + 1..].to_owned()),
@@ -83,7 +74,6 @@ pub fn split(typed: &str) -> (PathBuf, String) {
     }
 }
 
-/// How well `name` answers `filter`: a start beats a middle beats letters in order.
 fn score(name: &str, filter: &str) -> Option<u8> {
     if filter.is_empty() {
         return Some(0);
@@ -99,7 +89,6 @@ fn score(name: &str, filter: &str) -> Option<u8> {
     }
 }
 
-/// The folders, then the documents, in `dir` that answer `filter`; hidden ones only when asked for.
 pub fn children(dir: &Path, filter: &str) -> Vec<Entry> {
     children_for(dir, filter, |path, _| builtin::file(path), Feature::enabled)
 }
@@ -122,7 +111,6 @@ fn children_for(
             }
             let rank = score(&name, filter)?;
             let path = entry.path();
-            // Follows links, so a linked folder is a folder.
             let meta = path.metadata().ok()?;
             let folder = meta.is_dir();
             if !folder {
@@ -174,7 +162,6 @@ struct Picker {
 }
 
 impl Picker {
-    /// Recent documents while the field is as it started, then what's in the folder.
     fn entries(&mut self) -> Vec<(String, Vec<Entry>)> {
         self.entries_for(Feature::enabled)
     }
@@ -193,8 +180,6 @@ impl Picker {
             self.owners.dir.clone_from(&dir);
         }
         let mut out = Vec::new();
-        // Recent documents while the field is in the folder it started in,
-        // narrowed by what's typed after it.
         if let Some(typed) = field
             .strip_prefix(&self.start)
             .filter(|typed| !typed.contains('/'))
@@ -238,7 +223,6 @@ impl Picker {
         out
     }
 
-    /// Enter: a document to read, or `None` after going into a folder.
     fn choose(&mut self, entry: Option<Entry>) -> Option<String> {
         match entry {
             Some(Entry::Folder(path)) => {
@@ -257,7 +241,6 @@ impl Picker {
     }
 }
 
-/// Shows the home screen until a document is chosen, or `None` when it's closed.
 pub fn pick(
     root: &Path,
     recent: Vec<(String, usize)>,
@@ -273,7 +256,6 @@ pub fn pick(
     };
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(io::stdout(), crossterm::terminal::SetTitle("leaf"));
-    // Asked once the terminal is raw.
     let mut look = Look::detect();
     let name = home::first_name();
     let mut news = News::unseen(look.store().as_deref());
@@ -298,7 +280,6 @@ pub fn pick(
                 news.draw(f, ink);
             }
         })?;
-        // Wakes to follow the theme and the UI setting.
         if !event::poll(look.due())? {
             look.refresh(true);
             continue;

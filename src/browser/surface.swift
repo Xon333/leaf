@@ -1,33 +1,6 @@
-// Leaf's browser drawn by the terminal itself.
-//
-// The overlay (src/browser.swift) floats a window over a Rex pane, which any
-// client that only sees the terminal (Rex on iPhone, a second Mac) can't
-// show, and which the window server can hide while spaces change. Here the
-// same browser, with its bar, progress line, find bar and composer, lives
-// in a window just past the edge of the displays (see `Surface.place`).
-// WebKit still lays out, paints and animates there, since window occlusion
-// detection is turned off. leaf asks for the size it shows, sends the mouse
-// and keys the terminal reports, and gets back the window's pixels, which
-// it draws into the pane with Kitty graphics. Nothing appears on the Mac's
-// screen. Dialogs, `<select>` and context menus are views in the window,
-// since sheets and menus are windows of their own.
-//
-// Protocol. stdin: one JSON object per line. Lines with `op` are input
-// (see `handle`); the rest are leaf's replies to the browser's requests
-// (`Browser.replied`). stdout: messages of one kind byte, a 4-byte
-// little-endian length, and the body. `J`: a JSON request or event for
-// leaf. `F`: a frame, its width and height as little-endian u32s, then BGRA
-// pixels, row by row from the top.
-//
-// Environment: LEAF_BROWSER_URL (optional first page), LEAF_AGENT (named on
-// the start page), LEAF_BROWSER_DARK (1 for dark, 0 for light),
-// LEAF_BROWSER_LOG (set: debug lines on stderr, which leaf points at the log
-// file; see src/browserlog.rs).
-
 import AppKit
 import WebKit
 
-/// Debug lines for `LEAF_BROWSER_LOG`, on stderr. Safe from any queue.
 enum HelperLog {
     static let on = !(ProcessInfo.processInfo.environment["LEAF_BROWSER_LOG"] ?? "").isEmpty
     static let started = Date()
@@ -38,11 +11,8 @@ enum HelperLog {
         FileHandle.standardError.write(Data("[helper \(seconds)] \(text())\n".utf8))
     }
 
-    /// The first few of a kind, then every hundredth, as leaf's log does.
     static func worth(_ n: Int) -> Bool { n <= 3 || n % 100 == 0 }
 
-    /// The scheme and host of a page, and nothing that may hold a secret:
-    /// no user, path, query or fragment. People attach this log to issues.
     static func site(of address: String) -> String {
         if address.isEmpty { return "start page" }
         guard let parts = URLComponents(string: address), let host = parts.host, !host.isEmpty else {
@@ -52,8 +22,6 @@ enum HelperLog {
         return "\(parts.scheme ?? "?")://\(host)\(port)"
     }
 
-    /// An op from leaf without what was typed or pasted: sizes, positions
-    /// and buttons only, and for keys whether they type text.
     static func describe(op: String, _ object: [String: Any]) -> String {
         let shown: [String]
         switch op {
@@ -73,47 +41,28 @@ final class Surface: NSObject {
     let browser: Browser
     let output: LeafOutput
     var window: PaneWindow { browser.window }
-    /// Holds `browser.root` with a clear column to its right; see `place`.
     let container = NSView()
-    /// The pixels the terminal shows, and device pixels per point.
     var pixels = CGSize(width: 1280, height: 800)
     var scale: CGFloat = 2
     var size = NSSize(width: 640, height: 400)
-    /// Frames taken and not yet written out. A few at once keep each stage
-    /// busy: while one frame's pixels are read, the one before is written.
     var inFlight = 0
-    /// Reads the window server's pictures into frames, in the order taken.
     let packing = DispatchQueue(label: "leaf.surface.packing", qos: .userInteractive)
-    /// The last frame sent, read and written only on `packing`.
     var lastFrame: Data?
-    /// The page's last snapshot, for frames taken while it can't answer.
     var lastPage: CGImage?
-    /// Frames are taken often until this moment, then only now and then.
     var busyUntil = Date.distantPast
     var lastCapture = Date.distantPast
-    /// The last press, to count double and triple clicks.
     var lastPress: (point: NSPoint, time: TimeInterval, count: Int)?
-    /// The press that asked WebKit for a menu, which arrives asynchronously.
     var contextMenuPoint: NSPoint?
-    /// What was on the clipboard before leaf put pasted text there, and the
-    /// change count of leaf's own text, until it's put back.
     var pasteSnapshot: (items: [NSPasteboardItem], ours: Int)?
-    /// The change count leaf's own restore left, which no copy made.
     var restoredCount = -1
-    /// The toolbar button under the pointer, drawn lit.
     var hovered: ToolButton?
-    /// Counted for `HelperLog`: ops from leaf, on the main queue, and frames
-    /// sent and how the last one was captured, on `packing`.
     var received = 0
     var framesSent = 0
     var capturedBy = ""
 
     static let busyRate: TimeInterval = 1.0 / 120
     static let idleRate: TimeInterval = 1.0 / 4
-    /// How long after input or a changed frame the busy rate holds.
     static let busyFor: TimeInterval = 1.2
-    /// How many frames may be on their way at once. Two lets reading one
-    /// overlap writing the other; more would only add latency.
     static let depth = 2
 
     init(output: LeafOutput) {
@@ -127,12 +76,7 @@ final class Surface: NSObject {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
-        // Frames are copied from the window server's buffer without color
-        // conversion, and terminals show them as sRGB. In the display's own
-        // space (Display P3 on most Macs) every color would shift, and the
-        // design canvas wouldn't match the terminal's background.
         window.colorSpace = .sRGB
-        // On every space, so switching spaces never takes its picture away.
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         window.contentView = container
         container.autoresizesSubviews = false
@@ -141,8 +85,6 @@ final class Surface: NSObject {
         place()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.place() }
-        // Hidden counts as off to WebKit, which would stop painting and slow
-        // the page's timers. The switch is private API, looked up by name.
         let occlusion = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
         if browser.web.responds(to: occlusion) {
             browser.web.perform(occlusion, with: false)
@@ -155,29 +97,17 @@ final class Surface: NSObject {
         browser.web.configuration.userContentController.addUserScript(
             WKUserScript(source: Surface.videoScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         browser.onContextMenu = { [weak self] menu in self?.showMenu(menu) }
-        // A design pane gets the terminal's theme as `LEAF_TERMINAL_DARK`,
-        // since it takes no browser keys (see `run_helper`).
         let environment = ProcessInfo.processInfo.environment
         if let dark = environment["LEAF_BROWSER_DARK"] ?? (Browser.design ? environment["LEAF_TERMINAL_DARK"] : nil) {
             NSApp.appearance = NSAppearance(named: dark == "1" ? .darkAqua : .aqua)
             browser.applyAppearance()
         }
-        // Other native menus run modal tracking loops in windows nobody sees.
-        // They close as they open, and the page carries on.
         NotificationCenter.default.addObserver(
             forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
                 (note.object as? NSMenu)?.cancelTrackingWithoutAnimation()
             }
     }
 
-    /// Copies each playing video onto a canvas laid over it. The window
-    /// server leaves video layers out of its picture of a window, so a
-    /// video showed as a black or empty box; a canvas is in the picture.
-    /// The canvas sits right before the video and paints under it: the
-    /// video's own layer is left out of the picture, so the canvas shows
-    /// through, and the native controls and captions, which are in it, stay
-    /// on top. It lets clicks through. A video with media keys (DRM) can't be
-    /// copied and is left alone.
     static let videoScript = """
         (() => {
           const mirrors = new Map();
@@ -320,12 +250,6 @@ final class Surface: NSObject {
         })();
         """
 
-    /// Puts the window just past the outer edge of the leftmost display,
-    /// with one clear point of it inside. The window server keeps a picture
-    /// only of windows that touch a display, and capturing that picture
-    /// takes a millisecond or two, where asking WebKit for one takes a
-    /// tenth of a second or more. The point inside is empty, so nothing
-    /// shows, and clicks pass through it.
     func place() {
         let screens = NSScreen.screens.map(\.frame)
         guard let edge = screens.min(by: { $0.minX < $1.minX }) else {
@@ -334,13 +258,10 @@ final class Surface: NSObject {
         }
         window.setFrame(NSRect(x: edge.minX - size.width, y: edge.minY, width: size.width + 1, height: size.height),
                         display: true)
-        // After the window: its size isn't the page's, which stops a point short.
         browser.root.frame = NSRect(origin: .zero, size: size)
-        // An open dialog keeps its buttons in the new bounds.
         browser.root.subviews.compactMap { $0 as? Dialog }.forEach { $0.place() }
     }
 
-    // MARK: Starting
 
     func start() {
         window.orderFrontRegardless()
@@ -357,17 +278,11 @@ final class Surface: NSObject {
             browser.navigate(initial)
         }
         browser.askWhichAgent()
-        // Ticks twice per frame: a frame that takes a little longer than the
-        // busy rate then waits half a frame for the next tick, not a whole
-        // one, which would halve the frame rate.
         let timer = Timer(timeInterval: Surface.busyRate / 2, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(timer, forMode: .common)
-        // leaf going away closes stdin; this catches a leaf that was killed
-        // before it could.
         let parent = getppid()
         let watch = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             if getppid() != parent { exit(0) }
-            // Picks up `leaf browser bar` while the pane is open.
             guard let self else { return }
             let barWasShown = self.browser.addressBarShown
             self.browser.pollBarMode(animated: true)
@@ -406,15 +321,12 @@ final class Surface: NSObject {
         }
     }
 
-    // MARK: Frames
 
     func busy() {
         busyUntil = Date().addingTimeInterval(Surface.busyFor)
     }
 
     func tick() {
-        // The minimal bar follows the pointer leaf reports; its fade needs
-        // frames at the busy rate to show.
         let barWasShown = browser.addressBarShown
         browser.updateAddressBarHover()
         if browser.addressBarShown != barWasShown { busy() }
@@ -428,13 +340,7 @@ final class Surface: NSObject {
         inFlight += 1
         lastCapture = Date()
         window.displayIfNeeded()
-        // The size goes with the picture: a resize can land before it's sent.
         let (size, pixels) = (browser.root.frame.size, self.pixels)
-        // Only asking for the picture happens here. Reading its pixels makes
-        // the window server's copy real, which takes several milliseconds
-        // at Retina sizes (about 15 for a 6 megapixel pane), so that waits
-        // for the packing queue, where it can't hold up the page or the
-        // input, and runs while the frame before is still being written.
         guard window.frame.width > 1,
               let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber),
                                                   [.bestResolution, .boundsIgnoreFraming]) else {
@@ -457,17 +363,12 @@ final class Surface: NSObject {
         }
     }
 
-    /// Logs how frames are captured whenever that changes. Runs on `packing`.
     func captured(by way: String) {
         guard HelperLog.on, way != capturedBy else { return }
         capturedBy = way
         HelperLog.line("capturing by \(way)")
     }
 
-    /// No picture from the window server (the displays are asleep, say):
-    /// WebKit's snapshot, with the browser's own views drawn over it. A page
-    /// paused in `alert` or `confirm` can't answer, and its dialog still has
-    /// to show: after a moment the last picture of it stands in.
     func snapshot() {
         let configuration = WKSnapshotConfiguration()
         configuration.afterScreenUpdates = true
@@ -486,22 +387,12 @@ final class Surface: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { finish(nil) }
     }
 
-    /// What the window server's picture makes.
     enum Packed {
-        /// A frame's body, ready to send.
         case frame(Data)
-        /// Fully transparent, as the window server's picture is of a window
-        /// it isn't drawing. The browser's own background is opaque.
         case blank
-        /// Not the size or layout a frame can be copied from, so it's drawn
-        /// instead: the browser's part of the window, without the clear column.
         case unusual(CGImage)
     }
 
-    /// Reads the window server's picture once, straight from its buffer:
-    /// checks it isn't blank, and copies the browser's part of each row
-    /// into a frame body (the size, then BGRA rows). One pass and one copy,
-    /// with no drawing, so no time spent converting colors.
     static func packed(_ image: CGImage, content: CGFloat, width: Int, height: Int) -> Packed {
         let shown = Int((CGFloat(image.width) * content).rounded())
         guard shown > 0, let data = image.dataProvider?.data, let base = CFDataGetBytePtr(data) else { return .blank }
@@ -509,7 +400,6 @@ final class Surface: NSObject {
         let stride = image.bytesPerRow
         let row = shown * 4
         guard image.height > 0, (image.height - 1) * stride + row <= length else { return .blank }
-        // A few dozen pixels spread over the picture tell a blank one.
         let samples = 64
         let blank = (0..<samples).allSatisfy { n in
             let y = n * image.height / samples, x = (n * 7919) % shown
@@ -518,10 +408,6 @@ final class Surface: NSObject {
         }
         if blank { return .blank }
         let info = image.bitmapInfo
-        // The page is laid out in whole points, so at 2x a pane an odd
-        // number of pixels across or down comes out a pixel larger than
-        // asked. That pixel is cut off, not scaled away: scaling would blur
-        // every frame and redraw it, which is several times slower.
         guard image.bitsPerPixel == 32, image.bitsPerComponent == 8, info.contains(.byteOrder32Little),
               [.premultipliedFirst, .noneSkipFirst, .first].contains(image.alphaInfo),
               (width...width + 1).contains(shown), (height...height + 1).contains(image.height) else {
@@ -545,7 +431,6 @@ final class Surface: NSObject {
         return .frame(body)
     }
 
-    /// Turns layers into a frame and sends it. Runs on `packing`.
     func send(layers: [(image: CGImage, rect: CGRect)], size: CGSize, pixels: CGSize) {
         let (width, height) = (Int(pixels.width), Int(pixels.height))
         guard let frame = Surface.bgra(layers, in: size, width: width, height: height) else { return done() }
@@ -557,15 +442,11 @@ final class Surface: NSObject {
         send(body: body)
     }
 
-    /// Sends a frame's body, unless it's the one sent last. Runs on
-    /// `packing`. leaf decides how sharp to show it.
     func send(body: Data) {
         guard body != lastFrame else { return done() }
         lastFrame = body
         framesSent += 1
         if HelperLog.worth(framesSent) { HelperLog.line("sending frame \(framesSent), \(body.count) bytes") }
-        // A changed frame keeps the busy rate, so an animation or a video
-        // plays at full speed without input to wake it.
         DispatchQueue.main.async { self.busy() }
         output.send(kind: UInt8(ascii: "F"), body) { self.done() }
     }
@@ -574,15 +455,11 @@ final class Surface: NSObject {
         DispatchQueue.main.async { self.inFlight -= 1 }
     }
 
-    /// Layers in the window's points, origin at the bottom left, drawn at
-    /// exactly `width` × `height` pixels, as BGRA.
     static func bgra(_ layers: [(image: CGImage, rect: CGRect)], in size: CGSize, width: Int, height: Int) -> Data? {
         guard width > 0, height > 0, size.width > 0, size.height > 0,
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         var data = Data(count: width * height * 4)
         let drawn: Bool = data.withUnsafeMutableBytes { buffer in
-            // The design canvas is see-through, so its frames keep alpha;
-            // leaf reads a skipped alpha byte as clear.
             let alpha: CGImageAlphaInfo = Browser.design ? .premultipliedFirst : .noneSkipFirst
             let info = CGBitmapInfo.byteOrder32Little.rawValue | alpha.rawValue
             guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
@@ -595,9 +472,6 @@ final class Surface: NSObject {
         return drawn ? data : nil
     }
 
-    /// The window as the person would see it, without the window server: the
-    /// page's snapshot, then everything over it (the bar, find, the
-    /// composer, lists and dialogs). Each view draws itself here.
     func composed(page: CGImage?) -> [(image: CGImage, rect: CGRect)] {
         var layers: [(image: CGImage, rect: CGRect)] = []
         let root = browser.root
@@ -610,7 +484,6 @@ final class Surface: NSObject {
             } else if let picture = Surface.picture(of: view) {
                 layers.append((picture, view.frame))
             }
-            // The loading line is a bare layer, which views' drawing leaves out.
             if view === browser.bar, browser.progress.opacity > 0, let color = browser.progress.backgroundColor,
                let line = Surface.solid(color) {
                 layers.append((line, CGRect(x: view.frame.minX, y: view.frame.minY,
@@ -620,8 +493,6 @@ final class Surface: NSObject {
         return layers
     }
 
-    /// A view drawn now, whatever macOS thinks of the window. AppKit's own
-    /// caching draws layer backgrounds and flipped text the right way up.
     static func picture(of view: NSView, drawingSubviews: Bool = true) -> CGImage? {
         if !drawingSubviews {
             guard let color = view.layer?.backgroundColor else { return nil }
@@ -632,7 +503,6 @@ final class Surface: NSObject {
         return rep.cgImage
     }
 
-    /// One pixel of `color`, stretched to fill a rect when drawn.
     static func solid(_ color: CGColor) -> CGImage? {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space,
@@ -642,7 +512,6 @@ final class Surface: NSObject {
         return context.makeImage()
     }
 
-    // MARK: Input from leaf
 
     func handle(_ request: [String: Any]) {
         guard let op = request["op"] as? String else { return }
@@ -678,8 +547,6 @@ final class Surface: NSObject {
 
     func resize(width: CGFloat, height: CGFloat, scale: CGFloat) {
         guard width >= 1, height >= 1 else { return }
-        // Fractional for a pane drawn smaller than it shows (see leaf's
-        // `reduction`): the page keeps its layout.
         self.scale = scale > 0 ? scale : 1
         pixels = CGSize(width: width.rounded(), height: height.rounded())
         size = NSSize(width: (width / self.scale).rounded(), height: (height / self.scale).rounded())
@@ -703,8 +570,6 @@ final class Surface: NSObject {
         return flags
     }
 
-    /// A point in the pane's pixels from its top left, in the window, and
-    /// the window it lands in: a sheet when one is over that spot.
     func target(x: CGFloat, y: CGFloat) -> (NSWindow, NSPoint) {
         let inMain = NSPoint(x: x / scale, y: window.frame.height - y / scale)
         let onScreen = window.convertPoint(toScreen: inMain)
@@ -760,27 +625,16 @@ final class Surface: NSObject {
                                              windowNumber: target.windowNumber, context: nil, eventNumber: 0,
                                              clickCount: action == "move" ? 0 : clicks,
                                              pressure: action == "down" || action == "drag" ? 1 : 0) else { return }
-        // AppKit routes a posted move by the real pointer, which is never
-        // over this window, and WKWebView's own mouseMoved ignores moves:
-        // WebKit takes them only from the owner of its tracking area.
         if type == .mouseMoved, target === window {
-            // The owner is a private NSObject, not a responder.
             let moved = #selector(NSResponder.mouseMoved(with:))
             let owner = browser.web.trackingAreas.lazy.filter { $0.options.contains(.mouseMoved) }
                 .compactMap { $0.owner as AnyObject? }.first { $0.responds(to: moved) }
             _ = owner?.perform(moved, with: event)
             return
         }
-        // Through the app's queue rather than straight to the window: a
-        // button or a text field tracks a press in a loop that reads that
-        // queue, and would never see a release sent any other way.
         NSApp.postEvent(event, atStart: false)
     }
 
-    /// Wheel events can only be made through Core Graphics. Made that way
-    /// they belong to no window, and AppKit reads their screen position as
-    /// the position in the window they're sent to, so the position given is
-    /// the one in that window.
     func scroll(x: CGFloat, y: CGFloat, dx: CGFloat, dy: CGFloat, mods: NSEvent.ModifierFlags) {
         let (target, point) = target(x: x, y: y)
         guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
@@ -788,10 +642,6 @@ final class Surface: NSObject {
                                wheel3: 0) else { return }
         let top = NSScreen.screens.first?.frame.height ?? 0
         cg.location = CGPoint(x: point.x, y: top - point.y)
-        // Continuous, as a trackpad's are: WebKit moves the page by exactly
-        // this much at once, rather than easing there over several frames.
-        // leaf asks for whole cell rows, so the rows already in the
-        // terminal come back one place up or down.
         cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         var flags = CGEventFlags()
         if mods.contains(.shift) { flags.insert(.maskShift) }
@@ -803,7 +653,6 @@ final class Surface: NSObject {
         target.sendEvent(event)
     }
 
-    /// Named keys: their virtual key code and the character AppKit gives them.
     static let named: [String: (code: UInt16, character: Int)] = [
         "enter": (36, 0x0D), "tab": (48, 0x09), "backspace": (51, 0x7F), "esc": (53, 0x1B),
         "left": (123, NSLeftArrowFunctionKey), "right": (124, NSRightArrowFunctionKey),
@@ -817,8 +666,6 @@ final class Surface: NSObject {
         "f10": (109, NSF10FunctionKey), "f11": (103, NSF11FunctionKey), "f12": (111, NSF12FunctionKey),
     ]
 
-    /// US layout key codes for typed characters, so shortcuts that read the
-    /// key code (⌘A, ⌃A) find the key.
     static let letterCodes: [Character: UInt16] = [
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
         "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
@@ -861,12 +708,9 @@ final class Surface: NSObject {
                                         windowNumber: target.windowNumber, context: nil,
                                         characters: characters, charactersIgnoringModifiers: unmodified,
                                         isARepeat: false, keyCode: code) else { return }
-        // ⌘ and ⌃ shortcuts go to the menu bar first, as they would in front:
-        // the app is never active, so AppKit won't offer them itself.
         if flags.contains(.command) || flags.contains(.control) {
             let before = NSPasteboard.general.changeCount
             if let action = performMenuItem(for: down, in: NSApp.mainMenu) {
-                // Only what a copy or cut put there leaves the Mac.
                 if action == #selector(NSText.copy(_:)) || action == #selector(NSText.cut(_:)) {
                     shareClipboard(changedFrom: before)
                 }
@@ -878,8 +722,6 @@ final class Surface: NSObject {
         target.sendEvent(up)
     }
 
-    /// Finds the menu item a key event names and performs it, aiming items
-    /// without a target at the window's focus. The action, when one ran.
     func performMenuItem(for event: NSEvent, in menu: NSMenu?) -> Selector? {
         guard let menu else { return nil }
         let wanted = event.modifierFlags.intersection([.command, .shift, .option, .control])
@@ -888,7 +730,6 @@ final class Surface: NSObject {
             if let action = performMenuItem(for: event, in: item.submenu) { return action }
             guard let action = item.action, !item.keyEquivalent.isEmpty else { continue }
             var mask = item.keyEquivalentModifierMask
-            // An upper-case key equivalent means shift.
             if item.keyEquivalent != item.keyEquivalent.lowercased() { mask.insert(.shift) }
             guard item.keyEquivalent.lowercased() == key, mask == wanted else { continue }
             let performed: Bool
@@ -902,10 +743,6 @@ final class Surface: NSObject {
         return nil
     }
 
-    /// After a copy or cut, hands what it copied to leaf, which puts it on
-    /// the clipboard of whatever device shows the terminal. WebKit copies a
-    /// moment later, so this waits for the clipboard to change from `count`,
-    /// what it was just before.
     func shareClipboard(changedFrom count: Int, tries: Int = 6) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             guard let self else { return }
@@ -920,8 +757,6 @@ final class Surface: NSObject {
         }
     }
 
-    /// Lights the toolbar button under the pointer: tracking areas only
-    /// follow the real pointer.
     func hover(at point: NSPoint) {
         var view = container.hitTest(point)
         while let current = view, !(current is ToolButton) { view = current.superview }
@@ -932,14 +767,9 @@ final class Surface: NSObject {
         hovered = button
     }
 
-    /// Pastes text as `cmd+v` would, with the page's `paste` event, in order
-    /// with the keys around it: the text goes on the clipboard for the
-    /// moment it takes, and what was there before comes back.
     func insert(_ text: String) {
         guard !text.isEmpty else { return }
         let board = NSPasteboard.general
-        // Pastes in quick succession keep the clipboard from before the
-        // first: the one in between is leaf's own.
         let saved: [NSPasteboardItem]
         if let pending = pasteSnapshot, board.changeCount == pending.ours {
             saved = pending.items
@@ -958,7 +788,6 @@ final class Surface: NSObject {
         pasteSnapshot = (saved, ours)
         key("", text: "v", mods: .command)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            // A later paste restores instead; something copied since stays.
             guard let self, let pending = self.pasteSnapshot, pending.ours == ours else { return }
             self.pasteSnapshot = nil
             guard board.changeCount == ours else { return }
@@ -968,8 +797,6 @@ final class Surface: NSObject {
         }
     }
 
-    /// Lists a context menu's items over the page where it was asked for.
-    /// A picked item runs as if chosen from the native menu.
     func showMenu(_ menu: NSMenu) {
         let point = contextMenuPoint ?? NSPoint(x: browser.web.frame.midX, y: browser.web.frame.midY)
         contextMenuPoint = nil
@@ -984,7 +811,6 @@ final class Surface: NSObject {
 }
 
 extension NSView {
-    /// The page view somewhere inside this one.
     var pageView: WKWebView? {
         if let web = self as? WKWebView { return web }
         for view in subviews { if let web = view.pageView { return web } }
@@ -992,10 +818,7 @@ extension NSView {
     }
 }
 
-// MARK: - Choosing in a <select>
 
-/// A `<select>` menu's choices, listed over the page. WebKit would open a
-/// native menu nobody could see.
 final class Chooser: NSView {
     struct Option {
         let label: String
@@ -1012,9 +835,6 @@ final class Chooser: NSView {
 
     static let rowHeight: CGFloat = 26
 
-    /// `<select>` presses are stopped before WebKit opens its menu, and their
-    /// choices go to the helper; `__leafChoose` applies the answer as a
-    /// person picking it would, with `input` and `change` events.
     static let selectScript = """
         (() => {
           document.addEventListener("mousedown", (event) => {
@@ -1046,19 +866,16 @@ final class Chooser: NSView {
         })();
         """
 
-    /// Lists `options` under `anchor` (page points: left, bottom, width).
     static func show(over web: WKWebView, in root: NSView, options: [Option], selected: Int,
                      anchor: [CGFloat], done: @escaping (Int?) -> Void) {
         let zoom = web.pageZoom
         let left = (anchor.first ?? 20) * zoom, bottom = (anchor.dropFirst().first ?? 40) * zoom
         let width = max(180, min(420, (anchor.dropFirst(2).first ?? 200) * zoom + 40))
-        // The page view isn't flipped: count from its top edge.
         let corner = NSPoint(x: web.frame.minX + left, y: web.frame.maxY - bottom - 4)
         present(Chooser(options: options, selected: selected, done: done), in: root, below: corner, width: width,
                 tallest: web.frame.height - 24)
     }
 
-    /// Lists `options` with their top left corner at `point`, in `root`.
     static func show(over web: WKWebView, in root: NSView, options: [Option], selected: Int, at point: NSPoint,
                      done: @escaping (Int?) -> Void) {
         let widest = options.map { ($0.label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width }
@@ -1187,12 +1004,7 @@ final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
-// MARK: - Dialogs
 
-/// A card over the page that asks or tells the person something: what a
-/// page's `alert`, `confirm` and `prompt` show, the paths of files to
-/// upload, and leaf's own notices. Sheets and open panels are windows of
-/// their own, which the terminal can't show.
 final class Dialog: NSView, NSTextFieldDelegate {
     struct Field {
         var value = ""
@@ -1200,19 +1012,13 @@ final class Dialog: NSView, NSTextFieldDelegate {
     }
 
     let field: NSTextField?
-    /// The message scrolls in its own space, so a long one never pushes the
-    /// buttons out of the pane.
     let message = NSTextView()
     let messageScroll = NSScrollView()
     var messageHeight: CGFloat = 0
     let note = NSTextField(labelWithString: "")
     let titleLabel = NSTextField(labelWithString: "")
     var buttons: [NSButton] = []
-    /// Checks the field before the first button closes the dialog; a reason
-    /// keeps it open with that reason shown.
     let validate: ((String) -> String?)?
-    /// The button pressed (0 is the first, the default), or nil for Esc,
-    /// and the field's text.
     var done: ((Int?, String) -> Void)?
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { field == nil }
@@ -1220,7 +1026,6 @@ final class Dialog: NSView, NSTextFieldDelegate {
     @discardableResult
     static func show(in root: NSView, title: String, message: String, field: Field? = nil, buttons: [String],
                      validate: ((String) -> String?)? = nil, done: @escaping (Int?, String) -> Void) -> Dialog {
-        // One at a time: an earlier one is answered as dismissed.
         root.subviews.compactMap { $0 as? Dialog }.forEach { $0.finish(nil) }
         let dialog = Dialog(title: title, message: message, field: field, buttons: buttons,
                             validate: validate, done: done)
@@ -1289,13 +1094,10 @@ final class Dialog: NSView, NSTextFieldDelegate {
 
     required init?(coder: NSCoder) { nil }
 
-    /// Centered near the top of the page, as tall as its text needs.
     func place() {
         guard let root = superview else { return }
         let width = min(460, root.bounds.width - 24)
         let fieldHeight: CGFloat = field == nil ? 0 : 34
-        // The title, the field and the buttons always fit; the message gets
-        // what's left of the pane, and scrolls past that.
         let fixed: CGFloat = 32 + fieldHeight + 64 + (message.string.isEmpty ? 0 : 6)
         let room = max(36, root.bounds.height - 24 - fixed)
         messageHeight = message.string.isEmpty ? 0 : min(naturalHeight(width: width - 32), room)
@@ -1331,7 +1133,6 @@ final class Dialog: NSView, NSTextFieldDelegate {
         }
     }
 
-    /// How tall the message is laid out `width` wide.
     func naturalHeight(width: CGFloat) -> CGFloat {
         guard let container = message.textContainer, let layout = message.layoutManager else { return 0 }
         container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
@@ -1377,10 +1178,8 @@ final class Dialog: NSView, NSTextFieldDelegate {
         }
     }
 
-    /// Asks for the paths of files to upload, checking each exists.
     static func upload(in root: NSView, multiple: Bool, directories: Bool, done: @escaping ([URL]?) -> Void) {
         func urls(_ text: String) -> Result<[URL], DialogProblem> {
-            // A path that exists as typed is one path, commas and all.
             let whole = (text.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath
             let parts = multiple && !FileManager.default.fileExists(atPath: whole)
                 ? text.split(separator: ",").map(String.init) : [text]
@@ -1412,7 +1211,6 @@ final class Dialog: NSView, NSTextFieldDelegate {
     }
 }
 
-/// Why a dialog's answer can't be used yet, shown under its field.
 struct DialogProblem: Error {
     let text: String
     init(_ text: String) { self.text = text }

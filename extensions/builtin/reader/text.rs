@@ -1,8 +1,3 @@
-//! Any other text file: source code, config, logs, scripts. It is shown as
-//! code, colored by the language its name points to (`syntax`), in pages of
-//! `LINES` lines so a long log opens at once and each page is colored on its
-//! own. A file that isn't text is refused, so leaf never shows binary noise.
-
 use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -14,9 +9,7 @@ use image::RgbaImage;
 
 use crate::doc::{Doc, Source};
 
-/// Lines on a page.
 const LINES: usize = 1000;
-/// Bytes read to decide whether a file is text.
 const SNIFF: usize = 8192;
 const IN_MEMORY: u64 = 1024 * 1024;
 
@@ -34,8 +27,6 @@ pub enum TextFailed {
     Binary { path: String },
 }
 
-/// Whether `bytes`, the start of a file, look like text: no NUL bytes, and
-/// UTF-8 apart from a character cut off at the end.
 fn is_text(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(SNIFF)];
     if head.contains(&0) {
@@ -47,7 +38,6 @@ fn is_text(bytes: &[u8]) -> bool {
     }
 }
 
-/// Check the start before reading or indexing the rest of a large file.
 fn read_head(file: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::with_capacity(SNIFF);
     file.take(SNIFF as u64).read_to_end(&mut bytes)?;
@@ -62,8 +52,6 @@ fn read_text(mut file: impl Read) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// The fence language for a file, from its extension or its whole name.
-/// `None` leaves the language to be guessed from the code.
 fn language(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     let by_name = match name.as_str() {
@@ -84,8 +72,6 @@ fn language(path: &Path) -> Option<String> {
     crate::syntax::knows(&ext).then_some(ext)
 }
 
-/// A fence of backticks longer than any run of them in `text`, so the text
-/// can't close it early.
 fn fence(text: &str) -> String {
     if !text.contains('`') {
         return "```".to_owned();
@@ -141,7 +127,6 @@ struct PageIndex {
 }
 
 impl PageIndex {
-    /// Each page starts just after a whole line. The last offset is the end of the file.
     fn read(mut reader: impl Read) -> io::Result<Self> {
         let mut offsets = vec![0];
         let mut checksums = Vec::new();
@@ -236,7 +221,6 @@ impl Source for Text {
     }
 }
 
-/// The pages of `text`, each a code block in `lang`.
 fn pages(text: &str, lang: Option<&str>) -> Vec<Rc<str>> {
     let mut pages = Vec::new();
     let mut start = 0;
@@ -273,8 +257,6 @@ pub fn open(path: &Path) -> Result<Doc, TextFailed> {
     open_as(path, language(path).as_deref())
 }
 
-/// `open`, coloring the code as `language` rather than the language the
-/// file's name points to.
 pub fn open_as(path: &Path, language: Option<&str>) -> Result<Doc, TextFailed> {
     let shown = || path.display().to_string();
     let text = File::open(path)

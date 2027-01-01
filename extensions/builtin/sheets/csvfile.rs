@@ -1,7 +1,3 @@
-//! A CSV or TSV file as the grid (`sheetview`) saves it: the delimiter, line
-//! ending and byte order mark it was read with, so a save changes only the
-//! cells that were edited. Fields are quoted only when they must be.
-
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -31,14 +27,11 @@ impl CsvFile {
         }
     }
 
-    /// The format of the CSV or TSV file at `path`; `None` for any other
-    /// spreadsheet, which leaf doesn't write.
     #[cfg(test)]
     pub fn detect(path: &Path) -> Option<CsvFile> {
         crate::sheet::load_with_format(path).ok()?.1
     }
 
-    /// The file's name, for messages.
     pub fn name(&self) -> String {
         self.path.file_name().map_or_else(
             || self.path.display().to_string(),
@@ -53,8 +46,6 @@ impl CsvFile {
         String::from_utf8(bytes).unwrap()
     }
 
-    /// Write a row at a time, putting back empty rows and columns trimmed
-    /// from the top and left of the sheet.
     fn write(
         &self,
         mut out: impl Write,
@@ -77,7 +68,6 @@ impl CsvFile {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"));
         let special = [self.delimiter, '"', '\n', '\r'];
         for (i, row) in rows.iter().enumerate() {
-            // A later open guesses the CSV delimiter from the first record.
             let quote_chars: &[_] = if quote_for_guess && i == 0 {
                 &[',', ';', '\t', '"', '\n', '\r']
             } else {
@@ -114,8 +104,6 @@ impl CsvFile {
         }
     }
 
-    /// Writes `rows` to the file: to a file beside it first, then moved
-    /// over it, so a failed save leaves the old file whole.
     pub fn save(&self, rows: &[Vec<String>], origin: (usize, usize)) -> Result<(), SaveFailed> {
         let failed = |cause| SaveFailed::Write {
             path: self.path.display().to_string(),

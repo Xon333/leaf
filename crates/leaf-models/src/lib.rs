@@ -1,6 +1,3 @@
-//! 3D model importer and viewer, isolated in its own crate so Assimp's C++
-//! build does not block compiling the rest of Leaf.
-
 use std::path::Path;
 use std::process::ExitCode;
 

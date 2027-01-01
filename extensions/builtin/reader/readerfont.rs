@@ -1,5 +1,3 @@
-//! Installed reader fonts and the preference shared by the CLI and Rex.
-
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io;
@@ -53,8 +51,6 @@ impl Family {
 
 fn installed() -> Vec<Family> {
     FONTS.with_borrow_mut(|fonts| {
-        // Family IDs group localized names together. Core Text also exposes
-        // private fallback and interface families, whose names start with a dot.
         let ids: Vec<_> = fonts.collection.family_ids().collect();
         let mut names: Vec<_> = ids
             .into_iter()
@@ -75,8 +71,6 @@ fn installed() -> Vec<Family> {
 pub fn available(name: &str) -> bool {
     FONTS.with_borrow_mut(|fonts| {
         if fonts.collection.family_id(name).is_none() {
-            // Fontique's collection caches system fonts at creation and ignores
-            // later load_system_fonts calls, so rebuild it when a family is missing.
             *fonts = FontContext::new();
         }
         fonts.collection.family_id(name).is_some()
@@ -137,7 +131,6 @@ fn list(current: Option<&str>, json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The items whose name or ID contains what's typed, ignoring case.
 fn matching<'a>(items: &'a [Item], typed: &str) -> Vec<&'a Item> {
     let query = typed.trim().to_lowercase();
     items
@@ -146,8 +139,6 @@ fn matching<'a>(items: &'a [Item], typed: &str) -> Vec<&'a Item> {
         .collect()
 }
 
-/// Asks for a font. `highlighted` hears each item the highlight moves to, so
-/// open readers can show it before it's chosen.
 fn pick(items: &[Item], mut highlighted: impl FnMut(&Item)) -> io::Result<Option<&Item>> {
     let mut terminal = ratatui::init();
     let mut typed = TextBox::default();
@@ -202,7 +193,6 @@ fn pick(items: &[Item], mut highlighted: impl FnMut(&Item)) -> io::Result<Option
             Edit::Choose if !matches.is_empty() => return Ok(matches.get(selected).copied()),
             _ => {}
         }
-        // The filter changed with the key, so match again before reading the highlight.
         let matches = matching(items, &typed.text());
         let now = matches.get(selected.min(matches.len().saturating_sub(1)));
         if let Some(item) = now
@@ -269,7 +259,6 @@ fn pick_command() -> ExitCode {
         let saved = store.load_reader_font()?;
         let items = items(saved.as_deref());
         let family = |item: &Item| (item.id != TERMINAL).then(|| item.title.clone());
-        // Open readers follow the setting, so saving the highlighted font previews it.
         let mut previewed = false;
         let mut failed = None;
         let picked = pick(&items, |item| {
@@ -288,7 +277,6 @@ fn pick_command() -> ExitCode {
             (Err(error), _) => Err(error.into()),
             (Ok(_), Some(error)) => Err(error.into()),
         };
-        // Cancelled or failed: a preview must not outlive the picker.
         if previewed && let Err(error) = store.save_reader_font(saved.as_deref()) {
             let kept = saved.as_deref().unwrap_or("terminal");
             return Err(format!(

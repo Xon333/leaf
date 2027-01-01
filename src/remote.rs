@@ -1,31 +1,17 @@
-//! Commands from Rex's command palette to a document open in a Rex pane.
-//!
-//! The reader announces itself with a program status record (OSC 7501) whose
-//! id is [`Kind::record`]. The plugin finds a pane holding that record, owned by the
-//! process in front, and types F12, one command line, and enter into it. Both
-//! go through Rex itself, so they reach a reader on a remote host as well as
-//! one on this machine. F12 starts the command before any dialog can take the
-//! keys as typing.
-
 use std::io::Write;
 
 use base64::Engine;
 use crossterm::event::KeyCode;
 
-/// The key that starts a command from the plugin.
 pub const WAKE: KeyCode = KeyCode::F(12);
 
-/// What leaf shows in a pane, which decides the palette actions offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
-    /// A document: asking, reading aloud, voices.
     Document,
-    /// A diff: asking the agent about lines.
     Diff,
 }
 
 impl Kind {
-    /// The id of the program status record that says this is open in a pane.
     pub fn record(self) -> &'static str {
         match self {
             Kind::Document => "leaf/reader",
@@ -51,21 +37,15 @@ impl Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Read aloud from the screen, or pause and carry on.
     Play,
     Stop,
     Faster,
     Slower,
     Next,
     Previous,
-    /// Open the reader's voice picker.
     Voices,
-    /// Close the reader, so another document can take its pane.
     Quit,
-    /// Read in this voice from now on.
     Voice(String),
-    /// Send the selection, with the lines around it, to an agent pane.
-    /// Empty asks the reader to type a question.
     Ask(String),
 }
 
@@ -92,17 +72,14 @@ impl Command {
     }
 }
 
-/// Voice names are like `en-US-AriaNeural`: letters, digits and dashes.
 pub fn is_voice_name(name: &str) -> bool {
     name.len() <= 80
         && name.contains('-')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// What the plugin types as a command line grows to at most this.
 pub const LONGEST: usize = 2000;
 
-/// The record saying `title` is open here, as a `kind`.
 pub fn announcement(kind: Kind, title: &str) -> String {
     let title = encoded_text(title, 190);
     format!(
@@ -111,9 +88,6 @@ pub fn announcement(kind: Kind, title: &str) -> String {
     )
 }
 
-/// `text` as a status record's `title` or `msg` takes it: base64, without
-/// control characters, which make Rex drop the whole record, and cut to at
-/// most `bytes` before encoding.
 pub(crate) fn encoded_text(text: &str, bytes: usize) -> String {
     let text: String = text
         .chars()
@@ -130,9 +104,6 @@ pub fn withdrawal(kind: Kind) -> String {
     format!("\x1b]7501;id={}:state=clear\x1b\\", kind.record())
 }
 
-/// Tells Rex a `kind` is open in this pane, when leaf runs inside Rex.
-/// Rex's palette offers the matching actions only while one is, so the
-/// plugin is reloaded when the kinds open change.
 pub fn announce(kind: Kind, title: &str) -> bool {
     if !inside_rex() {
         return false;
@@ -152,15 +123,12 @@ pub fn withdraw(kind: Kind) {
         let readers = Readers::here();
         let before = readers.open();
         readers.remove(std::process::id());
-        // Waits: the pane closes as leaf exits, and its hangup would stop a
-        // reload still running in the background.
         if readers.open() != before {
             refresh_palettes();
         }
     }
 }
 
-/// What leaf shows on this machine, one file per process id holding its kind.
 pub struct Readers {
     dir: std::path::PathBuf,
 }
@@ -181,7 +149,6 @@ impl Readers {
         let _ = std::fs::remove_file(self.dir.join(pid.to_string()));
     }
 
-    /// The kinds still open, each once, forgetting processes that died.
     pub fn open(&self) -> Vec<Kind> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
@@ -207,12 +174,9 @@ impl Readers {
 
 #[cfg(unix)]
 pub(crate) fn alive(pid: i32) -> bool {
-    // Signal 0 checks the process exists without touching it.
     pid > 0 && unsafe { libc::kill(pid, 0) } == 0
 }
 
-/// Whether process `pid` is running. Windows has no signal 0, so this opens
-/// the process for a query and asks whether it has exited.
 #[cfg(windows)]
 pub(crate) fn alive(pid: i32) -> bool {
     use std::ffi::c_void;
@@ -227,7 +191,6 @@ pub(crate) fn alive(pid: i32) -> bool {
     if pid <= 0 {
         return false;
     }
-    // SAFETY: the handle is checked, used for one query and closed.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
         if process.is_null() {
@@ -240,22 +203,14 @@ pub(crate) fn alive(pid: i32) -> bool {
     }
 }
 
-/// Re-runs the plugin's setup in the background; a reader never waits on it.
 fn reload_rex() {
     std::thread::spawn(refresh_palettes);
 }
 
-/// Loads Rex's config again so the palette offers the right actions,
-/// quietly: see [`crate::plugin::note_open`].
 fn refresh_palettes() {
     let _ = crate::plugin::note_open(&state());
 }
 
-/// What leaf shows on this machine and the look it's in, as the plugin reads
-/// it: `document diff dither`, or `idle classic`. `minimal` is added while
-/// the browser's address bar hides until the pointer is at the top, and
-/// `simulator` while `[simulator] enabled` is on, so turning it on rewrites
-/// the plugin's open line and Rex's palette swaps Install for Open.
 pub fn state() -> String {
     let open: Vec<&str> = Readers::here().open().into_iter().map(Kind::name).collect();
     let open = if open.is_empty() {
@@ -327,7 +282,6 @@ mod tests {
         assert!(readers.open().is_empty());
         readers.add(std::process::id(), Kind::Diff);
         assert_eq!(readers.open(), [Kind::Diff]);
-        // A pid no process has: forgotten on the next look.
         readers.remove(std::process::id());
         readers.add(i32::MAX as u32 - 7, Kind::Document);
         assert!(readers.open().is_empty());

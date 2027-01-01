@@ -1,8 +1,3 @@
-//! Finding an agent pane in this Rex session and sending it a prompt.
-//!
-//! The text is bracketed-pasted, then Enter is pressed outside the paste, so
-//! the agent receives the whole prompt and submits it.
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +14,6 @@ struct BuiltIn {
     name: &'static str,
     aliases: &'static [&'static str],
     pickable: bool,
-    /// Arguments between the executable and the first prompt.
     prompt_options: Option<&'static [&'static str]>,
 }
 
@@ -46,7 +40,6 @@ impl BuiltIn {
     }
 }
 
-// Pickable agents appear in this order, followed by configured agents.
 const BUILT_INS: &[BuiltIn] = &[
     BuiltIn::pick("claude", Some(&[])).aliases(&["claude-code"]),
     BuiltIn::pick("codex", Some(&[])),
@@ -55,7 +48,6 @@ const BUILT_INS: &[BuiltIn] = &[
     BuiltIn::pick("agy", Some(&["--prompt-interactive"])).aliases(&["antigravity"]),
     BuiltIn::pick("cursor-agent", Some(&[])),
     BuiltIn::pick("grok", Some(&[])),
-    // End pi's options so prompts beginning with a dash stay messages.
     BuiltIn::pick("pi", Some(&["--"])),
     BuiltIn::pick("copilot", Some(&["-i"])),
     BuiltIn::pick("amp", None),
@@ -81,12 +73,10 @@ fn built_in(name: &str) -> Option<&'static BuiltIn> {
     })
 }
 
-/// Canonical name for a built-in or its alias.
 pub(crate) fn agent_id(name: &str) -> &str {
     built_in(name).map_or(name, |agent| agent.name)
 }
 
-/// The built-ins plus the agents in the user's config.
 #[derive(Default)]
 pub(crate) struct Agents<'a>(pub &'a [AgentConfig]);
 
@@ -179,7 +169,6 @@ pub enum AgentFailed {
     StartFailed { agent: String, cause: String },
 }
 
-/// An agent CLI found on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
     pub name: String,
@@ -207,7 +196,6 @@ fn executable_dirs() -> Vec<PathBuf> {
 
 pub(crate) fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     let resolve = |path: PathBuf| {
-        // Windows accepts an omitted .exe on both explicit paths and bare names.
         #[cfg(windows)]
         if path.extension().is_none() {
             let exe = path.with_extension("exe");
@@ -236,7 +224,6 @@ fn is_executable(path: &Path) -> bool {
     })
 }
 
-/// The agent CLIs on `PATH`, plus the folders their installers use.
 pub fn installed() -> Result<Vec<Installed>, config::ConfigFailed> {
     let config = config::load()?;
     let dirs = executable_dirs();
@@ -258,15 +245,12 @@ pub fn installed() -> Result<Vec<Installed>, config::ConfigFailed> {
         .collect())
 }
 
-/// The agent picked with `leaf agents`, when one was.
 pub fn default_agent() -> Option<String> {
     crate::Feature::Agents.require().ok()?;
     let config = config::load().ok()?;
     Agents(&config.agents).picked()
 }
 
-/// The agent a question from this Rex pane would go to now: the one picked
-/// with Leaf: Choose Agent…, else the one already open in a pane here.
 pub fn current() -> Option<String> {
     crate::Feature::Agents.require().ok()?;
     let config = config::load().ok()?;
@@ -279,7 +263,6 @@ pub fn current() -> Option<String> {
     })
 }
 
-/// An agent pane the comment can go to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
     pub pane: String,
@@ -291,8 +274,6 @@ impl Agent {
         format!("{} in {}", self.command, self.pane)
     }
 
-    /// A Git handoff can outlive its agent. Resolve a concrete, still
-    /// running agent before showing the destination and again before paste.
     pub(crate) fn review_target(target: Option<&str>) -> Result<Self, String> {
         use crate::host::Host;
         crate::Feature::Agents.require()?;
@@ -322,9 +303,6 @@ impl Agent {
     }
 }
 
-/// Sends `text` to the agent: a bracketed paste, then Enter outside it. In
-/// Rex the agent is found as before; in tmux or Herdr, `LEAF_AGENT_PANE`
-/// names it, or else the first other pane with an agent in it.
 pub fn deliver(text: &str) -> Result<Agent, AgentFailed> {
     crate::Feature::Agents
         .require()
@@ -348,8 +326,6 @@ pub fn deliver(text: &str) -> Result<Agent, AgentFailed> {
     Ok(Agent { pane, command })
 }
 
-/// Sends `text` to the agent in pane `pane` of whichever multiplexer leaf
-/// runs in: the pane that asked for a review.
 pub fn deliver_to_pane(pane: &str, text: &str) -> Result<Agent, AgentFailed> {
     crate::Feature::Agents
         .require()
@@ -370,23 +346,16 @@ pub fn deliver_to_pane(pane: &str, text: &str) -> Result<Agent, AgentFailed> {
     }
 }
 
-/// How many lines before and after the selection the agent also sees.
 const AROUND: usize = 6;
-/// A single line longer than this is cut, so a wrapped paragraph stays readable.
 const LINE_CAP: usize = 400;
 
-/// One page, or a document without pages, and the character range selected in it.
 pub struct Excerpt {
-    /// 1-based page, when the document has pages.
     pub page: Option<usize>,
-    /// The page's text. `start` and `end` are character offsets into it.
     pub text: String,
     pub start: usize,
     pub end: usize,
 }
 
-/// The document, where the selection sits, and the lines around it.
-/// An empty `question` leaves the question off, so a caller can add one later.
 pub fn prompt(title: &str, source: Option<&str>, excerpts: &[Excerpt], question: &str) -> String {
     let label = document_label(title, source);
     let rendered: Vec<(String, String)> = excerpts.iter().map(render_excerpt).collect();
@@ -415,7 +384,6 @@ pub fn prompt(title: &str, source: Option<&str>, excerpts: &[Excerpt], question:
     }
 }
 
-/// Adds `question`, or a short default when it is empty, and keeps the context above it.
 pub fn with_question(context: &str, question: &str) -> String {
     let question = match question.trim() {
         "" => "Explain this, using the surrounding text.",
@@ -660,8 +628,6 @@ fn matching_context(path: &Path, selection: &str) -> Option<serde_json::Value> {
     (stored.trim() == selection.trim()).then_some(saved)
 }
 
-/// Tells Rex what leaf is doing, when this process is one of its panes.
-/// Other terminals ignore the sequence.
 pub fn report_status(state: &str, msg: &str) {
     if !inside_rex() {
         return;
@@ -685,9 +651,6 @@ fn named_pane() -> Option<String> {
     nonblank(std::env::var("LEAF_AGENT_PANE").ok())
 }
 
-/// The session to pass to `rex -s`: `REX_SESSION`, else this pane's
-/// `REX_BLOCK`. Rex servers from preview.23 on set only `REX_BLOCK` in new
-/// panes, and the rex CLI takes a block ID wherever it takes a session.
 fn rex_session() -> Option<String> {
     session_from(|name| std::env::var(name).ok())
 }
@@ -696,12 +659,10 @@ fn session_from(var: impl Fn(&str) -> Option<String>) -> Option<String> {
     nonblank(var("REX_SESSION")).or_else(|| nonblank(var("REX_BLOCK")))
 }
 
-/// Whether this process runs in a Rex pane.
 pub(crate) fn inside_rex() -> bool {
     rex_session().is_some()
 }
 
-/// Runs `rex` with `args` in this pane's session; the error is what rex said.
 pub(crate) fn rex_run(args: &[String], stdin: Option<&[u8]>) -> Result<(), String> {
     let output = rex_cmd(args, stdin)?;
     if output.status.success() {
@@ -715,7 +676,6 @@ pub(crate) fn rex_run(args: &[String], stdin: Option<&[u8]>) -> Result<(), Strin
     }
 }
 
-/// Types `data` into a Rex block in this session, as if from the keyboard.
 pub(crate) fn rex_write(block: &str, data: &str) -> Result<(), String> {
     let session =
         rex_session().ok_or("this isn't a Rex pane (REX_SESSION and REX_BLOCK are unset)")?;
@@ -778,8 +738,6 @@ struct Candidate {
     command: String,
 }
 
-/// Prefers the focused agent, then one in the same window as the document.
-/// With `picked`, only panes running that agent count.
 fn best_candidate<'a>(
     candidates: &'a [Candidate],
     own_window: &str,
@@ -836,7 +794,6 @@ fn agent_in_proc(proc: &serde_json::Value, agents: &Agents<'_>) -> Option<String
     None
 }
 
-/// Bracketed paste, then Enter outside the paste so the agent submits it.
 fn submission(text: &str) -> String {
     let text = text.replace("\u{1b}[201~", "");
     format!("\u{1b}[200~{text}\u{1b}[201~\r")
@@ -912,7 +869,6 @@ fn find_rex(
         .ok_or(AgentFailed::NoAgent)
 }
 
-/// Starts `agent` in a pane beside this one, already asked `text`.
 fn start_rex(
     session: &str,
     agent: &str,
@@ -944,7 +900,6 @@ fn start_rex(
         "--json".into(),
         "--".into(),
     ]);
-    // The Rex login shell may have a shorter PATH than the Leaf pane.
     let program = find_executable(&executable_dirs(), &command[0])
         .ok_or_else(|| failed(format!("executable {:?} wasn't found", command[0])))?;
     command[0] = std::path::absolute(program)
@@ -1025,9 +980,6 @@ fn rex_focus(session: &str) -> (String, String) {
     (window, focused)
 }
 
-/// Pastes `text` into the agent pane already open, so the conversation there
-/// goes on. With an agent picked in `leaf agents`, only a pane running it
-/// counts, and with none open, leaf starts it in a new pane, already asked.
 pub(crate) fn deliver_rex(text: &str, beside: Option<&str>) -> Result<Agent, AgentFailed> {
     crate::Feature::Agents
         .require()
@@ -1053,7 +1005,6 @@ pub(crate) fn deliver_rex(text: &str, beside: Option<&str>) -> Result<Agent, Age
     Ok(agent)
 }
 
-/// Pastes `text` into the agent pane `pane` and submits it.
 fn write_agent(session: &str, pane: &str, text: &str) -> Result<(), AgentFailed> {
     let payload = serde_json::json!({ "data": submission(text) }).to_string();
     let output = rex_cmd(
@@ -1083,8 +1034,6 @@ fn write_agent(session: &str, pane: &str, text: &str) -> Result<(), AgentFailed>
     }
 }
 
-/// Sends `text` to the agent in the Rex pane `pane`, the one that asked for a
-/// review, rather than whichever agent pane the lookup would find.
 pub fn deliver_to(pane: &str, text: &str) -> Result<Agent, AgentFailed> {
     let session = rex_session().ok_or(AgentFailed::NoTmux)?;
     write_agent(&session, pane, text)?;
@@ -1097,8 +1046,6 @@ pub fn deliver_to(pane: &str, text: &str) -> Result<Agent, AgentFailed> {
     })
 }
 
-/// Opens a pane to the right of `beside` (or of this pane) running `argv` in
-/// `dir`, focusing it, and returns its block id.
 pub fn split_beside(
     beside: Option<&str>,
     dir: &Path,
@@ -1132,8 +1079,6 @@ pub fn split_beside(
         .ok_or_else(|| format!("rex split printed no block id: {printed}"))
 }
 
-/// Whether the Rex pane `block` is still open in this session. When Rex
-/// can't be asked, it's taken as open, so a waiter isn't cut short.
 pub fn block_open(block: &str) -> bool {
     let Some(session) = rex_session() else {
         return true;

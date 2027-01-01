@@ -1,7 +1,3 @@
-//! Another app's preferences as macOS holds them now, read through
-//! CoreFoundation from cfprefsd. An app's changes reach cfprefsd at once but
-//! its plist on disk only seconds later, so reading the file lags behind.
-
 use std::ffi::c_void;
 
 type CFTypeRef = *const c_void;
@@ -32,7 +28,6 @@ unsafe extern "C" {
     fn CFPreferencesCopyAppValue(key: CFTypeRef, app: CFTypeRef) -> CFTypeRef;
 }
 
-/// A preference value leaf reads: text, or bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pref {
     Text(String),
@@ -55,13 +50,10 @@ impl Pref {
     }
 }
 
-/// An owned CoreFoundation object, released when dropped.
 struct Owned(CFTypeRef);
 
 impl Owned {
     fn string(text: &str) -> Option<Owned> {
-        // SAFETY: the bytes are valid UTF-8 of the given length; the string
-        // copies them, and is released once by Drop.
         let string = unsafe {
             CFStringCreateWithBytes(
                 std::ptr::null(),
@@ -77,42 +69,32 @@ impl Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        // SAFETY: the object came from a Create or Copy call and is released once.
         unsafe { CFRelease(self.0) }
     }
 }
 
-/// Asks cfprefsd again for `app`'s values, dropping what this process cached.
 pub fn sync(app: &str) {
     if let Some(app) = Owned::string(app) {
-        // SAFETY: `app` is a live CFString.
         unsafe { CFPreferencesAppSynchronize(app.0) };
     }
 }
 
-/// `key` in `app`'s preferences, when it's text or data.
 pub fn read(app: &str, key: &str) -> Option<Pref> {
     let app = Owned::string(app)?;
     copy(key, app.0)
 }
 
-/// `key` in the global preferences every app shares.
 pub fn read_global(key: &str) -> Option<Pref> {
-    // SAFETY: a constant CoreFoundation provides for the whole process.
     copy(key, unsafe { kCFPreferencesAnyApplication })
 }
 
 fn copy(key: &str, app: CFTypeRef) -> Option<Pref> {
     let key = Owned::string(key)?;
-    // SAFETY: both are live CFStrings; the result follows the Copy rule, so
-    // it's owned here and released by Drop.
     let value = unsafe { CFPreferencesCopyAppValue(key.0, app) };
     if value.is_null() {
         return None;
     }
     let value = Owned(value);
-    // SAFETY: the type is checked before each accessor, and the bytes are
-    // copied out while the object is alive.
     unsafe {
         let kind = CFGetTypeID(value.0);
         if kind == CFStringGetTypeID() {
@@ -152,7 +134,6 @@ mod tests {
 
     #[test]
     fn global_text_reads_as_text() {
-        // Every Mac has a locale; it's text.
         if let Some(locale) = read_global("AppleLocale") {
             assert!(locale.text().is_some_and(|t| !t.is_empty()), "{locale:?}");
         }

@@ -1,20 +1,5 @@
-// Shared by Leaf's native pane helpers:
-// a borderless window kept exactly over one Rex block.
-//
-// Rex draws its blocks itself and has no way to host a native view, so a
-// helper owns a window and follows the block: the session layout (fractions of
-// the window) comes from `rex api call session.view`, refreshed whenever the
-// session emits an event; the Rex window's frame comes from the window server
-// every frame; the space Rex's own chrome takes (sidebar, toolbar, gaps,
-// headers) comes from Rex's preferences. The window sits directly above the
-// Rex window at the normal level, so other apps still cover both.
-//
-// Environment: REX_SESSION, REX_BLOCK (set by Rex in the pane), LEAF_REX (the
-// rex program).
-
 import AppKit
 
-// MARK: - Rex
 
 enum Rex {
     static let program = ProcessInfo.processInfo.environment["LEAF_REX"] ?? "rex"
@@ -50,17 +35,13 @@ enum Rex {
     static func background(_ work: @escaping () -> Void) { queue.async(execute: work) }
 }
 
-// MARK: - Rex key bindings
 
-/// A key chord as Rex writes it, such as "shift+cmd+p".
 struct Chord: Hashable {
     let modifiers: NSEvent.ModifierFlags.RawValue
     let key: String
 
     static let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
 
-    /// Whether `event` types text (no command or control; option only when
-    /// it makes a character), as in browser.swift.
     static func types(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags
         if !flags.isDisjoint(with: [.command, .control]) { return false }
@@ -112,9 +93,7 @@ struct Binding {
     let args: Any?
 }
 
-// MARK: - Views
 
-/// A borderless symbol button that shows a soft fill under the pointer.
 final class ToolButton: NSButton {
     var hovering = false { didSet { needsDisplay = true } }
 
@@ -176,18 +155,13 @@ final class PaneWindow: NSWindow {
 }
 
 
-// MARK: - Pane controller
 
-/// Keeps `window` over one Rex block, hands focus back and forth with Rex,
-/// and forwards Rex's own shortcuts. A pane helper subclasses it and fills
-/// `root`.
 class PaneController: NSObject {
     let session: String
     let block: String
     let window: PaneWindow
     let root = NSView()
 
-    // Layout tracking
     var chrome = Chrome.current()
     var view: [String: Any]?
     var placement: Placement?
@@ -201,22 +175,16 @@ class PaneController: NSObject {
     var events: Process?
     let parent = getppid()
 
-    // Focus and keys
     var wasFocusedInRex = false
     var appClient: String?
     var bindings: [Binding] = []
-    /// True while the last `rex keymap` failed: the bindings are what an
-    /// earlier load found (or none), and keys try loading again.
     var keymapFailed = false
     var pendingPrefix: [Chord] = []
-    /// Rex focused the block, but the overlay hasn't drawn the new layout yet.
     var focusWhenShown = false
     var ticks = 0
     private var sessionVisible = false
     var displaysSession: Bool { Chrome.shownSession().map { $0 == session } ?? true }
-    /// Rex's palette or another of its windows is over the pane.
     var coveredByRex = false
-    /// The last mouse or key event delivered to this window.
     var lastInputAt = Date.distantPast
 
     init(session: String, block: String) {
@@ -227,18 +195,12 @@ class PaneController: NSObject {
         super.init()
     }
 
-    // MARK: Hooks
 
-    /// The view that takes the keyboard when the pane is focused.
     var focusTarget: NSView? { nil }
-    /// Shortcuts that stay with the pane even when Rex binds them.
     var reservedKeys: Set<Chord> { [] }
-    /// Redraws in the current light or dark appearance.
     func applyAppearance() {}
-    /// Last work before the helper exits.
     func willShutDown() {}
 
-    /// Light or dark like Rex.
     func followRexAppearance() {
         let wanted = Chrome.appearance()
         guard NSApp.appearance?.name != wanted?.name else { return }
@@ -249,15 +211,12 @@ class PaneController: NSObject {
     @objc func closePane() {
         let session = session, block = block
         window.orderOut(nil)
-        // Rex is waited for off the main thread, so AppKit keeps drawing and
-        // taking events meanwhile. The helper goes either way, as before.
         Rex.background {
             Rex.run(["block", "close", "--session", session, block])
             DispatchQueue.main.async { self.shutDown() }
         }
     }
 
-    // MARK: Following the pane
 
     func start() {
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.follow() }
@@ -326,8 +285,6 @@ class PaneController: NSObject {
         }
     }
 
-    /// Every `rex` command, this helper's own included, connects as a client;
-    /// refreshing on those events would refresh forever.
     static func eventType(_ line: Data) -> String? {
         guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               let payload = object["payload"] as? [String: Any],
@@ -338,12 +295,10 @@ class PaneController: NSObject {
     func activeTabChanged() {
         placement = nil
         hideForRex()
-        // An in-flight snapshot may still describe the tab Rex just left.
         discardView = refreshing
         refresh()
     }
 
-    /// Fetches the session layout, one request at a time.
     func refresh() {
         if refreshing { refreshAgain = true; return }
         refreshing = true
@@ -364,12 +319,9 @@ class PaneController: NSObject {
                 missing = 0
             } else {
                 missing += 1
-                // Closed in Rex: nothing is left to show.
                 if missing >= 2 { shutDown() }
             }
             let next = SessionView.placement(view, block: block)
-            // Rex animates panes into place. Following that animation would
-            // lag it, so step out of the way and come back once it settles.
             if next?.followsLayer(from: placement) != true,
                next?.rect != placement?.rect || next?.floating != placement?.floating || next?.gapOffset != placement?.gapOffset {
                 settleUntil = Date().addingTimeInterval(0.28)
@@ -384,8 +336,6 @@ class PaneController: NSObject {
     func pickRexWindow(_ windows: [RexWindow] = WindowServer.rexWindows(WindowServer.list())) -> RexWindow? {
         if let current = rex, let same = windows.first(where: { $0.number == current.number }) { return same }
         guard let front = windows.first else { return nil }
-        // A palette can be the first normal-level Rex window when Leaf opens.
-        // Attach to the workspace behind it so the palette still blocks us.
         return windows.first { $0.pid == front.pid && $0.bounds != front.bounds && $0.bounds.contains(front.bounds) }
             ?? front
     }
@@ -402,8 +352,6 @@ class PaneController: NSObject {
 
     func follow() {
         ticks &+= 1
-        // Rex's window only moves while Rex (or this pane) is in front;
-        // otherwise a few checks a second are enough.
         let watching = NSApp.isActive || rexIsActive
         if !watching && ticks % 10 != 0 { return }
         if !watching || ticks % 3 == 1 {
@@ -423,8 +371,6 @@ class PaneController: NSObject {
         guard let target = rex, let bounds,
               let primary = primaryScreenHeight,
               let body = chrome.body(placement, in: bounds) else { hide(); return }
-        // Rex's palette and dialogs are windows of their own over the pane;
-        // they must stay on top and keep the keyboard, so give way to them.
         if !shown || !watching || ticks % 3 == 0 || ticks % 10 == 0 {
             let windows = WindowServer.list()
             coveredByRex = rexOverlay(covering: body, of: target, windows: windows)
@@ -452,7 +398,6 @@ class PaneController: NSObject {
     }
 
     func syncPresentation(above target: RexWindow) {
-        // AppKit can order a transient window out without changing Leaf's state.
         let onScreen = shown && CGWindowID(exactly: window.windowNumber)
             .flatMap { windowBounds(of: $0) } != nil
         let previousLevel = window.level
@@ -485,13 +430,9 @@ class PaneController: NSObject {
         }
     }
 
-    /// Whether another window of Rex's, in front of its main window, overlaps
-    /// `body` (screen points, top-left origin). For keyboard focus, any
-    /// window in front of Rex can be taking input, even outside the pane.
     func rexOverlay(covering body: CGRect?, of rex: RexWindow, windows: [[String: Any]] = WindowServer.list()) -> Bool {
         for item in windows {
             guard let number = item[kCGWindowNumber as String] as? CGWindowID else { continue }
-            // The list runs front to back: past Rex's window, nothing covers it.
             if number == rex.number { return false }
             guard item[kCGWindowOwnerPID as String] as? pid_t == rex.pid,
                   let layer = item[kCGWindowLayer as String] as? Int,
@@ -504,12 +445,10 @@ class PaneController: NSObject {
         return false
     }
 
-    /// Whether only this helper's windows lie between this window and Rex's.
     func directlyAbove(_ rexNumber: CGWindowID) -> Bool {
         let mine = CGWindowID(window.windowNumber)
         let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], rexNumber) as? [[String: Any]] ?? []
         let ownName = ProcessInfo.processInfo.processName
-        // `above` runs front to back; walk back from the window right above Rex.
         for item in above.reversed() {
             guard let number = item[kCGWindowNumber as String] as? CGWindowID else { continue }
             if number == mine { return true }
@@ -520,7 +459,6 @@ class PaneController: NSObject {
         return false
     }
 
-    /// Stops the `rex events` watcher, then exits: every way out goes here.
     func shutDown() -> Never {
         willShutDown()
         events?.terminationHandler = nil
@@ -540,7 +478,6 @@ class PaneController: NSObject {
         hide()
     }
 
-    // MARK: Focus
 
     var rexIsActive: Bool {
         guard let pid = rex?.pid else { return false }
@@ -550,13 +487,10 @@ class PaneController: NSObject {
     func syncFocus() {
         let focused = placement?.focused ?? false
         defer { wasFocusedInRex = focused }
-        // A focus request kept for when the pane shows again is stale once
-        // another block has focus.
         if !focused { focusWhenShown = false }
         if focused && !wasFocusedInRex {
             focusWhenShown = true
         } else if !focused && wasFocusedInRex && NSApp.isActive {
-            // Rex moved focus to another pane, by a forwarded key or its API.
             activateRex()
         }
     }
@@ -565,8 +499,6 @@ class PaneController: NSObject {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
         if app.processIdentifier != rex?.pid && app.processIdentifier != getpid() { updateLevel(for: app.processIdentifier) }
         guard app.processIdentifier == rex?.pid else { return }
-        // Rex may have activated to open a palette or switch tabs. Leave the
-        // keyboard with Rex until it actually focuses this block again.
         focusWhenShown = false
         guard displaysSession else { hide(); return }
         refresh()
@@ -586,23 +518,18 @@ class PaneController: NSObject {
         NSRunningApplication(processIdentifier: pid)?.activate()
     }
 
-    /// Clicking into this window makes its block Rex's focused one.
     func windowBecameKey() {
         guard placement?.focused == false, displaysSession else { return }
         let session = session, block = block
         Rex.background { _ = Rex.call("session.focus_block", ["session_id": session, "block_id": block]) }
     }
 
-    // MARK: Rex shortcuts
 
-    /// When `handleRexKey` last looked for a Rex app to perform bindings, in
-    /// seconds of system uptime (which a clock change doesn't move).
     var bindingsRetriedAt: TimeInterval?
 
     func loadBindings() {
         let session = session, reserved = reservedKeys
         Rex.background {
-            // Nil when the keymap couldn't be read, unlike an empty keymap.
             var parsed: [Binding]?
             if let data = Rex.run(["keymap", "--json"]),
                let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
@@ -611,8 +538,6 @@ class PaneController: NSObject {
                 for item in object["bindings"] as? [[String: Any]] ?? [] {
                     guard let action = item["action"] as? String, action != "pane.send_key",
                           let keys = item["keys"] as? [String] else { continue }
-                    // A key mode's bindings apply only while Rex is in that mode,
-                    // which this window can't see; outside it the key is the pane's.
                     if let mode = item["mode"] as? String, !mode.isEmpty { continue }
                     let chords = keys.compactMap(Chord.init)
                     guard !chords.isEmpty, chords.count == keys.count,
@@ -626,7 +551,6 @@ class PaneController: NSObject {
                 client = (apps.first { ($0["session_ids"] as? [String] ?? []).contains(session) } ?? apps.first)?["client_id"] as? String
             }
             DispatchQueue.main.async {
-                // A failed read keeps what an earlier one found.
                 if let parsed { self.bindings = parsed }
                 self.keymapFailed = parsed == nil
                 self.appClient = client
@@ -634,13 +558,8 @@ class PaneController: NSObject {
         }
     }
 
-    /// Handles a key that Rex binds; false lets the page and menus have it.
     func handleRexKey(_ event: NSEvent) -> Bool {
         guard let chord = Chord(event) else { return false }
-        // No Rex app was connected when the bindings loaded, so nothing could
-        // perform them, or the keymap couldn't be read: look again, at most
-        // every few seconds (each look runs rex twice). Bindings an earlier
-        // load found still work meanwhile.
         if appClient == nil || keymapFailed {
             let now = ProcessInfo.processInfo.systemUptime
             if bindingsRetriedAt.map({ now - $0 > 3 }) ?? true {
@@ -648,14 +567,10 @@ class PaneController: NSObject {
                 loadBindings()
             }
         }
-        // Nothing to perform them with, or none: the key is the pane's.
         guard appClient != nil, !bindings.isEmpty else {
             pendingPrefix = []
             return false
         }
-        // Typing in a text field (the simulator's Ask card): a plain key is
-        // text even when Rex binds it, and a binding begun outside the
-        // field is dropped. Shortcuts with cmd or ctrl still reach Rex.
         if (window.firstResponder as? NSTextView)?.isFieldEditor == true, Chord.types(event) {
             pendingPrefix = []
             return false
@@ -680,7 +595,6 @@ class PaneController: NSObject {
         var input: [String: Any] = ["client_id": client, "action": binding.action, "session_id": session,
                                     "block_id": block, "origin": "key"]
         if let args = binding.args, !(args is NSNull) { input["args"] = args }
-        // Actions that open Rex UI need Rex in front to take the typing.
         let staysHere = binding.action.hasPrefix("pane.resize") || binding.action == "pane.zoom"
         if !staysHere {
             focusWhenShown = false
@@ -690,11 +604,8 @@ class PaneController: NSObject {
     }
 }
 
-// MARK: - App
 
 enum PaneApp {
-    /// The Rex session and block this helper's pane is, from the environment
-    /// Rex sets in a pane; exits with a message naming `what` without them.
     static func rexBlock(for what: String) -> (session: String, block: String) {
         let environment = ProcessInfo.processInfo.environment
         guard let session = environment["REX_SESSION"], !session.isEmpty,
@@ -705,7 +616,6 @@ enum PaneApp {
         return (session, block)
     }
 
-    /// Runs the app with `delegate`, which this call keeps alive: it never returns.
     static func run(_ delegate: NSApplicationDelegate) -> Never {
         signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared

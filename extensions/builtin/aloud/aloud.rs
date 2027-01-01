@@ -1,8 +1,3 @@
-//! Reading a document aloud: the text is cut into passages a sentence or a
-//! paragraph long, each spoken by an online voice a little ahead of time,
-//! and played back in order at any speed, with the word being said known
-//! from moment to moment so the reader can mark it.
-
 use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -11,30 +6,20 @@ use std::thread;
 use crate::edge::{self, EdgeFailed, Voice, Word};
 use crate::tempo::Stretch;
 
-/// Speech comes at 24 kHz mono.
 pub const SAMPLE_RATE: u32 = 24_000;
-/// The speeds `[` and `]` step through.
 pub const SPEEDS: [f32; 10] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
-/// Passages spoken ahead of the one playing, so the next is ready in time.
 const AHEAD: usize = 3;
-/// The first passage after starting is one sentence, so speech starts at
-/// once; the rest run to about this many characters.
 const PASSAGE: usize = 480;
-/// The most a passage holds; the service takes up to 4 KB of text.
 const LONGEST: usize = 1500;
-/// Output samples worked out at a time on the audio thread (about 10 ms).
 const BLOCK: usize = 256;
-/// How far ahead a spoken word is looked for in the text.
 const LOOKAHEAD: usize = 80;
 
-/// A place in a page's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Spot {
     pub page: usize,
     pub offset: usize,
 }
 
-/// The word being spoken: characters `start..end` of a page's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Said {
     pub page: usize,
@@ -42,25 +27,19 @@ pub struct Said {
     pub end: usize,
 }
 
-/// Speech for a passage: samples at [`SAMPLE_RATE`] and the words in it.
 pub struct Speech {
     pub samples: Vec<f32>,
     pub words: Vec<Word>,
 }
 
-/// Turns text into speech in a voice. Called off the main thread.
 pub type Synth = Arc<dyn Fn(&str, &str) -> Result<Speech, EdgeFailed> + Send + Sync>;
 
-/// Where speech goes.
 pub enum Backend {
-    /// Microsoft's online voices, played on the default audio device.
     Edge,
-    /// Speech from `synth`, played nowhere; tests pull samples from the deck.
     #[cfg(test)]
     Silent(Synth),
 }
 
-/// Microsoft's online voices.
 fn edge_synth() -> Synth {
     Arc::new(|text, voice| {
         let spoken = edge::speak(text, voice)?;
@@ -74,7 +53,6 @@ fn edge_synth() -> Synth {
     })
 }
 
-/// The samples of an MP3, mixed down to mono at [`SAMPLE_RATE`].
 fn decode(mp3: &[u8]) -> Option<Vec<f32>> {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::formats::probe::Hint;
@@ -129,8 +107,6 @@ fn decode(mp3: &[u8]) -> Option<Vec<f32>> {
     Some(resample(&samples, rate))
 }
 
-/// Linear resampling to [`SAMPLE_RATE`]; the service already sends that, so
-/// this is only a safeguard.
 fn resample(samples: &[f32], rate: u32) -> Vec<f32> {
     if rate == SAMPLE_RATE || rate == 0 {
         return samples.to_vec();
@@ -148,11 +124,6 @@ fn resample(samples: &[f32], rate: u32) -> Vec<f32> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// Cutting the text.
-
-/// Whether the sentence ends at character `i`: a line break, or `.`, `!`,
-/// `?` or `…` (and any closing quotes or brackets) before a space.
 fn ends_sentence(text: &[char], i: usize) -> bool {
     match text.get(i) {
         Some('\n') => true,
@@ -170,7 +141,6 @@ fn ends_sentence(text: &[char], i: usize) -> bool {
     }
 }
 
-/// Where the sentence holding character `at` ends: just past its last mark.
 pub fn sentence_end(text: &[char], at: usize) -> usize {
     let mut i = at;
     while i < text.len() {
@@ -189,23 +159,18 @@ pub fn sentence_end(text: &[char], at: usize) -> usize {
     text.len()
 }
 
-/// Where the sentence holding character `at` starts.
 pub fn sentence_start(text: &[char], at: usize) -> usize {
     let at = at.min(text.len());
     let mut i = at;
     while i > 0 && !ends_sentence(text, i - 1) {
         i -= 1;
     }
-    // Past closing quotes left over from the sentence before.
     while i < at && text[i].is_whitespace() {
         i += 1;
     }
     i
 }
 
-/// The next passage from `from`: whole sentences, at least `budget`
-/// characters of them unless the page ends first, and never more than
-/// [`LONGEST`]. `None` once only spaces are left.
 pub fn cut(text: &[char], from: usize, budget: usize) -> Option<(usize, usize)> {
     let start = (from..text.len()).find(|&i| !text[i].is_whitespace())?;
     let mut end = start;
@@ -222,13 +187,10 @@ pub fn cut(text: &[char], from: usize, budget: usize) -> Option<(usize, usize)> 
     Some((start, end))
 }
 
-/// Whether there's anything in a passage to say.
 fn sayable(text: &[char]) -> bool {
     text.iter().any(|c| c.is_alphanumeric())
 }
 
-/// Each spoken word's sample and characters in `text`, found in order.
-/// Words that can't be found are left out.
 fn align(text: &[char], words: &[Word]) -> Vec<(usize, usize, usize)> {
     let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
     let mut cursor = 0;
@@ -253,9 +215,6 @@ fn align(text: &[char], words: &[Word]) -> Vec<(usize, usize, usize)> {
     timed
 }
 
-/// Voices matching what's typed, best first: every word typed must start a
-/// word of the voice's name, language, locale or gender, or be spelled out
-/// in order in its name.
 pub fn rank<'a>(voices: &'a [Voice], typed: &str) -> Vec<&'a Voice> {
     let terms: Vec<String> = typed.split_whitespace().map(str::to_lowercase).collect();
     let subsequence = |hay: &str, term: &str| {
@@ -294,7 +253,6 @@ pub fn rank<'a>(voices: &'a [Voice], typed: &str) -> Vec<&'a Voice> {
     scored.into_iter().map(|(_, voice)| voice).collect()
 }
 
-/// The next speed up or down from `speed`.
 pub fn step_speed(speed: f32, faster: bool) -> f32 {
     if faster {
         SPEEDS.into_iter().find(|&s| s > speed + 0.01)
@@ -304,29 +262,22 @@ pub fn step_speed(speed: f32, faster: bool) -> f32 {
     .unwrap_or(speed)
 }
 
-/// `1.5×`, `2×`.
 pub fn speed_label(speed: f32) -> String {
     let text = format!("{speed:.2}");
     format!("{}×", text.trim_end_matches('0').trim_end_matches('.'))
 }
-
-// ---------------------------------------------------------------------------
-// Playing.
 
 struct Clip {
     serial: u64,
     samples: Vec<f32>,
 }
 
-/// What the audio thread plays, shared with the reader.
 struct Deck {
     clips: VecDeque<Clip>,
     stretch: Stretch,
     speed: f32,
     paused: bool,
-    /// The clip playing and the sample of it being heard.
     at: Option<(u64, usize)>,
-    /// The last clip played to its end.
     done: Option<u64>,
 }
 
@@ -350,7 +301,6 @@ impl Deck {
         self.paused = false;
     }
 
-    /// Fills `block` with what's heard next: silence when paused or waiting.
     fn play(&mut self, block: &mut [f32]) {
         let Deck {
             clips,
@@ -386,7 +336,6 @@ impl Deck {
     }
 }
 
-/// The audio thread's end of the deck: an endless stream of samples.
 struct Playhead {
     deck: Arc<Mutex<Deck>>,
     block: Vec<f32>,
@@ -435,11 +384,6 @@ impl rodio::Source for Playhead {
     }
 }
 
-/// Opens an audio output, trying what's most likely to work first. Bluetooth
-/// headphones on macOS refuse the fixed 50 ms buffer rodio asks for, so the
-/// device's own buffer size comes first, then each config the device lists,
-/// then the other output devices. Stream errors are dropped rather than
-/// printed over the reader.
 pub(crate) fn open_device() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
     use rodio::cpal::traits::{DeviceTrait, HostTrait};
     use rodio::{DeviceSinkBuilder, cpal};
@@ -467,20 +411,13 @@ pub(crate) fn open_device() -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkE
     })
 }
 
-// ---------------------------------------------------------------------------
-// The narrator.
-
 enum Stage {
-    /// Being spoken by the service.
     Asked,
-    /// Spoken, waiting for the passages before it to be.
     Ready {
         samples: Vec<f32>,
         timed: Vec<(usize, usize, usize)>,
     },
-    /// On the deck. Each word: its sample and characters.
     Queued(Vec<(usize, usize, usize)>),
-    /// Nothing came back to say; passed over.
     Skipped,
 }
 
@@ -488,7 +425,6 @@ struct Passage {
     serial: u64,
     page: usize,
     start: usize,
-    /// The passage's characters, from `start` on the page.
     text: Vec<char>,
     stage: Stage,
 }
@@ -496,23 +432,18 @@ struct Passage {
 struct Session {
     paused: bool,
     passages: VecDeque<Passage>,
-    /// Where the next passage starts; `None` past the end of the document.
     next: Option<Spot>,
-    /// Whether a passage has been cut yet; the first is kept short.
     started: bool,
     said: Option<Said>,
 }
 
-/// A passage cut from the text, or why there isn't one.
 pub enum Cut {
     Passage {
         page: usize,
         start: usize,
         text: Vec<char>,
     },
-    /// The page has nothing more to say.
     PageDone,
-    /// The document ended.
     End,
 }
 
@@ -522,19 +453,15 @@ struct Synthesized {
     result: Result<Speech, EdgeFailed>,
 }
 
-/// The full voice list: asked for once, when the picker first opens.
 enum Listing {
     NotAsked,
     Fetching(mpsc::Receiver<Result<Vec<Voice>, EdgeFailed>>),
-    /// Arrived, or failed and left at the built-in few.
     Asked,
 }
 
-/// What the narrator is doing, for the footer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Idle,
-    /// Waiting on the first speech.
     Loading,
     Speaking,
     Paused,
@@ -542,7 +469,6 @@ pub enum Status {
 
 pub struct Narrator {
     synth: Synth,
-    /// Whether to play on the audio device.
     audible: bool,
     deck: Arc<Mutex<Deck>>,
     output: Option<rodio::MixerDeviceSink>,
@@ -552,13 +478,10 @@ pub struct Narrator {
     listing: Listing,
     results_tx: mpsc::Sender<Synthesized>,
     results_rx: mpsc::Receiver<Synthesized>,
-    /// Bumped at each start and stop, so speech asked for before is dropped.
     generation: u64,
     next_serial: u64,
     session: Option<Session>,
-    /// Where reading stopped, to pick up from.
     resume: Option<Spot>,
-    /// Something to tell the reader, once.
     notice: Option<String>,
 }
 
@@ -597,7 +520,6 @@ impl Narrator {
         &self.voice
     }
 
-    /// The voice's short name, e.g. "Emma".
     pub fn voice_label(&self) -> String {
         self.voices
             .iter()
@@ -623,7 +545,6 @@ impl Narrator {
         self.session.is_some()
     }
 
-    /// Makes the voice list be on its way; the test sends it when it likes.
     #[cfg(test)]
     pub fn fetching_voices(&mut self) -> mpsc::Sender<Result<Vec<Voice>, EdgeFailed>> {
         let (tx, rx) = mpsc::channel();
@@ -631,7 +552,6 @@ impl Narrator {
         tx
     }
 
-    /// Plays `seconds` of output into nowhere, as the audio device would.
     #[cfg(test)]
     pub fn play_for(&self, seconds: f32) {
         let mut head = Playhead::new(self.deck.clone());
@@ -640,13 +560,10 @@ impl Narrator {
         }
     }
 
-    /// Whether anything is on its way: speech, or the voice list.
     pub fn busy(&self) -> bool {
         self.session.is_some() || matches!(self.listing, Listing::Fetching(_))
     }
 
-    /// Jumps to the word at or after `to` if its speech is already on the
-    /// deck, so skipping within what's been spoken ahead is instant.
     pub fn seek(&mut self, to: Spot) -> bool {
         let Some(session) = &mut self.session else {
             return false;
@@ -682,12 +599,10 @@ impl Narrator {
         true
     }
 
-    /// The word being said.
     pub fn said(&self) -> Option<Said> {
         self.session.as_ref()?.said
     }
 
-    /// Where reading stopped last.
     pub fn resume(&self) -> Option<Spot> {
         self.resume
     }
@@ -702,7 +617,6 @@ impl Narrator {
         }
     }
 
-    /// Opens the audio device if it isn't open. False, with a notice, if it can't be.
     fn open_output(&mut self) -> bool {
         if !self.audible || self.output.is_some() {
             return true;
@@ -723,7 +637,6 @@ impl Narrator {
         }
     }
 
-    /// Starts reading from `from`, dropping whatever was being read.
     pub fn start(&mut self, from: Spot) {
         if !self.open_output() {
             return;
@@ -731,7 +644,6 @@ impl Narrator {
         self.generation += 1;
         self.with_deck(Deck::clear);
         self.resume = None;
-        // The voice picker is likely next; have the list there when it opens.
         if matches!(self.listing, Listing::NotAsked) {
             self.prepare_voices();
         }
@@ -744,7 +656,6 @@ impl Narrator {
         });
     }
 
-    /// Pauses, or carries on.
     pub fn toggle(&mut self) {
         let Some(session) = &mut self.session else {
             return;
@@ -754,7 +665,6 @@ impl Narrator {
         self.with_deck(|deck| deck.paused = paused);
     }
 
-    /// Where the reader is: the word being said, or else the passage coming up.
     pub fn here(&self) -> Option<Spot> {
         let session = self.session.as_ref()?;
         session
@@ -772,7 +682,6 @@ impl Narrator {
             .or(session.next)
     }
 
-    /// Whether an already prepared passage would use obsolete page text.
     pub fn has_pending_passage(&self, on_page: impl Fn(usize) -> bool) -> bool {
         self.session.as_ref().is_some_and(|session| {
             session.passages.iter().any(|passage| on_page(passage.page))
@@ -780,17 +689,14 @@ impl Narrator {
         })
     }
 
-    /// Stops reading, remembering where.
     pub fn stop(&mut self) {
         self.resume = self.here().or(self.resume);
         self.session = None;
         self.generation += 1;
         self.with_deck(Deck::clear);
-        // Let go of the device, so the system isn't kept awake by silence.
         self.output = None;
     }
 
-    /// Discards offsets into a layout that has been replaced.
     pub fn reset_position(&mut self) {
         if self.active() {
             self.stop();
@@ -803,7 +709,6 @@ impl Narrator {
         self.with_deck(|deck| deck.speed = speed);
     }
 
-    /// Reads in `voice` from now on, going back to the start of the word being said.
     pub fn set_voice(&mut self, voice: String) {
         self.voice = voice;
         if let Some(here) = self.here() {
@@ -815,8 +720,6 @@ impl Narrator {
         }
     }
 
-    /// Gets ready for a voice to be picked: fetches the full voice list
-    /// (once) and opens a connection, so the voice picked starts at once.
     pub fn prepare_voices(&mut self) {
         if !self.audible {
             return;
@@ -831,8 +734,6 @@ impl Narrator {
         edge::warm_up();
     }
 
-    /// Every voice there is, or `None` while the list is on its way. If
-    /// the list couldn't be fetched, the built-in few.
     pub fn voices(&self) -> Option<&[Voice]> {
         match self.listing {
             Listing::Fetching(_) => None,
@@ -840,8 +741,6 @@ impl Narrator {
         }
     }
 
-    /// Where the next passage should be cut from, and about how long it
-    /// should be, while more are wanted ahead of the one playing.
     pub fn wants(&self) -> Option<(Spot, usize)> {
         let session = self.session.as_ref()?;
         if session.passages.len() >= AHEAD {
@@ -851,7 +750,6 @@ impl Narrator {
         Some((session.next?, budget))
     }
 
-    /// Takes the passage cut where [`Narrator::wants`] said.
     pub fn give(&mut self, cut: Cut) {
         let Some(session) = &mut self.session else {
             return;
@@ -905,9 +803,6 @@ impl Narrator {
         }
     }
 
-    /// Takes in speech that's come back, hands it to the deck in order, and
-    /// follows the playing. True when the word being said, or what the
-    /// narrator is doing, changed.
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
         if let Listing::Fetching(rx) = &self.listing
@@ -916,7 +811,6 @@ impl Narrator {
             self.listing = Listing::Asked;
             match fetched {
                 Ok(mut voices) if !voices.is_empty() => {
-                    // English first, then by language and name.
                     voices.sort_by(|a, b| {
                         (!a.locale.starts_with("en"), &a.language, &a.name).cmp(&(
                             !b.locale.starts_with("en"),
@@ -972,7 +866,6 @@ impl Narrator {
             return changed;
         };
 
-        // Speech goes on the deck in reading order.
         let mut ready = Vec::new();
         for passage in session.passages.iter_mut() {
             match std::mem::replace(&mut passage.stage, Stage::Skipped) {
@@ -998,7 +891,6 @@ impl Narrator {
             Err(_) => (None, None),
         };
 
-        // Passages played through, or passed over, are finished with.
         while let Some(front) = session.passages.front() {
             let finished = match front.stage {
                 Stage::Skipped => true,
@@ -1042,7 +934,6 @@ impl Narrator {
     }
 }
 
-/// A second of speech per word, each word said at the top of its second.
 #[cfg(test)]
 pub fn fake_synth() -> Synth {
     Arc::new(|text: &str, _voice: &str| {
@@ -1137,11 +1028,9 @@ mod tests {
         assert_eq!(names("kingdom male"), vec!["Ryan"]);
         assert_eq!(names("").len(), voices.len());
         assert!(names("zzz").is_empty());
-        // "aus" is in "Australia"; "nat" starts Natasha's name, so she leads.
         assert_eq!(names("aus nat")[0], "Natasha");
     }
 
-    /// Talks to Microsoft's service: `cargo test -- --ignored edge_speaks`.
     #[test]
     #[ignore]
     fn edge_speaks_with_word_times() {
@@ -1157,7 +1046,6 @@ mod tests {
         assert!(!edge::voices().unwrap().is_empty());
     }
 
-    /// Opens the default audio device and plays silence into it.
     #[test]
     #[ignore]
     fn the_audio_device_opens() {
@@ -1202,7 +1090,6 @@ mod tests {
             if narrator.said().is_some() {
                 return;
             }
-            // The audio thread plays on all the while, a block at a time.
             pull(narrator, 1.0 / SAMPLE_RATE as f32);
             thread::sleep(std::time::Duration::from_millis(2));
         }

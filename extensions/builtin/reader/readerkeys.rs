@@ -1,13 +1,7 @@
-//! What the reader does from a key, and the keys it does it from until
-//! `[keys.reader]`, `[keys.ink]` and `[keys.bookmarks]` in `config.toml` say
-//! otherwise.
-
 use crate::hue::Hue;
 use crate::keymap::actions;
 
 actions! {
-    /// `next_match` comes before `next_page`: `n` finds the next match while
-    /// a search has one on the page, and turns the page otherwise.
     pub enum ReaderAction in "reader", "Reading a document" {
         Help = "help" ["?", "/"] "list the keys",
         Guide = "guide" ["!"] "how to highlight and draw",
@@ -67,7 +61,6 @@ actions! {
 }
 
 impl ReaderAction {
-    /// The color a `color_N` action picks.
     pub fn hue(self) -> Option<Hue> {
         let n = match self {
             ReaderAction::Color1 => 0,
@@ -83,7 +76,6 @@ impl ReaderAction {
 }
 
 actions! {
-    /// With the move tool, while a stroke is picked.
     pub enum InkAction in "ink", "The move tool, with a stroke picked" {
         Left = "left" ["h", "left"] "move it left",
         Right = "right" ["l", "right"] "move it right",

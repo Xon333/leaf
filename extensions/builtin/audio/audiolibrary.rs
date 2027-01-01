@@ -1,8 +1,3 @@
-//! The audio player's library: the tracks `leaf play` saved in the cache
-//! (`online::library`), listed in a sidebar beside the player. The
-//! selection moves with keys or the mouse, and the player plays the
-//! selected track in place of the one playing.
-
 use std::path::Path;
 
 use ratatui::buffer::Buffer;
@@ -14,21 +9,16 @@ use crate::audio::clock;
 use crate::audioview::fit;
 use crate::online::{self, Kept};
 
-/// Rows each track takes: its title, then its artist and length.
 const ROWS: u16 = 2;
-/// Rows above the list: the heading and a gap.
 const HEAD: u16 = 2;
 
 pub struct Library {
     tracks: Vec<Kept>,
     selected: usize,
-    /// The first track shown, kept so the selection stays in view.
     top: usize,
-    /// Where the list was drawn last, for the mouse.
     list: Option<Rect>,
 }
 
-/// The styles the sidebar draws in, from the player's palette.
 pub struct Ink {
     pub text: Style,
     pub dim: Style,
@@ -37,7 +27,6 @@ pub struct Ink {
 }
 
 impl Library {
-    /// The saved tracks, with `playing` selected when it's one of them.
     pub fn open(playing: Option<&Path>) -> Library {
         Library::of(online::library(), playing)
     }
@@ -58,7 +47,6 @@ impl Library {
         self.tracks.get(self.selected)
     }
 
-    /// Moves the selection by `by` tracks, stopping at either end.
     pub fn move_by(&mut self, by: isize) {
         let last = self.tracks.len().saturating_sub(1);
         self.selected = self.selected.saturating_add_signed(by).min(last);
@@ -72,14 +60,12 @@ impl Library {
         self.selected = self.tracks.len().saturating_sub(1);
     }
 
-    /// Whether the list was drawn over this cell.
     pub fn contains(&self, column: u16, row: u16) -> bool {
         self.list.is_some_and(|list| {
             (list.x..list.right()).contains(&column) && (list.y..list.bottom()).contains(&row)
         })
     }
 
-    /// Selects the track drawn at `row` (a screen row), when there is one.
     pub fn select_at(&mut self, column: u16, row: u16) -> Option<&Kept> {
         let list = self.list.filter(|_| self.contains(column, row))?;
         let index = self.top + usize::from((row - list.y) / ROWS);
@@ -89,8 +75,6 @@ impl Library {
         })
     }
 
-    /// Draws the sidebar into `area`, its right column a divider; `playing`
-    /// marks the track playing now, and `footer` names the keys.
     pub fn draw(
         &mut self,
         area: Rect,
@@ -160,8 +144,6 @@ impl Library {
     }
 }
 
-/// The first of `shown` tracks to draw so `selected` is in view, moving
-/// `top` as little as it can.
 fn scrolled(top: usize, selected: usize, shown: usize) -> usize {
     if selected < top {
         selected

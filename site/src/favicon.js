@@ -1,10 +1,3 @@
-// GET /api/favicon?domain=acme.com: a company sponsor's icon, served from
-// leaf.dipxsy.app so visitors' browsers never contact the company's site or a
-// third-party icon service. The worker reads the site's <link rel="icon"> and
-// apple-touch-icon tags, tries the largest first, then /favicon.ico, and keeps
-// the answer in the Cloudflare cache. A miss is a 404, and the page shows the
-// company's initial instead.
-
 import { isDomain } from "./company.js";
 
 const FOUND_S = 7 * 24 * 60 * 60;
@@ -13,7 +6,6 @@ const MAX_BYTES = 256 * 1024;
 const TIMEOUT_MS = 4000;
 const AGENT = "leaf-site-favicon/1 (+https://leaf.dipxsy.app)";
 
-/** The image types served, by what the site says or what the path ends in. */
 const TYPES = {
   "image/png": "image/png",
   "image/jpeg": "image/jpeg",
@@ -28,14 +20,11 @@ const BY_EXT = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "
 const typeOf = (res, url) => {
   const said = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
   if (TYPES[said]) return TYPES[said];
-  // A missing icon often comes back as the site's HTML page with a 200.
   if (said.startsWith("text/html")) return null;
-  // Some servers send icons as octet-stream or text/plain; trust the extension then.
   const ext = new URL(url).pathname.split(".").pop()?.toLowerCase() ?? "";
   return BY_EXT[ext] ?? null;
 };
 
-/** The body, or null when it's bigger than MAX_BYTES. */
 const readCapped = async (res) => {
   if (Number(res.headers.get("content-length") ?? 0) > MAX_BYTES) return null;
   const reader = res.body?.getReader();
@@ -64,7 +53,6 @@ const readCapped = async (res) => {
 const get = (url) =>
   fetch(url, { headers: { "user-agent": AGENT }, redirect: "follow", signal: AbortSignal.timeout(TIMEOUT_MS) });
 
-/** Icon URLs from the homepage's <link> tags, largest first. SVG counts as largest. */
 const iconLinks = async (domain) => {
   const found = [];
   let page;
@@ -122,7 +110,6 @@ export const favicon = async (request, ctx) => {
   const domain = (new URL(request.url).searchParams.get("domain") ?? "").toLowerCase();
   if (!isDomain(domain)) return new Response("Pass ?domain= as a hostname such as acme.com.\n", { status: 400 });
 
-  // One cache entry per domain, whatever else is in the query.
   const key = new Request(new URL(`/api/favicon?domain=${domain}`, request.url));
   const cache = caches.default;
   const hit = await cache.match(key);
@@ -137,7 +124,6 @@ export const favicon = async (request, ctx) => {
         headers: {
           "content-type": icon.type,
           "cache-control": `public, max-age=${FOUND_S}`,
-          // An SVG opened directly must not run script on this origin.
           "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
           "x-content-type-options": "nosniff",
         },

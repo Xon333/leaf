@@ -1,15 +1,3 @@
-//! `leaf design`: the design canvas pane and the commands around it.
-//!
-//! The canvas is a page of leaf's own (`src/design/canvas.html`) shown by the
-//! WebKit helper in design mode, drawn into the pane by `browserview`. The
-//! page asks this process for the design and gets the `.leaf` file's source
-//! back. A request waits until the file changes, so an agent's edits show as
-//! soon as they're written. Comments the person writes come back here to be
-//! kept (`designnotes`) and, on `S`, sent to the agent in one message.
-//!
-//! Run by an agent (no terminal), `leaf design` opens the pane beside it and
-//! returns at once, or says the design is already open there.
-
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -24,9 +12,7 @@ use crate::designnotes::{self, Comment, Notes};
 
 const CANVAS: &str = include_str!("../../../src/design/canvas.html");
 
-/// How long a request for changes waits before answering that nothing changed.
 const WAIT: Duration = Duration::from_secs(25);
-/// How often the file is looked at while waiting.
 const LOOK: Duration = Duration::from_millis(100);
 
 pub const USAGE: &str = "Usage: leaf design <file.leaf>              open the design canvas
@@ -45,7 +31,6 @@ comment on it and S to send every comment to your agent.
 Run by an agent inside Rex, tmux or Herdr, `leaf design <file>` opens beside
 the agent and returns at once. Comments arrive as the agent's next message.";
 
-/// `leaf design`.
 pub fn command(args: &[String]) -> ExitCode {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{USAGE}");
@@ -83,7 +68,6 @@ fn one_file(args: &[String], usage: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// `leaf design new <file> [--title <name>]`.
 fn new(args: &[String]) -> Result<ExitCode, String> {
     let usage = "leaf design new <file.leaf> [--title <name>]";
     let mut file = None;
@@ -116,7 +100,6 @@ fn new(args: &[String]) -> Result<ExitCode, String> {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("couldn't create {} ({e})", dir.display()))?;
     }
-    // Only a new file: a design written there meanwhile stays as it is.
     let mut out = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -136,7 +119,6 @@ fn new(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// "landing-page.leaf" reads as "Landing page".
 fn title_from(file: &Path) -> String {
     let stem = file
         .file_stem()
@@ -149,7 +131,6 @@ fn title_from(file: &Path) -> String {
     }
 }
 
-/// `leaf design check <file>`.
 fn check(args: &[String]) -> Result<ExitCode, String> {
     let file = one_file(args, "leaf design check <file.leaf>")?;
     let design = Design::read(&file).map_err(|e| e.to_string())?;
@@ -160,14 +141,12 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `leaf design tree <file> [artboard]`.
 fn tree(args: &[String]) -> Result<ExitCode, String> {
     let (file, only) = match args {
         [file] => (PathBuf::from(file), None),
         [file, id] => (PathBuf::from(file), Some(id.as_str())),
         _ => return Err("usage: leaf design tree <file.leaf> [artboard]".into()),
     };
-    // One read, so the artboards and their layers come from the same save.
     let source = std::fs::read_to_string(&file)
         .map_err(|e| format!("couldn't read {} ({e})", file.display()))?;
     let design = Design::parse(&source, &file.display().to_string()).map_err(|e| e.to_string())?;
@@ -205,7 +184,6 @@ fn tree(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `leaf design comments <file> [--json]`.
 fn comments(args: &[String]) -> Result<ExitCode, String> {
     let json = args.iter().any(|a| a == "--json");
     let rest: Vec<String> = args.iter().filter(|a| *a != "--json").cloned().collect();
@@ -236,16 +214,12 @@ fn comments(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// What `leaf design shot` saves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shot {
-    /// One artboard at its own size.
     Artboard(String),
-    /// The whole canvas with its panels, as the pane shows it.
     Canvas,
 }
 
-/// `leaf design shot <file> [artboard | --canvas] [-o out.png] [--light | --dark]`.
 fn shot(args: &[String]) -> Result<ExitCode, String> {
     let usage =
         "usage: leaf design shot <file.leaf> [artboard | --canvas] [-o out.png] [--light | --dark]";
@@ -360,8 +334,6 @@ fn shot(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Whether `target` names the file at `design`, through any alias. A target
-/// that doesn't exist yet is compared by its folder and name.
 fn same_file(design: &Path, target: &Path) -> bool {
     let resolved = std::fs::canonicalize(target).ok().or_else(|| {
         let folder = match target.parent() {
@@ -378,7 +350,6 @@ fn same_file(design: &Path, target: &Path) -> bool {
     resolved.is_some_and(|t| t == design)
 }
 
-/// `landing.leaf` and artboard `hero` save beside it as `landing-hero.png`.
 fn default_shot_path(design: &Path, shot: &Shot) -> PathBuf {
     let stem = design
         .file_stem()
@@ -391,7 +362,6 @@ fn default_shot_path(design: &Path, shot: &Shot) -> PathBuf {
     design.with_file_name(format!("{stem}-{suffix}.png"))
 }
 
-/// The canvas page with the design built in, for the picture helper.
 fn shot_page(path: &Path, source: &str, shot: &Shot) -> String {
     let initial = json!({
         "stamp": "shot",
@@ -403,7 +373,6 @@ fn shot_page(path: &Path, source: &str, shot: &Shot) -> String {
         Shot::Artboard(id) => json!({"artboard": id}),
         Shot::Canvas => json!({"artboard": null}),
     };
-    // `</` would end the script early; `<\/` means the same in a string.
     let script = format!(
         "<script>window.__leafDesignInitial = {};\nwindow.__leafDesignShot = {};</script>\n",
         initial.to_string().replace("</", "<\\/"),
@@ -423,7 +392,6 @@ fn absolute(file: &Path) -> String {
         .to_string()
 }
 
-/// `leaf design <file> [--reply-to <pane>]`.
 fn open(args: &[String]) -> Result<ExitCode, String> {
     let mut file = None;
     let mut reply_to = None;
@@ -453,8 +421,6 @@ fn open(args: &[String]) -> Result<ExitCode, String> {
             file.display()
         ));
     }
-    // A broken design still opens: the canvas shows what's wrong and
-    // updates once it's fixed. Only an unreadable file stops here.
     if let Err(error @ design::DesignFailed::Read { .. }) = Design::read(&file) {
         return Err(error.to_string());
     }
@@ -472,7 +438,6 @@ fn open(args: &[String]) -> Result<ExitCode, String> {
     beside(&file, reply_to)
 }
 
-/// Where the pane showing a design writes its pane id while it's open.
 fn pane_file(file: &Path) -> PathBuf {
     let key = absolute(file);
     crate::progress::default_path()
@@ -480,8 +445,6 @@ fn pane_file(file: &Path) -> PathBuf {
         .join(format!("{:016x}.pane", crate::plugin::fnv1a(&key)))
 }
 
-/// Opens the design in a pane beside the agent that ran this, unless a pane
-/// already shows it.
 fn beside(file: &Path, reply_to: Option<String>) -> Result<ExitCode, String> {
     let shown = file.display().to_string();
     let host = crate::host::Host::detect().ok_or_else(|| {
@@ -491,8 +454,6 @@ fn beside(file: &Path, reply_to: Option<String>) -> Result<ExitCode, String> {
     })?;
     if let Ok(pane) = std::fs::read_to_string(pane_file(file)) {
         let pane = pane.trim();
-        // Only a pane known to be open counts: one that couldn't be checked
-        // may be left from a canvas that was killed.
         let open = if pane.is_empty() {
             false
         } else {
@@ -509,9 +470,6 @@ fn beside(file: &Path, reply_to: Option<String>) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
     }
-    // The canvas draws with Kitty graphics, which don't pass through tmux:
-    // a pane opened there would close at once. Rex and Herdr open panes of
-    // their own, outside any tmux the agent runs in.
     if matches!(host, crate::host::Host::Tmux) {
         return Err(format!(
             "the canvas can't open in tmux: it draws with Kitty graphics, which tmux doesn't pass through. Nothing was opened. Ask the person to run `leaf design {shown}` in Rex, Ghostty, kitty or WezTerm outside tmux."
@@ -535,7 +493,6 @@ fn beside(file: &Path, reply_to: Option<String>) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Shows the canvas in this terminal until the person closes it.
 fn run(file: &Path, reply_to: Option<String>) -> Result<(), String> {
     let executable = crate::browser::helper()?;
     let canvas = executable.with_file_name(format!(
@@ -543,8 +500,6 @@ fn run(file: &Path, reply_to: Option<String>) -> Result<(), String> {
         crate::plugin::fnv1a(CANVAS)
     ));
     if !canvas.exists() {
-        // Written whole under another name, then renamed: another canvas
-        // starting now never finds half a page.
         let partial = canvas.with_extension(format!("{}.partial", std::process::id()));
         std::fs::write(&partial, CANVAS)
             .and_then(|()| std::fs::rename(&partial, &canvas))
@@ -557,7 +512,6 @@ fn run(file: &Path, reply_to: Option<String>) -> Result<(), String> {
             })?;
     }
     let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
-    // Before the pane marker: a canvas turned away leaves the open one's.
     let notes = Notes::for_design(&path);
     let _claim = notes.claim().map_err(|e| {
         format!(
@@ -633,29 +587,23 @@ fn run(file: &Path, reply_to: Option<String>) -> Result<(), String> {
     })
 }
 
-/// A request from the canvas page.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Request {
     Design(DesignRequest),
-    /// Which agent a question would go to; the helper asks on start.
     Agent {},
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum DesignRequest {
-    /// The design, once its file differs from `since`.
     Load { since: Option<String> },
-    /// Keep these comments. `page` and `seq` order saves that race on their
-    /// threads.
     Save {
         #[serde(default)]
         page: u64,
         seq: u64,
         comments: Vec<Comment>,
     },
-    /// Keep these comments, then send the unsent ones among them.
     Send {
         #[serde(default)]
         page: u64,
@@ -664,9 +612,6 @@ enum DesignRequest {
     },
 }
 
-/// Which page of the canvas may save, and the newest save kept from it.
-/// Each load of the page (`cmd+r` makes one) is a new page and starts its
-/// saves over, so a save the last page queued can't undo the new one's.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Applied {
     page: u64,
@@ -674,13 +619,11 @@ struct Applied {
 }
 
 impl Applied {
-    /// Whether a save from `page` numbered `seq` comes after what was kept.
     fn admits(self, page: u64, seq: u64) -> bool {
         page == self.page && seq >= self.seq
     }
 }
 
-/// What one open canvas knows. Requests are answered on their own threads.
 struct Session {
     path: PathBuf,
     notes: Notes,
@@ -717,8 +660,6 @@ impl Session {
         }
     }
 
-    /// The design when its file differs from `since`, waiting up to `WAIT`
-    /// for that to happen.
     fn load(&self, since: Option<String>) -> Value {
         let first = since.is_none();
         let started = Instant::now();
@@ -754,12 +695,7 @@ impl Session {
             "problem": problem,
             "warnings": warnings,
         });
-        // Comments and the agent come once. After that the canvas holds the
-        // comments, and a reload of the file must not undo an edit in flight.
         if first {
-            // A new page: from here on only its saves are kept. The comments
-            // it starts from are read under the same lock, so none of the
-            // last page's saves lands between the two.
             let (comments, page) = match self.applied.lock() {
                 Ok(mut applied) => {
                     *applied = Applied {
@@ -789,11 +725,6 @@ impl Session {
         }
     }
 
-    /// Keeps `comments` unless newer ones were kept already.
-    ///
-    /// A comment already stored as sent stays sent while its note is the
-    /// same. A save the page made before a send finished still has those
-    /// comments unsent, and would otherwise undo the send's marks.
     fn keep(&self, page: u64, seq: u64, comments: Vec<Comment>) -> Result<Vec<Comment>, String> {
         let mut applied = self
             .applied
@@ -808,15 +739,11 @@ impl Session {
             .notes
             .save(designnotes::mark_delivered(comments, &sent))
             .map_err(|e| e.to_string())?;
-        // Only a save that's on disk holds back older ones: after a failed
-        // write, an earlier save still waiting may store its comments.
         applied.seq = seq;
         Ok(kept)
     }
 
     fn send(&self, page: u64, seq: u64, comments: Vec<Comment>) -> Value {
-        // Only what this Send carried goes: a comment saved while it was on
-        // its way waits for the next `S`.
         let asked: Vec<(String, String)> = comments
             .iter()
             .filter(|c| !c.sent && !c.note.trim().is_empty())
@@ -826,7 +753,6 @@ impl Session {
             Ok(stored) => stored,
             Err(message) => return json!({"design": {"failed": {"message": message}}}),
         };
-        // As they're stored now: one deleted or edited since isn't sent.
         let comments: Vec<Comment> = stored
             .into_iter()
             .filter(|c| {
@@ -843,9 +769,6 @@ impl Session {
             }}});
         };
         let count = comments.len();
-        // The agent that opened the canvas gets them while its pane is open.
-        // Otherwise they go where the diff view's would: the open agent, or
-        // a new one started beside this pane.
         let delivered = match &self.reply_to {
             Some(pane)
                 if crate::host::Host::for_pane(pane).is_some_and(|host| host.is_open(pane)) =>
@@ -858,8 +781,6 @@ impl Session {
             .into_iter()
             .filter(|c| !c.sent && !c.note.trim().is_empty())
             .collect();
-        // The canvas marks these itself, by id and note, so a comment
-        // written or edited while this one was sending stays as it is.
         let marks: Vec<Value> = delivered_comments
             .iter()
             .map(|c| json!({"id": c.id, "note": c.note}))
@@ -881,8 +802,6 @@ impl Session {
         }
     }
 
-    /// Marks `delivered` sent in the newest stored comments, which may hold
-    /// saves that landed while the message was on its way.
     fn mark_delivered(&self, delivered: &[Comment]) -> Result<(), String> {
         let _applied = self
             .applied
@@ -896,8 +815,6 @@ impl Session {
     }
 }
 
-/// What the file looks like from outside: its size and when it last
-/// changed. `None` when it's gone.
 fn stamp(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta
@@ -915,7 +832,6 @@ mod tests {
     fn session(dir: &Path) -> Session {
         let path = dir.join("d.leaf");
         std::fs::write(&path, design::starter("D")).expect("writes");
-        // The store sits in the test's folder, which the test removes.
         let notes = Notes::at(dir.join("comments.json"));
         Session {
             path,
@@ -1039,7 +955,6 @@ mod tests {
         let first = session
             .keep(0, 1, vec![note("a", "Bigger")])
             .expect("keeps");
-        // B lands while the message with A is on its way.
         session
             .keep(0, 2, vec![note("a", "Bigger"), note("b", "Bluer")])
             .expect("keeps");
@@ -1059,14 +974,12 @@ mod tests {
             .keep(0, 1, vec![note("a", "Bigger")])
             .expect("keeps");
         session.mark_delivered(&first).expect("marks");
-        // The page saved B before the send's reply reached it, so A is unsent here.
         session
             .keep(0, 2, vec![note("a", "Bigger"), note("b", "Bluer")])
             .expect("keeps");
         let stored = session.notes.load().expect("loads");
         let sent: Vec<(&str, bool)> = stored.iter().map(|c| (c.id.as_str(), c.sent)).collect();
         assert_eq!(sent, [("a", true), ("b", false)]);
-        // An edit makes it a new note, to send again.
         session
             .keep(0, 3, vec![note("a", "Smaller"), note("b", "Bluer")])
             .expect("keeps");
@@ -1085,7 +998,6 @@ mod tests {
         session
             .keep(old, 10, vec![note("a", "Bigger")])
             .expect("keeps");
-        // cmd+r: a new page, starting from what's stored.
         let doc = session.load(None);
         let new = doc["design"]["doc"]["page"].as_u64().expect("a page");
         assert_ne!(new, old);
@@ -1093,7 +1005,6 @@ mod tests {
         session
             .keep(new, 1, vec![note("a", "Bigger"), note("b", "Bluer")])
             .expect("keeps");
-        // The old page's save 11 lands late and is refused.
         let kept = session
             .keep(old, 11, vec![note("a", "Smaller")])
             .expect("answers");
@@ -1106,7 +1017,6 @@ mod tests {
     fn a_send_delivers_only_the_comments_it_carried() {
         let dir = temp("carried");
         let session = session(&dir);
-        // B was saved while the Send with A was on its way.
         session
             .keep(0, 2, vec![note("a", "Bigger"), note("b", "Bluer")])
             .expect("keeps");

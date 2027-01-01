@@ -1,14 +1,3 @@
-// Leaf Links: the default app for Markdown while `leaf rex links on` is set
-// (src/links.rs writes its Info.plist). A file cmd-clicked in Rex goes to
-// `leaf rex links open`, which opens it in a Leaf pane beside the focused
-// pane. Any other file goes to the app that was the default before. It's a
-// background-only app, so it never takes focus from Rex, and it quits once
-// the files are handed on.
-//
-// `leaf-links handler` prints the default app for Markdown and
-// `leaf-links set-handler ID` changes it, and `restore-handler` undoes it
-// if Leaf Links is still the default.
-
 import AppKit
 import UniformTypeIdentifiers
 
@@ -55,8 +44,6 @@ enum LeafLinks {
     FileHandle.standardError.write(Data((message + "\n").utf8))
   }
 
-  /// Makes the app `bundleID` the default for Markdown. macOS may ask the
-  /// person to confirm first.
   static func setHandler(_ bundleID: String) -> Bool {
     guard let app = workspace.urlForApplication(withBundleIdentifier: bundleID) else {
       report("no app has the identifier \(bundleID)")
@@ -85,10 +72,7 @@ enum LeafLinks {
 
 final class Delegate: NSObject, NSApplicationDelegate {
   let info = Bundle.main.infoDictionary ?? [:]
-  /// Files are handed on one at a time, off the main thread, since leaf
-  /// waits on Rex.
   let work = DispatchQueue(label: "leaf-links")
-  /// Files not handed on yet. Read and written on the main thread only.
   var pending = 0
   var quit: DispatchWorkItem?
 
@@ -114,8 +98,6 @@ final class Delegate: NSObject, NSApplicationDelegate {
     quitWhenIdle()
   }
 
-  /// Quits a moment after the last file is handed on, so a file macOS sends
-  /// in the meantime is still taken.
   func quitWhenIdle() {
     quit?.cancel()
     guard pending == 0 else { return }
@@ -152,7 +134,6 @@ final class Delegate: NSObject, NSApplicationDelegate {
     return run(leaf, ["rex", "links", "open", session, file.path], report: notice)
   }
 
-  /// Opens `file` in the app that was the default for Markdown before.
   func handOn(_ file: URL) {
     let fallback = info["LeafLinksFallback"] as? String ?? textEditBundleID
     if run("/usr/bin/open", ["-b", fallback, file.path]) { return }

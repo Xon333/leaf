@@ -1,6 +1,3 @@
-//! The board drawn as SVG: hand-drawn strokes, fills, pictures and text,
-//! for terminals that show pictures and for exporting a board.
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -11,18 +8,14 @@ use resvg::{tiny_skia, usvg};
 use crate::board::{Board, Dash, Element, Fill, FillStyle, Frame, LEADING, Pt, Shape};
 use crate::mono::Rgb;
 
-/// The colors the board is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paint {
-    /// What Excalidraw's black ink becomes on this canvas.
     pub ink: Rgb,
     pub paper: Rgb,
-    /// Selection, handles and the caret.
     pub accent: Rgb,
 }
 
 impl Paint {
-    /// Excalidraw's own colors on white, for export.
     pub const LIGHT: Paint = Paint {
         ink: [0x1e, 0x1e, 0x1e],
         paper: [0xff, 0xff, 0xff],
@@ -34,7 +27,6 @@ impl Paint {
     }
 }
 
-/// A color as written in the file.
 pub fn parse_color(css: &str) -> Option<Rgb> {
     let digits = css.trim().strip_prefix('#')?;
     let channel = |at: usize, len: usize| {
@@ -52,15 +44,10 @@ fn luminance([r, g, b]: Rgb) -> f64 {
     (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
 }
 
-/// Whether a color is near enough black to take the canvas ink.
 pub fn is_ink(css: &str) -> bool {
     parse_color(css).is_some_and(|rgb| luminance(rgb) < 0.2)
 }
 
-/// A board color as shown on `paint`'s paper. Near-black ink takes the
-/// canvas ink; on a dark paper every other color has its
-/// lightness turned over, keeping its hue, the way Excalidraw's dark mode
-/// does. `None` for "transparent".
 pub fn shade(css: &str, paint: Paint) -> Option<Rgb> {
     let rgb = parse_color(css)?;
     if is_ink(css) {
@@ -74,7 +61,6 @@ pub fn shade(css: &str, paint: Paint) -> Option<Rgb> {
     let lightness = (max + min) / 2.0;
     let flipped = 0.07 + 0.93 * (1.0 - lightness);
     let scale = |c: f64| {
-        // Keep the hue and saturation by moving every channel around the new lightness.
         let spread = if lightness == 0.0 || lightness == 1.0 {
             0.0
         } else {
@@ -96,7 +82,6 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Fonts by Excalidraw's font number, with fallbacks for what's installed.
 fn family(font: i64) -> &'static str {
     match font {
         2 | 6 => "Helvetica, Arial, Liberation Sans, sans-serif",
@@ -105,7 +90,6 @@ fn family(font: i64) -> &'static str {
     }
 }
 
-/// A small, steady random source, so a shape wobbles the same way each time.
 struct Wobble(u64);
 
 impl Wobble {
@@ -113,7 +97,6 @@ impl Wobble {
         Wobble(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
 
-    /// A number from -1 to 1.
     fn next(&mut self) -> f64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -126,8 +109,6 @@ fn point(out: &mut String, command: char, p: Pt) {
     let _ = write!(out, "{command}{:.2} {:.2} ", p.x, p.y);
 }
 
-/// Path data for `points`, bowed a little at random per segment when
-/// `roughness` is above 0, as a pen held by hand would.
 fn rough_path(points: &[Pt], roughness: f64, wobble: &mut Wobble) -> String {
     let mut out = String::new();
     let Some(&first) = points.first() else {
@@ -157,7 +138,6 @@ fn rough_path(points: &[Pt], roughness: f64, wobble: &mut Wobble) -> String {
     out
 }
 
-/// Path data through `points`, rounded between them.
 fn smooth_path(points: &[Pt]) -> String {
     let mut out = String::new();
     let Some(&first) = points.first() else {
@@ -175,7 +155,6 @@ fn smooth_path(points: &[Pt]) -> String {
     out
 }
 
-/// A rounded rectangle's outline after turning, as Excalidraw rounds them.
 fn rounded(element: &Element) -> Vec<Pt> {
     let f = element.frame();
     let r = (f.width().min(f.height()) * 0.25).min(32.0);
@@ -202,7 +181,6 @@ fn rounded(element: &Element) -> Vec<Pt> {
     points
 }
 
-/// Patterns for hatched fills, one per color and style.
 #[derive(Default)]
 struct Patterns {
     defs: String,
@@ -210,7 +188,6 @@ struct Patterns {
 }
 
 impl Patterns {
-    /// What a fill attribute names: a color, or a hatch pattern in it.
     fn fill(&mut self, fill: &Fill, paint: Paint, stroke: f64) -> Option<String> {
         let color = hex(shade(&fill.color, paint)?);
         if fill.style == FillStyle::Solid {
@@ -242,27 +219,20 @@ impl Patterns {
     }
 }
 
-/// What's drawn over the board while it's being worked on.
 #[derive(Default)]
 pub struct Overlay<'a> {
-    /// Text being written over, left out of the board.
     pub hidden: Option<&'a str>,
-    /// An element being drawn.
     pub preview: Option<&'a Element>,
-    /// Outlines of what's selected, corners clockwise.
     pub selection: Vec<[Pt; 4]>,
-    /// Squares to drag to resize, and the circle to drag to turn.
     pub handles: Vec<Pt>,
     pub turn: Option<Pt>,
     pub marquee: Option<Frame>,
     pub caret: Option<Caret<'a>>,
 }
 
-/// Text being written.
 pub struct Caret<'a> {
     pub at: Pt,
     pub text: &'a str,
-    /// The cursor's line and its column in that line, in characters.
     pub cursor: (usize, usize),
     pub size: f64,
     pub color: &'a str,
@@ -291,7 +261,6 @@ fn element(out: &mut String, board: &Board, e: &Element, paint: Paint, patterns:
     let stroke_attrs = format!(
         r#"fill="none" stroke="{color}" stroke-width="{width:.2}" stroke-linecap="round" stroke-linejoin="round"{dash}"#
     );
-    // Hand-drawn lines go over twice, slightly apart; dashes go once so they line up.
     let passes = if roughness > 0.0 && e.dash == Dash::Solid {
         2
     } else {
@@ -351,7 +320,6 @@ fn element(out: &mut String, board: &Board, e: &Element, paint: Paint, patterns:
         }
         Shape::Other { kind, .. } => labelled_box(out, e, &color, kind, &turn),
         Shape::Draw { .. } => {
-            // Ink is drawn a little heavier than outlines, as Excalidraw does.
             let ink_attrs = format!(
                 r#"fill="none" stroke="{color}" stroke-width="{:.2}" stroke-linecap="round" stroke-linejoin="round"{dash}"#,
                 width * 1.25
@@ -421,8 +389,6 @@ fn smooth_path_or_straight(points: &[Pt], smooth: bool) -> String {
     out
 }
 
-/// A dashed outline and a label in place of something that can't be drawn,
-/// turned with the element by `turn`.
 fn labelled_box(out: &mut String, e: &Element, color: &str, label: &str, turn: &str) {
     let f = e.frame();
     let _ = write!(
@@ -467,9 +433,6 @@ fn text_lines(
     out.push_str("</text>");
 }
 
-/// The part of the board inside `window`, `width` × `height` pixels.
-/// `scale` is pixels per board pixel, for drawing the overlay the same size
-/// at every zoom.
 pub fn svg(
     board: &Board,
     window: Frame,
@@ -546,7 +509,6 @@ pub fn svg(
     {
         let color = shade(color, paint).map_or_else(|| hex(paint.ink), hex);
         text_lines(&mut body, text, at, size, &color, 1, "start", "");
-        // The caret goes where the cursor is, placed by the same measure text is.
         let before: String = text
             .split('\n')
             .nth(row)
@@ -578,8 +540,6 @@ pub fn svg(
     )
 }
 
-/// The whole board in Excalidraw's own colors on white, for saving as a
-/// picture. `None` for an empty board.
 pub fn export(board: &Board, scale: f64) -> Option<String> {
     let window = board.bounds()?.grow(20.0);
     let size = (
@@ -589,9 +549,6 @@ pub fn export(board: &Board, scale: f64) -> Option<String> {
     Some(svg(board, window, size, Paint::LIGHT, &Overlay::default()))
 }
 
-/// Paints an SVG made here. The picture is cut into bands painted at once,
-/// one per core, since a full-screen board is millions of pixels and the
-/// board repaints while the mouse moves.
 pub fn rasterize(svg: &str) -> Option<RgbaImage> {
     let tree = usvg::Tree::from_str(svg, &crate::mermaid::svg_options()).ok()?;
     let size = tree.size().to_int_size();
@@ -633,7 +590,6 @@ mod tests {
         assert_eq!(shade(INK, DARK), Some(DARK.ink));
         assert_eq!(shade("transparent", DARK), None);
         assert_eq!(shade("#e03131", Paint::LIGHT), Some([0xe0, 0x31, 0x31]));
-        // A pale fill turns dark on dark paper, still reddish.
         let [r, g, b] = shade("#ffc9c9", DARK).expect("parses");
         assert!(luminance([r, g, b]) < 0.4, "{r} {g} {b}");
         assert!(r > g && r > b);

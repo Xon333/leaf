@@ -1,6 +1,3 @@
-//! Fetches remote diffs in the patch format used by the reviewer.
-//! Posting line comments is GitHub-only.
-
 use std::fmt::Write as _;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -9,10 +6,8 @@ use crate::comment::{Anchor, Side};
 use crate::diff::Repo;
 use crate::forgejo;
 
-/// A diff larger than this is refused rather than held in memory.
 const MAX_BYTES: u64 = 96 * 1024 * 1024;
 
-/// Whether a command answers `--version`, asked once per run.
 fn installed(command: &str) -> bool {
     Command::new(command)
         .arg("--version")
@@ -24,12 +19,8 @@ fn installed(command: &str) -> bool {
 
 static GH: LazyLock<bool> = LazyLock::new(|| installed("gh"));
 
-/// The GitLab CLI, asked first for a merge request's patch. It carries the
-/// credentials it was signed in with, so a private project needs no token in
-/// leaf's own environment; without it the page answers instead.
 static GLAB: LazyLock<bool> = LazyLock::new(|| installed("glab"));
 
-/// Which forge serves a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forge {
     GitHub,
@@ -38,7 +29,6 @@ pub enum Forge {
 }
 
 impl Forge {
-    /// How the forge is written in a storage key.
     pub fn name(self) -> &'static str {
         match self {
             Forge::GitHub => "github",
@@ -47,7 +37,6 @@ impl Forge {
         }
     }
 
-    /// How the forge writes its own name, for messages and labels.
     pub fn title(self) -> &'static str {
         match self {
             Forge::GitHub => "GitHub",
@@ -56,7 +45,6 @@ impl Forge {
         }
     }
 
-    /// The path segment that names a pull request.
     fn pull_segment(self) -> &'static str {
         match self {
             Forge::GitHub => "pull",
@@ -65,9 +53,6 @@ impl Forge {
         }
     }
 
-    /// The forge a host names, when its name says so: `github.com`, or
-    /// `gitlab.com` and the self-hosted instances that keep `gitlab` in their
-    /// name. [`forge_of`] also asks `GITLAB_HOST`, for the rest.
     pub fn of_host(host: &str) -> Option<Forge> {
         let host = bare_host(host)?;
         if host == "github.com" {
@@ -80,9 +65,6 @@ impl Forge {
     }
 }
 
-/// The forge a host serves: the one its name says, or the GitLab that
-/// `GITLAB_HOST` names. A self-hosted instance on a name of its own is known
-/// this way, and so is the only host its token is offered to.
 pub fn forge_of(host: &str) -> Option<Forge> {
     forge_of_hosts(host, &configured_gitlab_hosts())
 }
@@ -91,8 +73,6 @@ fn forge_of_hosts(host: &str, configured: &[String]) -> Option<Forge> {
     Forge::of_host(host).or_else(|| is_gitlab_host(host, configured).then_some(Forge::GitLab))
 }
 
-/// The GitLab hosts `GITLAB_HOST` names, comma or space separated, each a URL
-/// or a bare host, so that more than one self-hosted instance can be named.
 fn configured_gitlab_hosts() -> Vec<String> {
     std::env::var("GITLAB_HOST")
         .map(|list| parse_hosts(&list))
@@ -103,9 +83,6 @@ fn parse_hosts(list: &str) -> Vec<String> {
     list.split([',', ';', ' ']).filter_map(bare_host).collect()
 }
 
-/// A host on its own: lower case, without a scheme, credentials, a port or a
-/// path. `user:password@host` names `host`, and `gitlab.com@evil.test` names
-/// `evil.test`, which is where the request would actually go.
 fn bare_host(host: &str) -> Option<String> {
     let host = host.trim().to_ascii_lowercase();
     let host = host
@@ -116,9 +93,6 @@ fn bare_host(host: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_owned())
 }
 
-/// The authority a link names, as written and lower case, without credentials
-/// but with the port it listens on: that is where the request goes. The name
-/// without the port is what decides the forge, in [`bare_host`].
 fn authority_with_port(text: &str) -> Option<String> {
     let text = text.trim().to_ascii_lowercase();
     let name = text.split(':').next().unwrap_or("");
@@ -126,12 +100,9 @@ fn authority_with_port(text: &str) -> Option<String> {
     (plain && !name.is_empty()).then_some(text)
 }
 
-/// The host and the path below it, from a remote over any of git's schemes:
-/// `scheme://[user@]host[:port]/path`, or `git@host:path`.
 pub fn host_and_path(url: &str) -> Option<(String, String)> {
     let (authority, path) = match url.split_once("://") {
         Some((_, rest)) => rest.split_once('/')?,
-        // Without a scheme, git writes `git@host:path`.
         None => url.split_once(':')?,
     };
     let host = bare_host(authority)?;
@@ -139,9 +110,6 @@ pub fn host_and_path(url: &str) -> Option<(String, String)> {
     (!path.is_empty()).then(|| (host, path.to_owned()))
 }
 
-/// Whether a host is a GitLab: by its name, or one `GITLAB_HOST` names. A
-/// host that names itself GitHub never is, however `GITLAB_HOST` is written,
-/// so a typo there can't send a GitLab token to GitHub.
 fn is_gitlab_host(host: &str, configured: &[String]) -> bool {
     match Forge::of_host(host) {
         Some(Forge::GitLab) => true,
@@ -207,8 +175,6 @@ pub enum GithubFailed {
     },
 }
 
-/// The repository page a diff comes from. `project` is GitHub's `owner/name`
-/// or GitLab's `group/subgroup/project`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
     Pull {
@@ -226,8 +192,6 @@ pub enum Page {
     },
 }
 
-/// A page that holds a diff, and the forge and host serving it. The host is
-/// carried rather than assumed so that a self-hosted GitLab works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resource {
     pub forge: Forge,
@@ -236,7 +200,6 @@ pub struct Resource {
 }
 
 impl Resource {
-    /// A page of a GitHub repository.
     pub fn github(page: Page) -> Self {
         Resource {
             forge: Forge::GitHub,
@@ -255,19 +218,12 @@ impl Resource {
             .or_else(|| url.strip_prefix("http://"))
             .unwrap_or(url);
         let (authority, rest) = rest.split_once('/')?;
-        // A link that carries credentials names one host and reaches another:
-        // `gitlab.com@evil.test` connects to `evil.test`. It isn't a forge
-        // page link, whatever the part before the `@` says, so it is refused.
         if authority.contains('@') {
             return None;
         }
         let host = authority_with_port(authority)?;
         let rest = rest.split(['?', '#']).next().unwrap_or(rest);
         let rest = rest.strip_suffix('/').unwrap_or(rest);
-        // A host that names its forge decides how the path is read, so a
-        // GitHub ref that happens to contain `/-/` is still a GitHub ref.
-        // Only a host that says nothing needs `/-/` to be told apart. A host
-        // `GITLAB_HOST` names is read the way a host naming itself GitLab is.
         let named = forge_of(&host);
         let page = match named {
             Some(Forge::GitHub) => {
@@ -279,10 +235,6 @@ impl Resource {
             Some(Forge::GitLab) => gitlab_page(rest)?,
             Some(Forge::Forgejo) => return None,
             None => {
-                // Nothing says which forge this is, so `/-/` does: it is the
-                // separator GitLab alone has, and a page to read is all that
-                // is wanted here -- no credential is offered to a host that
-                // hasn't named itself.
                 let (project, tail) = rest.split_once("/-/")?;
                 page_of(Forge::GitLab, clean_project(project)?, tail)?
             }
@@ -294,7 +246,6 @@ impl Resource {
         })
     }
 
-    /// The repository's path within the forge.
     pub fn project(&self) -> &str {
         match &self.page {
             Page::Pull { project, .. }
@@ -307,7 +258,6 @@ impl Resource {
         let project = self.project();
         match &self.page {
             Page::Pull { number, .. } => {
-                // Each forge writes a pull request's number its own way.
                 let sign = match self.forge {
                     Forge::GitHub | Forge::Forgejo => '#',
                     Forge::GitLab => '!',
@@ -329,16 +279,12 @@ impl Resource {
             Page::Compare { base, head, .. } => format!("compare/{base}...{head}"),
         };
         match self.forge {
-            // Unchanged from when GitLab wasn't read, so saved diffs still load.
             Forge::GitHub => format!("{project}/{page}"),
-            // Two GitLab hosts can serve one project, so the host is part of
-            // the key.
             Forge::GitLab => format!("{}/{project}/-/{page}", self.host),
             Forge::Forgejo => format!("forgejo/{}/{project}/{page}", self.host),
         }
     }
 
-    /// The GitHub API path that holds the diff.
     fn api_path(&self) -> String {
         let project = self.project();
         match &self.page {
@@ -366,8 +312,6 @@ impl Resource {
     }
 
     fn diff_url(&self) -> String {
-        // GitLab serves a merge request's and a commit's patch at `.diff`, but
-        // a comparison's only at `?format=diff`; `.diff` there is the page.
         match (&self.forge, &self.page) {
             (Forge::GitLab, Page::Compare { .. }) => format!("{}?format=diff", self.web_url()),
             _ => format!("{}.diff", self.web_url()),
@@ -380,21 +324,10 @@ fn clean(part: &str) -> Option<String> {
     (!part.is_empty()).then(|| part.to_owned())
 }
 
-/// A GitLab path split into its project and the page below it. GitLab puts
-/// `/-/` before every repository page, and still redirects the older form
-/// without it (`group/project/merge_requests/12`), which people link to in
-/// older issues and mail.
-/// The page a GitLab path names, both as GitLab writes links now and as it
-/// wrote them before `/-/`: `/group/project/merge_requests/1` still redirects
-/// to `/-/merge_requests/1`, and people paste the older form from older
-/// issues and mail.
 fn gitlab_page(rest: &str) -> Option<Page> {
     if let Some((project, tail)) = rest.split_once("/-/") {
         return page_of(Forge::GitLab, clean_project(project)?, tail);
     }
-    // Without `/-/` the project has to be found by trying each place a page
-    // could start: a group may be called `commit`, and a branch may contain
-    // `/merge_requests/`, so only the way the rest reads says which it is.
     let mut at: Vec<usize> = [
         "merge_requests",
         "merge_request",
@@ -417,7 +350,6 @@ fn gitlab_page(rest: &str) -> Option<Page> {
     })
 }
 
-/// The page a path names below a project it is already known to sit in.
 fn page_of(forge: Forge, project: String, tail: &str) -> Option<Page> {
     let mut parts = tail.split('/');
     let kind = parts.next()?;
@@ -454,15 +386,12 @@ fn page_of(forge: Forge, project: String, tail: &str) -> Option<Page> {
     None
 }
 
-/// A repository path such as `owner/name` or `group/subgroup/project`, with no
-/// empty segment. GitLab nests a project as deep as its groups are.
 fn clean_project(project: &str) -> Option<String> {
     let project = project.trim().trim_matches('/');
     let whole = !project.is_empty() && project.split('/').all(|part| !part.is_empty());
     whole.then(|| project.to_owned())
 }
 
-/// The two halves of a GitHub project path, which is always `owner/name`.
 fn halves(project: &str) -> (&str, &str) {
     project.split_once('/').unwrap_or(("", project))
 }
@@ -471,13 +400,11 @@ fn is_sha(sha: &str) -> bool {
     (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// A diff fetched from a forge, and where it came from.
 pub struct Fetched {
     pub patch: String,
     pub resource: Resource,
 }
 
-/// Downloads the diff for a pull request, merge request, commit or comparison.
 pub fn fetch(url: &str) -> Result<Fetched, GithubFailed> {
     let resource = Resource::parse_url(url).ok_or_else(|| GithubFailed::NotForge {
         url: url.to_owned(),
@@ -504,8 +431,6 @@ fn forgejo_diff(resource: &Resource) -> Result<String, GithubFailed> {
     )?)
 }
 
-/// A GitHub diff, asked for through `gh` first and then the API, so that a
-/// signed-in `gh` answers for private repositories.
 fn github_diff(resource: &Resource) -> Result<String, GithubFailed> {
     let path = resource.api_path();
 
@@ -545,11 +470,6 @@ fn github_diff(resource: &Resource) -> Result<String, GithubFailed> {
     })
 }
 
-/// The `glab` command that prints a merge request's patch, when it can help:
-/// the CLI is installed, the page is a merge request (`glab mr diff` is the
-/// only command of its that prints a raw patch), and the host is one leaf
-/// would give a GitLab token to, so a link pasted from anywhere else starts no
-/// conversation at all. `None` means "ask the page instead".
 fn glab_command(
     resource: &Resource,
     installed: bool,
@@ -565,20 +485,14 @@ fn glab_command(
         "mr".to_owned(),
         "diff".to_owned(),
         number.to_string(),
-        // As a URL, so a self-hosted instance is asked on its own host and not
-        // on whichever one `glab` happens to default to.
         "--repo".to_owned(),
         format!("https://{}/{project}", resource.host),
-        // An unmodified patch, and no colour whether or not it's a terminal.
         "--raw".to_owned(),
         "--color".to_owned(),
         "never".to_owned(),
     ])
 }
 
-/// A GitLab diff: `glab` first when it's there, then the patch the page itself
-/// serves, with `GITLAB_TOKEN` when the project is private. Both print the
-/// same patch; the first is the one that already knows your sign-in.
 fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
     let mut said: Vec<(&str, String)> = Vec::new();
     if let Some(args) = glab_command(resource, *GLAB, &configured_gitlab_hosts()) {
@@ -598,16 +512,9 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
         }
     }
 
-    // A token is only ever offered to a host that names itself GitLab or that
-    // `GITLAB_HOST` names, and it is spent on the API: the web routes that
-    // serve a patch refuse a personal access token, answering with the sign-in
-    // page, so a private project is read here instead.
     let refused = match gitlab_token(&resource.host) {
         Some(_) => match gitlab_api_diff(resource) {
             Ok(patch) => return Ok(patch),
-            // A patch GitLab said was cut short stays cut short: the page
-            // routes don't say whether theirs is whole, so falling through to
-            // one would only make an incomplete answer look complete.
             Err(e @ GithubFailed::Partial { .. }) => return Err(said_so(e, &[], &said)),
             Err(e) => Some(e),
         },
@@ -617,8 +524,6 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
     let url = resource.diff_url();
     let page =
         http_get_forge(&url, "text/plain", Forge::GitLab, &resource.host).and_then(|patch| {
-            // GitLab answers a project it won't show with a page rather than an
-            // error, and a token doesn't change that: the sign-in page comes back.
             if patch.trim().is_empty() || patch.starts_with("diff --git") {
                 Ok(patch)
             } else {
@@ -630,7 +535,6 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
         });
 
     match (refused, page) {
-        // With a token the API is the one that knows why, so it leads.
         (Some(api), Err(page)) => Err(said_so(api, &[("the page", page)], &said)),
         (Some(_), Ok(patch)) => Ok(patch),
         (None, Err(page)) => Err(said_so(page, &[], &said)),
@@ -638,8 +542,6 @@ fn gitlab_diff(resource: &Resource) -> Result<String, GithubFailed> {
     }
 }
 
-/// The API request that carries `resource`'s patch, and what it answers with:
-/// a merge request's raw patch is text, and every other page is JSON.
 fn gitlab_api_request(resource: &Resource) -> (String, &'static str) {
     let project = encode(resource.project());
     let base = format!("https://{}/api/v4/projects/{project}", resource.host);
@@ -667,13 +569,9 @@ fn gitlab_api_request(resource: &Resource) -> (String, &'static str) {
     }
 }
 
-/// The patch GitLab's API serves for `resource`, which is the only way in when
-/// the project is private and no `glab` is signed in to it.
 fn gitlab_api_diff(resource: &Resource) -> Result<String, GithubFailed> {
     let (url, accept) = gitlab_api_request(resource);
     match http_get_forge(&url, accept, Forge::GitLab, &resource.host) {
-        // GitLab 16.9 gave a merge request's raw patch a route of its own;
-        // before that, the list of changes says the same in JSON.
         Err(GithubFailed::Http { status: 404, .. }) if accept == "text/plain" => {
             let project = encode(resource.project());
             let base = format!("https://{}/api/v4/projects/{project}", resource.host);
@@ -692,28 +590,20 @@ fn gitlab_api_diff(resource: &Resource) -> Result<String, GithubFailed> {
     }
 }
 
-/// A patch rebuilt from the JSON that lists a page's changed files, which is
-/// how the API answers every page but a merge request.
 fn gitlab_diff_json(url: &str, resource: &Resource) -> Result<String, GithubFailed> {
     let body = http_get_forge(url, "application/json", Forge::GitLab, &resource.host)?;
     patch_from_json(&body, url, matches!(resource.page, Page::Pull { .. }))
 }
 
-/// A patch from the JSON the API answered with, or a refusal to read it as
-/// one: an error page can come back as a 200 too.
 fn patch_from_json(body: &str, url: &str, merge_request: bool) -> Result<String, GithubFailed> {
     let Changed { changes, cut } = changes_of(body).ok_or_else(|| GithubFailed::NotDiff {
         forge: Forge::GitLab.title(),
         url: url.to_owned(),
     })?;
-    // A review of part of a patch is worse than none: what isn't shown is
-    // indistinguishable from what isn't there.
     if let Some(detail) = cut {
         return Err(GithubFailed::Partial {
             forge: Forge::GitLab.title(),
             detail,
-            // `glab` has no command for a commit or a comparison, so naming it
-            // would send the reader at something that can't help.
             advice: if merge_request {
                 "Open it on the page in your browser, or install `glab` and sign in to that host."
             } else {
@@ -724,14 +614,6 @@ fn patch_from_json(body: &str, url: &str, merge_request: bool) -> Result<String,
     Ok(patch_from_changes(&changes))
 }
 
-/// The changed files out of whichever shape GitLab answered in: a commit's
-/// diff is the list itself, a comparison's is under `diffs`, and a merge
-/// request's under `changes`.
-///
-/// A big page comes back cut: GitLab caps a merge request at 1000 changed
-/// files and says so with `overflow`, and a comparison that runs out of time
-/// says `compare_timeout`. Reading either as complete would show a review
-/// with files quietly missing, so what the answer admits is passed on.
 fn changes_of(body: &str) -> Option<Changed> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     let flag = |key: &str| value.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -741,13 +623,10 @@ fn changes_of(body: &str) -> Option<Changed> {
         .and_then(|v| v.as_array())
         .map_or(0, Vec::len);
     let cut = if flag("compare_timeout") {
-        // A comparison that runs out of time doesn't say how many files it
-        // would have listed, only that it stopped early.
         Some(format!(
             "it stopped after {sent}, with more it didn't reach"
         ))
     } else if flag("overflow") {
-        // Past the cap `changes_count` is the string `1000+`.
         let total = match value.get("changes_count").and_then(|v| v.as_str()) {
             Some(count) if count.ends_with('+') => format!("at least {count} files"),
             Some(count) => format!("{count} files"),
@@ -767,14 +646,11 @@ fn changes_of(body: &str) -> Option<Changed> {
     Some(Changed { changes, cut })
 }
 
-/// The changed files an answer listed, and what it admitted was left out.
 struct Changed {
     changes: Vec<serde_json::Value>,
     cut: Option<String>,
 }
 
-/// A patch built the way Git writes one, from the files the API listed. The
-/// hunks are already a patch minus its headers, so only those are written.
 fn patch_from_changes(changes: &[serde_json::Value]) -> String {
     let mut patch = String::new();
     for change in changes {
@@ -813,9 +689,6 @@ fn patch_from_changes(changes: &[serde_json::Value]) -> String {
         } else if deleted {
             let _ = writeln!(patch, "deleted file mode {}", mode("a_mode"));
         } else {
-            // A file made executable changes no lines at all: the two modes
-            // are the whole change, and without them it reads as an untouched
-            // file. Git writes them before the rename for the same reason.
             let (before, after) = (text("a_mode"), text("b_mode"));
             if !before.is_empty() && !after.is_empty() && before != after {
                 let _ = writeln!(patch, "old mode {before}");
@@ -846,9 +719,6 @@ fn patch_from_changes(changes: &[serde_json::Value]) -> String {
         );
         let diff = text("diff");
         if diff.trim().is_empty() {
-            // A rename or a mode change carries its whole meaning in the lines
-            // above. Anything else emptied here is a file GitLab couldn't show,
-            // and it says so rather than look untouched.
             let moved =
                 flag("renamed_file") || (text("a_mode") != text("b_mode") && !added && !deleted);
             if !moved {
@@ -869,16 +739,10 @@ fn patch_from_changes(changes: &[serde_json::Value]) -> String {
     patch
 }
 
-/// Percent-encodes a project's path or a ref, `/` included: GitLab wants the
-/// project as one segment, `group%2Fproject`.
 fn encode(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
 }
 
-/// Folds what the other routes said into the failure that ended the attempt,
-/// so one message carries every place the patch was looked for. The failure
-/// keeps its kind: an HTTP status mustn't come back as a connection problem
-/// with advice about cables.
 fn said_so(
     failed: GithubFailed,
     others: &[(&str, GithubFailed)],
@@ -910,9 +774,6 @@ fn said_so(
             forge,
             cause: format!("{cause}{tail}"),
         },
-        // Everything else has no place to put a tail, so it is carried whole:
-        // dropping what the other routes said is how a `glab` failure turns
-        // into an unrelated complaint about the page.
         other => GithubFailed::Folded {
             cause: format!("{}{tail}", short_cause(&other)),
         },
@@ -927,8 +788,6 @@ struct Target {
     label: String,
 }
 
-/// Posts a review comment on the pull request behind `resource`, or on the
-/// current branch's pull request when `resource` isn't a pull request itself.
 pub fn post_review(
     resource: Option<&Resource>,
     repo: Option<&Repo>,
@@ -1112,14 +971,10 @@ fn branch_target(repo: Option<&Repo>, branch: Option<&str>) -> Result<Target, Gi
 
 const JSON_ACCEPT: &str = "application/vnd.github+json";
 
-/// A GitHub request, authenticated with the GitHub CLI's token when there is
-/// one.
 fn http_get(url: &str, accept: &str) -> Result<String, GithubFailed> {
     http_get_forge(url, accept, Forge::GitHub, "github.com")
 }
 
-/// A request to `forge`, carrying that forge's token and no other: a GitHub
-/// token must never be offered to a host the user only pasted a link from.
 fn http_get_forge(
     url: &str,
     accept: &str,
@@ -1217,8 +1072,6 @@ fn glab_in(args: &[&str]) -> Result<String, GithubFailed> {
     tool_in("glab", None, args)
 }
 
-/// Runs a forge's CLI. Its own words are kept, so a signed-out `glab` explains
-/// itself in the message the fallback carries.
 fn tool_in(
     tool: &'static str,
     dir: Option<&std::path::Path>,
@@ -1312,9 +1165,6 @@ fn gitlab_token(host: &str) -> Option<String> {
     is_gitlab_host(host, &configured_gitlab_hosts()).then_some(token)
 }
 
-/// What a failure said, without the forge it already named and without the
-/// advice: a message that folds this in carries one piece of advice already,
-/// and repeating it reads as two different instructions.
 fn short_cause(failed: &GithubFailed) -> String {
     match failed {
         GithubFailed::Network { cause, .. } => cause.clone(),
@@ -1460,13 +1310,10 @@ mod tests {
             Resource::parse_url("http://gitlab.com/o/r/-/merge_requests/12/diffs#note_1"),
             gitlab("gitlab.com", pull("o/r", 12))
         );
-        // A self-hosted GitLab is named by its own host, and its links say
-        // which forge they belong to by their `/-/`.
         assert_eq!(
             Resource::parse_url("https://git.example.com/team/api/-/merge_requests/7"),
             gitlab("git.example.com", pull("team/api", 7))
         );
-        // GitLab projects nest as deep as their groups do.
         assert_eq!(
             Resource::parse_url("https://gitlab.com/a/b/c/-/merge_requests/3"),
             gitlab("gitlab.com", pull("a/b/c", 3))
@@ -1492,7 +1339,6 @@ mod tests {
                 }
             )
         );
-        // GitLab has no `/pull/`, and only GitHub serves the plain paths.
         assert_eq!(Resource::parse_url("https://gitlab.com/o/r/pull/1"), None);
         assert_eq!(Resource::parse_url("https://example.com/o/r/pull/1"), None);
         assert_eq!(
@@ -1540,7 +1386,6 @@ mod tests {
             commit.diff_url(),
             "https://gitlab.com/o/r/-/commit/0123456789abcdef.diff"
         );
-        // A comparison's `.diff` is the page itself; its patch is the format.
         let compare = Resource {
             forge: Forge::GitLab,
             host: "gitlab.com".into(),
@@ -1554,14 +1399,12 @@ mod tests {
             compare.diff_url(),
             "https://gitlab.com/o/r/-/compare/main...feat?format=diff"
         );
-        // A link's `http://` is upgraded, so a token never travels in the clear.
         assert_eq!(
             Resource::parse_url("http://gitlab.com/o/r/-/merge_requests/12")
                 .unwrap()
                 .diff_url(),
             "https://gitlab.com/o/r/-/merge_requests/12.diff"
         );
-        // GitHub's comparison still reads its patch from `.diff`.
         assert_eq!(
             Resource::github(Page::Compare {
                 project: "o/r".into(),
@@ -1575,8 +1418,6 @@ mod tests {
 
     #[test]
     fn a_branch_that_names_a_page_does_not_steal_the_comparison() {
-        // The project ends where the page begins, and a branch may itself
-        // contain `/merge_requests/` or `/commit/`; the range is what decides.
         let resource =
             Resource::parse_url("https://gitlab.com/o/r/compare/main...feature/merge_requests/1")
                 .expect("a comparison of two branches");
@@ -1599,8 +1440,6 @@ mod tests {
                 head: "feature/commit/1".to_owned(),
             }
         );
-        // A group called `commit` is still found, since a commit is a sha and
-        // `b` is not one.
         let resource = Resource::parse_url("https://gitlab.com/a/commit/b/merge_requests/3")
             .expect("a group named commit");
         assert_eq!(
@@ -1614,8 +1453,6 @@ mod tests {
 
     #[test]
     fn a_host_named_gitlab_reads_the_older_link_form() {
-        // GitLab still redirects `/-/`-less links, and a name that says GitLab
-        // is enough to read one, whether it says so itself or by `GITLAB_HOST`.
         let resource = Resource::parse_url("https://gitlab.example.com/o/r/merge_requests/7")
             .expect("an older merge request link on a named host");
         assert_eq!(resource.forge, Forge::GitLab);
@@ -1626,12 +1463,10 @@ mod tests {
                 number: 7,
             }
         );
-        // The link is asked for as GitLab writes it now, whatever form it came in.
         assert_eq!(
             resource.web_url(),
             "https://gitlab.example.com/o/r/-/merge_requests/7"
         );
-        // A host that names no forge still needs `/-/` to be read at all.
         assert_eq!(
             Resource::parse_url("https://code.example.com/o/r/merge_requests/7"),
             None
@@ -1640,8 +1475,6 @@ mod tests {
 
     #[test]
     fn a_link_that_carries_credentials_is_refused() {
-        // `gitlab.com@evil.test` reaches evil.test, so a link that says
-        // gitlab.com must not be read as one -- nor be handed a token.
         for url in [
             "https://gitlab.com@evil.test/x/-/merge_requests/1",
             "https://github.com@evil.test/o/r/pull/1",
@@ -1650,13 +1483,11 @@ mod tests {
         ] {
             assert_eq!(Resource::parse_url(url), None, "{url}");
         }
-        // The host is what a link would reach, with or without credentials.
         assert_eq!(bare_host("gitlab.com@evil.test"), Some("evil.test".into()));
         assert_eq!(
             bare_host("user:password@gitlab.com"),
             Some("gitlab.com".into())
         );
-        // A remote may keep its credentials; the project is still named.
         assert_eq!(
             host_and_path("https://user:secret@gitlab.example.com/o/r.git"),
             Some(("gitlab.example.com".into(), "o/r.git".into()))
@@ -1671,7 +1502,6 @@ mod tests {
 
     #[test]
     fn a_host_that_names_its_forge_decides_before_the_path() {
-        // A GitHub ref may contain `/-/`, and that doesn't make it a GitLab.
         assert_eq!(
             Resource::parse_url("https://github.com/o/r/compare/main...feature/-/start"),
             github(Page::Compare {
@@ -1680,7 +1510,6 @@ mod tests {
                 head: "feature/-/start".into(),
             })
         );
-        // A GitLab page is still read as one, and never as GitHub's shape.
         assert_eq!(
             Resource::parse_url("https://gitlab.com/a/b/-/merge_requests/9"),
             gitlab("gitlab.com", pull("a/b", 9))
@@ -1690,7 +1519,6 @@ mod tests {
 
     #[test]
     fn an_older_gitlab_link_is_read_without_its_dash() {
-        // GitLab 301s these to the `/-/` form, so the same page opens.
         assert_eq!(
             Resource::parse_url("https://gitlab.com/group/project/merge_requests/12"),
             gitlab("gitlab.com", pull("group/project", 12))
@@ -1720,19 +1548,15 @@ mod tests {
                 }
             )
         );
-        // A group named for a page kind doesn't hide where the project ends.
         assert_eq!(
             Resource::parse_url("https://gitlab.com/a/commit/b/merge_requests/3"),
             gitlab("gitlab.com", pull("a/commit/b", 3))
         );
-        // Without `/-/` and without a kind, there's no page to open.
         assert_eq!(Resource::parse_url("https://gitlab.com/o/r"), None);
     }
 
     #[test]
     fn a_self_hosted_instance_keeps_its_port() {
-        // A port is where the request goes, so it stays in the URL asked for,
-        // while the name without it decides the forge and the token.
         let resource =
             Resource::parse_url("https://gitlab.example.com:8443/g/p/-/merge_requests/3")
                 .expect("a merge request on its own port");
@@ -1749,11 +1573,9 @@ mod tests {
             &resource.host,
             &parse_hosts("gitlab.example.com")
         ));
-        // Two instances of one project on different ports keep their own notes.
         let other = Resource::parse_url("https://gitlab.example.com/g/p/-/merge_requests/3")
             .expect("the same project on the default port");
         assert_ne!(resource.key(), other.key());
-        // A link that says only a port names no host.
         assert_eq!(
             Resource::parse_url("https://:8443/g/p/-/merge_requests/3"),
             None
@@ -1766,9 +1588,6 @@ mod tests {
 
     #[test]
     fn a_fallback_does_not_say_reach_twice() {
-        // The fallback folds in what the CLI said, and the CLI's own failure
-        // already reads as a sentence; repeating the forge around it reads
-        // as "Could not reach GitLab (Could not reach GitLab (..))".
         let inner = GithubFailed::Network {
             forge: Forge::GitLab.title(),
             cause: "io: timeout".to_owned(),
@@ -1780,11 +1599,7 @@ mod tests {
             what: "fetching the diff".to_owned(),
             hint: "Set GITLAB_TOKEN".to_owned(),
         };
-        // No advice travels in a folded cause: the failure that ends the
-        // attempt carries one, and two would read as two instructions.
         assert_eq!(short_cause(&http), "HTTP 403 while fetching the diff");
-        // Folding keeps the kind of failure, so an HTTP status never comes back
-        // as a connection problem with advice about cables.
         let said = [("glab", "it failed".to_owned())];
         let folded = said_so(http, &[], &said);
         match &folded {
@@ -1793,8 +1608,6 @@ mod tests {
             }
             other => panic!("expected an HTTP failure, got {other}"),
         }
-        // Two routes that both failed are both named, and the failure that
-        // knows why leads.
         let folded = said_so(
             GithubFailed::Http {
                 forge: Forge::GitLab.title(),
@@ -1817,9 +1630,6 @@ mod tests {
             folded.to_string(),
             "GitLab returned HTTP 401 while fetching the diff. Check the token; the page said: HTTP 404 while fetching the diff; glab said: it failed"
         );
-        // A failure with no room for a tail keeps what the other routes said
-        // instead of dropping it: a `glab` failure must not turn into an
-        // unrelated complaint about the page.
         let not_diff = GithubFailed::NotDiff {
             forge: Forge::GitLab.title(),
             url: "https://gitlab.com/a/b/-/merge_requests/1".to_owned(),
@@ -1828,7 +1638,6 @@ mod tests {
         assert!(matches!(folded, GithubFailed::Folded { .. }));
         assert!(folded.to_string().ends_with("glab said: it failed"));
 
-        // Nothing folded means the failure is handed back untouched.
         assert_eq!(
             said_so(
                 GithubFailed::Network {
@@ -1841,7 +1650,6 @@ mod tests {
             .to_string(),
             "Could not reach GitLab (io: timeout). Check your connection and the link, then try again."
         );
-        // Anything else keeps its own message.
         assert_eq!(
             short_cause(&GithubFailed::NotDiff {
                 forge: Forge::GitLab.title(),
@@ -1874,8 +1682,6 @@ mod tests {
             gitlab_api_request(&commit).0,
             "https://code.example.com/api/v4/projects/g%2Fp/repository/commits/abcdef1/diff"
         );
-        // A ref keeps its slashes encoded, so a branch named `feature/x` is one
-        // value and not two path segments.
         let compare = gitlab(
             "code.example.com",
             Page::Compare {
@@ -1893,8 +1699,6 @@ mod tests {
 
     #[test]
     fn a_patch_is_rebuilt_from_the_changes_gitlab_lists() {
-        // The API answers a commit with the list itself, a comparison under
-        // `diffs`, and a merge request under `changes`.
         let drawn = r#"{"changes":[{"old_path":"a/x.txt","new_path":"a/x.txt","new_file":false,"deleted_file":false,"renamed_file":false,"a_mode":"100644","b_mode":"100644","diff":"@@ -1,2 +1,2 @@\n one\n-two\n+three"}]}"#;
         let changes = changes_of(drawn)
             .expect("a merge request's changes")
@@ -1904,8 +1708,6 @@ mod tests {
             patch,
             "diff --git a/a/x.txt b/a/x.txt\n--- a/a/x.txt\n+++ b/a/x.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n"
         );
-        // Read as a diff, that patch is one file with one added and one removed
-        // line, which is what makes the side-by-side view work.
         let parsed = crate::diff::Diff::parse(patch);
         assert_eq!(parsed.files().len(), 1);
         assert_eq!(parsed.files()[0].added, 1);
@@ -1918,8 +1720,6 @@ mod tests {
             "diff --git a/new.md b/new.md\nnew file mode 100644\n--- /dev/null\n+++ b/new.md\n"
         ));
 
-        // A rename says so, and carries no hunks; a file GitLab sent nothing
-        // for says that instead of looking unchanged.
         let renamed = r#"[{"old_path":"was.md","new_path":"is.md","renamed_file":true,"diff":""}]"#;
         let patch = patch_from_changes(&changes_of(renamed).expect("a renamed file").changes);
         assert_eq!(
@@ -1930,23 +1730,18 @@ mod tests {
         let patch = patch_from_changes(&changes_of(empty).expect("a file with no text").changes);
         assert!(patch.contains("leaf: GitLab sent no changes for this file"));
 
-        // A path with a space is quoted the way git quotes one, or the header
-        // would end the path at the space.
         let spaced =
             r#"[{"old_path":"a b/x.txt","new_path":"a b/x.txt","diff":"@@ -1,1 +1,1 @@\n-a\n+b"}]"#;
         let patch = patch_from_changes(&changes_of(spaced).expect("a path with a space").changes);
         assert!(patch.starts_with("diff --git \"a/a b/x.txt\" \"b/a b/x.txt\"\n"));
         assert_eq!(crate::diff::Diff::parse(patch).files().len(), 1);
 
-        // A file made executable changes no lines, so its two modes are the
-        // whole change and have to survive.
         let chmod = r#"[{"old_path":"run.sh","new_path":"run.sh","a_mode":"100644","b_mode":"100755","diff":""}]"#;
         let patch = patch_from_changes(&changes_of(chmod).expect("a chmod").changes);
         assert_eq!(
             patch,
             "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n--- a/run.sh\n+++ b/run.sh\n"
         );
-        // A rename that also changes the mode says both.
         let both = r#"[{"old_path":"was.sh","new_path":"is.sh","a_mode":"100644","b_mode":"100755","renamed_file":true,"diff":""}]"#;
         let patch = patch_from_changes(&changes_of(both).expect("a rename and a chmod").changes);
         assert!(
@@ -1955,8 +1750,6 @@ mod tests {
             )
         );
 
-        // A page GitLab cuts short is refused rather than shown as whole: a
-        // review that is missing files looks exactly like one that isn't.
         let capped = r#"{"changes":[],"overflow":true,"changes_count":"1000+"}"#;
         let changed = changes_of(capped).expect("an overflowed merge request");
         assert_eq!(
@@ -1980,8 +1773,6 @@ mod tests {
         ) {
             Err(GithubFailed::Partial { detail, advice, .. }) => {
                 assert_eq!(detail, "it sent 0 of at least 1000+ files");
-                // `glab` has no commit or comparison command, so only a merge
-                // request is pointed at it.
                 assert!(advice.contains("glab"));
             }
             other => panic!("expected a refusal, got {other:?}"),
@@ -1993,7 +1784,6 @@ mod tests {
             other => panic!("expected a refusal, got {other:?}"),
         }
 
-        // An error page is not a list of changes, however it arrived.
         assert!(changes_of("<html>Not Found</html>").is_none());
         assert!(changes_of(r#"{"message":"404 Ref Not Found"}"#).is_none());
     }
@@ -2044,14 +1834,10 @@ mod tests {
                 .to_vec()
             )
         );
-        // A self-hosted merge request is asked on its own host, never on
-        // whichever one `glab` defaults to.
         let configured = parse_hosts("code.example.com");
         let hosted = gitlab("code.example.com", pull("g/p", 7)).unwrap();
         let args = glab_command(&hosted, true, &configured).expect("a named instance");
         assert_eq!(args[3..5], ["--repo", "https://code.example.com/g/p"]);
-        // Nothing runs when the CLI is absent, when the page has no `glab`
-        // command of its own, or when the host isn't one leaf trusts.
         assert_eq!(glab_command(&mr, false, none), None);
         let commit = gitlab(
             "gitlab.com",
@@ -2091,8 +1877,6 @@ mod tests {
             forge_of_hosts("gitlab.example.com", none),
             Some(Forge::GitLab)
         );
-        // A name that says nothing is a GitLab once GITLAB_HOST names it, and
-        // that is the only host its token goes to.
         assert_eq!(forge_of_hosts("code.example.com", none), None);
         let configured = parse_hosts("code.example.com, https://git2.example.com:8443/");
         assert_eq!(configured, ["code.example.com", "git2.example.com"]);
@@ -2107,11 +1891,9 @@ mod tests {
             forge_of_hosts("Code.Example.com", &configured),
             Some(Forge::GitLab)
         );
-        // A host that only shares a prefix, or isn't named at all, gets nothing.
         assert!(!is_gitlab_host("code.example.com.evil.test", &configured));
         assert!(!is_gitlab_host("other.example.com", &configured));
         assert!(!is_gitlab_host("", &configured));
-        // Naming GitHub as a GitLab by mistake must not send a token there.
         let oops = parse_hosts("github.com");
         assert!(!is_gitlab_host("github.com", &oops));
         assert_eq!(forge_of_hosts("github.com", &oops), Some(Forge::GitHub));
@@ -2136,8 +1918,6 @@ mod tests {
             pull.diff_url(),
             "https://gitlab.com/a/b/c/-/merge_requests/12.diff"
         );
-        // Two hosts can serve one project, and a merge request and a pull
-        // request can share a number, so neither shares a saved diff.
         assert_eq!(pull.key(), "gitlab.com/a/b/c/-/merge_requests/12");
         let elsewhere = Resource {
             host: "git.example.com".into(),

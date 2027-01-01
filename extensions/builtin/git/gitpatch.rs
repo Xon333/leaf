@@ -1,6 +1,3 @@
-//! A write is bound to the live Git patch that was on screen. Reviews,
-//! history and PRs can be drawn as diffs, but cannot create a staging action.
-
 use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};
@@ -35,8 +32,6 @@ pub enum Unit {
     File,
     Hunk(usize),
     Hunks(BTreeSet<usize>),
-    /// Split rows may pair two non-contiguous patch lines. Never expand
-    /// them to the interval between the first and last selected row.
     Lines(BTreeSet<usize>),
 }
 
@@ -129,8 +124,6 @@ impl Live {
         repo.apply(patch, reverse)
     }
 
-    /// Throws away working edits: a whole file, a hunk or selected lines.
-    /// Staged content stays. An untracked file is deleted.
     pub fn discard(&self, repo: &Checkout, unit: Unit) -> Result<()> {
         let raw = self.verify(repo)?;
         match (self.change.side, &unit) {
@@ -167,9 +160,6 @@ impl Live {
         }
     }
 
-    /// Keep a proposal valid across unrelated edits and line-number shifts.
-    /// Include context, file identity and the actual +/- lines. Duplicate
-    /// matches within a file are ambiguous and cannot be proposed.
     pub fn candidates(change: &Change, diff: &Diff) -> Vec<(usize, String)> {
         let [file] = diff.files() else { return vec![] };
         if change.side != Side::Work
@@ -204,9 +194,6 @@ impl Live {
     }
 }
 
-/// Build the patch from the exact original lines, including CRLF and Git's
-/// no-final-newline markers. Unselected removals become context when staging.
-/// Unselected additions become context when unstaging.
 pub(crate) fn partial(text: &str, unit: &Unit, reverse: bool) -> Result<Vec<u8>> {
     let diff = Diff::parse(text.to_owned());
     let [file] = diff.files() else {
@@ -227,7 +214,6 @@ pub(crate) fn partial(text: &str, unit: &Unit, reverse: bool) -> Result<Vec<u8>>
         .get(..hunk_header(0))
         .ok_or(Failed::Format("patch header"))?;
     let mut output = String::new();
-    // A partial patch does not represent the complete post-image object ID.
     for line in header.split_inclusive('\n') {
         if !line.starts_with("index ") {
             output.push_str(line);

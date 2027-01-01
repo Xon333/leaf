@@ -1,23 +1,14 @@
-//! Ink drawn over a page with the mouse.
-//!
-//! A stroke is pinned to a character of the page text, the way a highlight
-//! is, and its points are measured in cells from that character's cell. When
-//! the page is laid out again at another width the stroke moves with the
-//! word it was drawn on.
-
 use image::RgbaImage;
 use resvg::tiny_skia;
 
 use crate::hue::Hue;
 
-/// A place in cells, from the top-left corner of the anchor's cell.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
 }
 
-/// Whole cells around a stroke, from the anchor's cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Cells {
     pub left: i32,
@@ -35,7 +26,6 @@ impl Cells {
         self.top + self.rows as i32
     }
 
-    /// The cells both cover, if any.
     pub fn intersect(self, other: Cells) -> Option<Cells> {
         let (left, top) = (self.left.max(other.left), self.top.max(other.top));
         let (right, bottom) = (
@@ -59,20 +49,15 @@ impl Cells {
     }
 }
 
-/// One line drawn without letting go of the mouse. `page` is 0-based and
-/// `anchor` a character offset into its text, as for highlights.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
     pub page: usize,
     pub anchor: usize,
     pub hue: Hue,
-    /// Never empty.
     pub points: Vec<Point>,
     pub trace: Trace,
 }
 
-/// How a stroke's points are joined: curved through, as drawn by hand, or
-/// with straight lines, for a shape it was tidied into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Trace {
     Freehand,
@@ -94,9 +79,7 @@ impl Trace {
     }
 }
 
-/// The pen's width as a share of a cell's height.
 const PEN: f32 = 0.22;
-/// Thinnest the pen draws, in pixels.
 const MIN_PEN_PX: f32 = 3.0;
 
 fn distance_to_segment(p: Point, a: Point, b: Point) -> f32 {
@@ -111,14 +94,12 @@ fn distance_to_segment(p: Point, a: Point, b: Point) -> f32 {
     (x * x + y * y).sqrt()
 }
 
-/// The smallest box holding every point of a stroke, in cells.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Extent {
     pub min: Point,
     pub max: Point,
 }
 
-/// A corner of a picked stroke's frame, the handle that resizes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Corner {
     TopLeft,
@@ -145,9 +126,7 @@ impl Corner {
     }
 }
 
-/// How far a frame stands off the ink it holds, in cells.
 pub const FRAME_PAD: Point = Point { x: 0.6, y: 0.4 };
-/// The smallest a stroke is resized to, in cells.
 const MIN_SIZE: f32 = 1.0;
 
 impl Extent {
@@ -159,7 +138,6 @@ impl Extent {
         self.max.y - self.min.y
     }
 
-    /// The extent grown by `pad` on every side.
     pub fn padded(self, pad: Point) -> Extent {
         Extent {
             min: Point {
@@ -192,12 +170,9 @@ impl Extent {
         (self.min.x..=self.max.x).contains(&p.x) && (self.min.y..=self.max.y).contains(&p.y)
     }
 
-    /// The extent with `corner` dragged to `to` and its opposite corner held
-    /// still. It can't be turned inside out or squashed smaller than a cell.
     pub fn dragged(self, corner: Corner, to: Point) -> Extent {
         let fixed = self.corner(corner.opposite());
         let grabbed = self.corner(corner);
-        // Each side keeps to its own side of the fixed corner.
         let along = |to: f32, grabbed: f32, fixed: f32| {
             if grabbed >= fixed {
                 to.max(fixed + MIN_SIZE)
@@ -229,8 +204,6 @@ impl Extent {
         }
     }
 
-    /// The extent grown (or, below 1, shrunk) by `factor` about its middle,
-    /// no smaller than a cell.
     pub fn scaled(self, factor: f32) -> Extent {
         let (cx, cy) = (
             (self.min.x + self.max.x) / 2.0,
@@ -257,8 +230,6 @@ impl Extent {
     }
 }
 
-/// A picked stroke's frame: a thin box around `extent` with a handle at
-/// each corner, inside `clip`, with cells `cell` pixels in size.
 pub fn paint_frame(extent: Extent, clip: Cells, cell: (u16, u16)) -> Option<RgbaImage> {
     let (cw, ch) = (cell.0.max(1) as f32, cell.1.max(1) as f32);
     let (width, height) = (clip.cols as u32 * cw as u32, clip.rows as u32 * ch as u32);
@@ -315,7 +286,6 @@ pub fn paint_frame(extent: Extent, clip: Cells, cell: (u16, u16)) -> Option<Rgba
 }
 
 impl Stroke {
-    /// The smallest box holding every point.
     pub fn extent(&self) -> Extent {
         let first = self
             .points
@@ -340,7 +310,6 @@ impl Stroke {
         )
     }
 
-    /// The cells the stroke's frame and its handles fall in.
     pub fn frame_bounds(&self) -> Cells {
         let frame = self.extent().padded(FRAME_PAD);
         let (left, top) = (
@@ -359,7 +328,6 @@ impl Stroke {
         }
     }
 
-    /// Moves every point `dx` cells across and `dy` down.
     pub fn shift(&mut self, dx: f32, dy: f32) {
         for p in &mut self.points {
             p.x += dx;
@@ -367,7 +335,6 @@ impl Stroke {
         }
     }
 
-    /// The stroke stretched so its extent becomes `to`.
     pub fn fitted(&self, to: Extent) -> Stroke {
         let from = self.extent();
         let axis = |v: f32, from_min: f32, from_size: f32, to_min: f32, to_size: f32| {
@@ -390,7 +357,6 @@ impl Stroke {
         }
     }
 
-    /// A stroke begun at `at`.
     pub fn begin(page: usize, anchor: usize, hue: Hue, at: Point) -> Stroke {
         Stroke {
             page,
@@ -401,8 +367,6 @@ impl Stroke {
         }
     }
 
-    /// The stroke as the shape it was meant to be, when it's near one; see
-    /// [`crate::shape::tidy`]. `cell` is a cell's size in pixels.
     pub fn tidied(self, cell: (u16, u16)) -> Stroke {
         match crate::shape::tidy(&self.points, cell) {
             Some(points) => Stroke {
@@ -414,7 +378,6 @@ impl Stroke {
         }
     }
 
-    /// Carries the stroke on to `at`; the mouse staying in one cell adds nothing.
     pub fn extend(&mut self, at: Point) -> bool {
         if self.points.last() == Some(&at) {
             return false;
@@ -423,13 +386,11 @@ impl Stroke {
         true
     }
 
-    /// The cells the stroke's ink falls in.
     pub fn bounds(&self) -> Cells {
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for p in &self.points {
             (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
         }
-        // The pen is thinner than half a cell, so half a cell either side holds it.
         let (left, top) = ((x0 - 0.5).floor() as i32, (y0 - 0.5).floor() as i32);
         let (right, bottom) = ((x1 + 0.5).ceil() as i32, (y1 + 0.5).ceil() as i32);
         Cells {
@@ -440,7 +401,6 @@ impl Stroke {
         }
     }
 
-    /// Whether the line passes within `reach` cells of `p`.
     pub fn near(&self, p: Point, reach: f32) -> bool {
         match self.points.as_slice() {
             [only] => distance_to_segment(p, *only, *only) <= reach,
@@ -450,7 +410,6 @@ impl Stroke {
         }
     }
 
-    /// The ink inside `clip`, with cells `cell` pixels in size, on a clear background.
     pub fn paint(&self, clip: Cells, cell: (u16, u16)) -> Option<RgbaImage> {
         let (cw, ch) = (cell.0.max(1) as f32, cell.1.max(1) as f32);
         let (width, height) = (clip.cols as u32 * cw as u32, clip.rows as u32 * ch as u32);
@@ -483,14 +442,12 @@ impl Stroke {
                     let (x, y) = px(*p);
                     pb.line_to(x, y);
                 }
-                // A shape that ends where it began is closed, so its first corner is sharp too.
                 if rest.last() == Some(first) {
                     pb.close();
                 }
                 pb.finish()
             }
             [first, rest @ ..] => {
-                // Mouse points come a cell apart; curving through the midpoints smooths the corners.
                 let mut pb = tiny_skia::PathBuilder::new();
                 let (x, y) = px(*first);
                 pb.move_to(x, y);
@@ -523,7 +480,6 @@ impl Stroke {
         RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
     }
 
-    /// The points as stored: little-endian `f32` pairs.
     pub fn encode_points(&self) -> Vec<u8> {
         self.points
             .iter()
@@ -531,7 +487,6 @@ impl Stroke {
             .collect()
     }
 
-    /// Points read back from storage, or `None` for bytes that aren't a stroke we wrote.
     pub fn decode_points(bytes: &[u8]) -> Option<Vec<Point>> {
         let (pairs, rest) = bytes.as_chunks::<8>();
         if pairs.is_empty() || !rest.is_empty() {
@@ -604,7 +559,6 @@ mod tests {
             e.dragged(Corner::TopLeft, Point { x: 0.0, y: 1.0 }),
             extent(0.0, 1.0, 10.0, 6.0)
         );
-        // Dragged past the fixed corner, it stops a cell short instead of flipping.
         assert_eq!(
             e.dragged(Corner::TopRight, Point { x: -5.0, y: 20.0 }),
             extent(2.0, 5.0, 3.0, 6.0)
@@ -652,7 +606,6 @@ mod tests {
             image.dimensions(),
             (bounds.cols as u32 * 10, bounds.rows as u32 * 20)
         );
-        // The top-left handle, at the padded corner, is drawn.
         let corner = stroke.extent().padded(FRAME_PAD).min;
         let (x, y) = (
             ((corner.x - bounds.left as f32) * 10.0) as u32,
@@ -668,7 +621,6 @@ mod tests {
         let curved = square.paint(square.bounds(), cell).unwrap();
         square.trace = Trace::Shape;
         let sharp = square.paint(square.bounds(), cell).unwrap();
-        // The top-right corner, at (45, 10): inked when joined straight, cut off when curved.
         assert_eq!(sharp.get_pixel(45, 10).0[3], 255);
         assert!(curved.get_pixel(45, 10).0[3] < 255);
     }
@@ -715,7 +667,6 @@ mod tests {
         let image = stroke.paint(stroke.bounds(), (10, 20)).unwrap();
         assert_eq!(image.dimensions(), (40, 20));
         let [r, g, b] = Hue::Blue.ink();
-        // The line runs through the middle of its row of cells.
         assert_eq!(image.get_pixel(20, 10).0, [r, g, b, 255]);
         assert_eq!(image.get_pixel(20, 2).0[3], 0);
     }

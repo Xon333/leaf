@@ -1,5 +1,3 @@
-//! TeX math for the Markdown reader, drawn with the bundled KaTeX fonts.
-
 use std::borrow::Cow;
 
 use image::RgbaImage;
@@ -63,8 +61,6 @@ impl Formula {
 
     pub fn rasterize(&self, width: u32, ink: Rgb) -> Option<RgbaImage> {
         let mut image = prmedia::draw_svg(&self.0, width)?;
-        // TeX's default black follows the terminal foreground. Explicit colors
-        // such as those set by \textcolor retain their RGB values.
         for pixel in image.pixels_mut() {
             if pixel.0[3] != 0 && pixel.0[..3] == [0, 0, 0] {
                 pixel.0[..3].copy_from_slice(&ink);
@@ -74,9 +70,6 @@ impl Formula {
     }
 }
 
-/// CommonMark reports an escaped delimiter as text starting after the backslash.
-/// Use those offsets so backslashes in code, URLs, and existing math stay literal.
-/// Pulldown then handles container prefixes and multiline math as usual.
 pub fn normalize(markdown: &str) -> Cow<'_, str> {
     if !markdown.contains(r"\(") && !markdown.contains(r"\[") {
         return Cow::Borrowed(markdown);
@@ -103,7 +96,6 @@ pub fn normalize(markdown: &str) -> Cow<'_, str> {
                                 let (after_open, before_close) = if display {
                                     (start + 2, range.start - 1)
                                 } else {
-                                    // LaTeX allows spaces next to inline delimiters.
                                     let inner = tex.trim();
                                     let content = start + 2 + tex.len() - tex.trim_start().len();
                                     (content, content + inner.len())

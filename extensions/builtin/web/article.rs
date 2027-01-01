@@ -1,5 +1,3 @@
-//! Web pages as readable articles; links that serve a PDF or markdown open as such.
-
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -30,17 +28,13 @@ pub enum ArticleFailed {
     Pdf(#[from] pdf::PdfOpenFailed),
 }
 
-/// PDFs from the web can be large books; HTML pages never come close.
 const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Heading permalinks ("#", "¶", "🔗") are page chrome, not content.
 static PERMALINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[\s*[#¶🔗]?\s*\]\([^)]*\)").expect("pattern is valid"));
-/// Removing permalinks leaves trailing spaces on headings.
 static HEADING_TRAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^(#{1,6} .*?)[ \t]+$").expect("pattern is valid"));
 
-/// Abstract pages hold only the summary; point them at the full paper.
 pub fn paper_url(link: &str) -> String {
     match Url::parse(link) {
         Ok(mut url) if url.host_str() == Some("arxiv.org") && url.path().starts_with("/abs/") => {
@@ -52,7 +46,6 @@ pub fn paper_url(link: &str) -> String {
     }
 }
 
-/// A GitHub page showing a markdown file is mostly site chrome; read the file itself.
 pub fn raw_markdown_url(link: &str) -> String {
     let Ok(url) = Url::parse(link) else {
         return link.to_owned();
@@ -74,7 +67,6 @@ pub fn raw_markdown_url(link: &str) -> String {
     }
 }
 
-/// A title for a document without one: the file name from its URL, or the host.
 fn link_title(url: &str) -> String {
     let Ok(parsed) = Url::parse(url) else {
         return url.to_owned();
@@ -128,7 +120,6 @@ fn media_type(content_type: Option<&str>) -> Option<String> {
 fn is_pdf(content_type: Option<&str>, url: &str) -> bool {
     match media_type(content_type).as_deref() {
         Some("application/pdf") => true,
-        // Some servers label PDFs as generic binary; fall back to the extension.
         Some("application/octet-stream") => {
             Url::parse(url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".pdf"))
         }
@@ -139,7 +130,6 @@ fn is_pdf(content_type: Option<&str>, url: &str) -> bool {
 fn is_markdown(content_type: Option<&str>, url: &str) -> bool {
     match media_type(content_type).as_deref() {
         Some("text/markdown" | "text/x-markdown") => true,
-        // Raw file hosts serve markdown as plain text or binary; trust the extension.
         Some("text/plain" | "application/octet-stream") | None => {
             Url::parse(url).is_ok_and(|u| markdown::is_markdown(Path::new(u.path())))
         }
@@ -147,8 +137,6 @@ fn is_markdown(content_type: Option<&str>, url: &str) -> bool {
     }
 }
 
-/// Converts article HTML to markdown, with links and images made absolute.
-/// Exposed separately from `open` so it can be tested without a network.
 pub fn from_html(html: &str, url: &str) -> Result<(String, String), ArticleFailed> {
     let not_readable = || ArticleFailed::NotReadable {
         url: url.to_owned(),
@@ -277,7 +265,6 @@ pub(crate) fn fetch(link: &str, purpose: Purpose) -> Result<Download, ArticleFai
         Purpose::Article => MAX_DOWNLOAD_BYTES,
         Purpose::Docs => 16 * 1024 * 1024,
     };
-    // Paper links often serve a PDF from a URL without ".pdf"; trust the content type.
     let content = if is_pdf(content_type.as_deref(), final_url) {
         Content::Pdf(
             body.with_config()
@@ -324,8 +311,6 @@ pub fn open(link: &str) -> Result<Doc, ArticleFailed> {
     fetch(link, Purpose::Article)?.into_doc()
 }
 
-/// Downloads a remote image for a figure. `None` when it can't be fetched or decoded;
-/// the text around it still shows.
 pub fn fetch_image(url: &str) -> Option<image::RgbaImage> {
     let response = ureq::get(url)
         .header("user-agent", "Mozilla/5.0 (leaf reader)")

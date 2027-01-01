@@ -1,12 +1,6 @@
-//! What the diff viewer does from a key, and the keys it does it from until
-//! `[keys.diff]`, `[keys.diff_comments]`, `[keys.diff_overview]`,
-//! `[keys.confirm_post]` and `[keys.verdict]` in `config.toml` say otherwise.
-
 use crate::keymap::actions;
 
 actions! {
-    /// The `tab_*` actions come first: in a pull request's Code tab they take
-    /// `tab`, `←` and `→`, which otherwise open the overview and scroll.
     pub enum DiffAction in "diff", "Reviewing a diff (leaf diff, leaf review, a pull request's Code tab)" {
         TabSummary = "tab_summary" ["1"] "pull request: Summary tab",
         TabTimeline = "tab_timeline" ["2"] "pull request: Timeline tab",
@@ -70,7 +64,6 @@ actions! {
 }
 
 actions! {
-    /// `quit_now` comes before `file_note`: `ctrl+c` quits, `c` writes a note.
     pub enum OverviewAction in "diff_overview", "The diff's overview of every file (tab)" {
         QuitNow = "quit_now" ["ctrl+c"] "quit at once",
         Down = "down" ["j", "down"] "next file",

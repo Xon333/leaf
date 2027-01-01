@@ -1,7 +1,3 @@
-//! The look of Rex's own pickers, for leaf's popovers in a floating Rex layer:
-//! a chip naming the picker, a search field, then titled sections of rows,
-//! the picked one filled with Rex's accent.
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -13,7 +9,6 @@ use unicode_width::UnicodeWidthStr;
 use crate::render::DIM;
 use crate::textbox::TextBox;
 
-/// Rex's accent, as in its palette and pickers.
 const ACCENT: Color = Color::Rgb(171, 74, 46);
 const CHIP: Color = Color::Rgb(72, 72, 72);
 const FIELD: Color = Color::Rgb(52, 52, 52);
@@ -31,15 +26,10 @@ pub struct Section {
     pub rows: Vec<Row>,
 }
 
-/// What a key did to the search field and the picked row.
 pub enum Edit {
-    /// The text changed; the first row is picked again. A cursor move is
-    /// `Nothing`.
     Typed,
     Moved,
-    /// Enter on the picked row.
     Choose,
-    /// Tab: complete the picked row into the field.
     Complete,
     Quit,
     Nothing,
@@ -89,7 +79,6 @@ pub struct View<'a> {
     pub placeholder: &'a str,
     pub sections: &'a [Section],
     pub selected: usize,
-    /// Shown when no section has a row.
     pub empty: &'a str,
     pub footer: &'a str,
 }
@@ -99,7 +88,6 @@ pub fn draw(f: &mut Frame, view: &View) {
     let width = area.width.saturating_sub(4);
     let x = area.x + 2;
     let mut y = area.y + 1;
-    // The field: a chip, then the text with a cursor bar.
     let chip = format!(" {} ", view.chip);
     let chip_width = chip.width() as u16;
     let room = (width as usize).saturating_sub(chip_width as usize + 3);
@@ -162,7 +150,6 @@ pub fn draw(f: &mut Frame, view: &View) {
             None,
         ));
     }
-    // Scroll so the picked row stays in view.
     let at = lines
         .iter()
         .position(|(_, i)| *i == Some(view.selected))
@@ -228,7 +215,6 @@ fn row_line(row: &Row, picked: bool, width: u16) -> Line<'static> {
     ])
 }
 
-/// The start of `text` that fits in `room` columns.
 fn tail_front(text: &str, room: usize) -> String {
     let mut out = String::new();
     let mut used = 1;

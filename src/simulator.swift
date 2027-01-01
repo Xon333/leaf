@@ -1,49 +1,18 @@
-// Leaf's simulator pane: a live iOS or Android screen on a 3D phone, in a
-// terminal pane (sim-surface.swift) or in a window kept over a Rex block
-// (pane.swift). The iPhone Duo
-// (LEAF_SIM_DUO=1) is drawn on a foldable model that swings open and shut.
-// A helper inside the device (src/duo-hinge.m) turns iOS's hinge with it, the
-// way Xcode's Device Hub does, so iOS moves between the cover screen (folded)
-// and the inner one (open); the phone shows whichever faces front, and touches
-// go to a digitizer leaf registers for that screen.
-//
-// The screen is the simulator's own framebuffer: CoreSimulator hands out the
-// IOSurface it draws into, and a Metal texture over that surface is the
-// phone's screen material. The terminal path reads back the rendered phone
-// at pane resolution. The overlay presents it directly.
-// Touches and keys go back as Indigo HID messages through SimulatorKit, the
-// way Xcode's Simulator app sends them. Both frameworks are private and are
-// opened at run time from the selected Xcode; leaf boots the device with
-// `simctl`.
-//
-// An agent drives the same device through a Unix socket (LEAF_SIM_SOCKET):
-// `leaf sim tap|swipe|type|key|button` send one JSON line and read one back.
-//
-// Environment: REX_SESSION, REX_BLOCK, LEAF_REX (see pane.swift);
-// LEAF_SIM_UDID, LEAF_SIM_NAME, LEAF_SIM_RUNTIME (the device), LEAF_SIM_SOCKET,
-// LEAF_DEVELOPER_DIR (the Xcode developer folder), LEAF_AGENT.
-
 import AppKit
 import Metal
 import MetalKit
 import SceneKit
 
-// MARK: - Errors
 
-/// Why the simulator can't be shown or driven; `message` is for the person.
 struct SimFailure: Error {
     let message: String
 }
 
-// MARK: - CoreSimulator
 
-/// The private CoreSimulator and SimulatorKit calls this pane needs, looked
-/// up by name so a missing one fails with a message instead of a crash.
 enum CoreSim {
     private typealias ContextFn = @convention(c) (AnyObject, Selector, NSString, UnsafeMutableRawPointer?) -> Unmanaged<AnyObject>?
     private typealias DeviceSetFn = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?) -> Unmanaged<AnyObject>?
 
-    /// Opens both frameworks from `developerDir` and returns the device set.
     static func deviceSet(developerDir: String) -> Result<NSObject, SimFailure> {
         let xcode = URL(fileURLWithPath: developerDir).deletingLastPathComponent().path
         let coreSimulator = "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator"
@@ -87,7 +56,6 @@ enum CoreSim {
         return .success(set)
     }
 
-    /// The device with `udid` in `set`.
     static func device(_ udid: String, in set: NSObject) -> NSObject? {
         guard set.responds(to: NSSelectorFromString("devices")),
               let devices = set.value(forKey: "devices") as? [NSObject] else { return nil }
@@ -97,10 +65,6 @@ enum CoreSim {
         }
     }
 
-    /// The object-valued property `key` of `object`, read by sending the
-    /// message. Newer CoreSimulator hands out remote proxies (ROCKRemoteProxy)
-    /// for device ports: they forward messages, but KVC's `value(forKey:)`
-    /// looks the key up on the proxy's own class and throws.
     static func object(_ object: NSObject, _ key: String) -> AnyObject? {
         let selector = NSSelectorFromString(key)
         guard object.responds(to: selector) else { return nil }
@@ -109,9 +73,6 @@ enum CoreSim {
 
     private typealias UInt16Fn = @convention(c) (AnyObject, Selector) -> UInt16
 
-    /// The built-in screens' port descriptors: those that render to an
-    /// IOSurface with display class 0, or any that render when none says so.
-    /// The iPhone Duo has two, its cover and its inner screen.
     static func builtInDisplays(of device: NSObject) -> [NSObject] {
         guard let io = object(device, "io") as? NSObject,
               let ports = object(io, "ioPorts") as? [NSObject] else { return [] }
@@ -126,14 +87,11 @@ enum CoreSim {
         let builtIn = found.filter { descriptor in
             guard let state = object(descriptor, "state") as? NSObject,
                   state.responds(to: displayClass) else { return false }
-            // displayClass is a small integer, not an object, so it can't go
-            // through perform; the low 16 bits hold it whatever its width.
             return unsafeBitCast(state.method(for: displayClass), to: UInt16Fn.self)(state, displayClass) == 0
         }
         return builtIn.isEmpty ? Array(found.prefix(1)) : builtIn
     }
 
-    /// The surface `descriptor` draws the screen into right now.
     static func surface(of descriptor: NSObject) -> IOSurface? {
         for key in ["framebufferSurface", "ioSurface"] {
             if let surface = object(descriptor, key) as? IOSurface { return surface }
@@ -143,8 +101,6 @@ enum CoreSim {
 
     private typealias SurfaceCallbackFn = @convention(c) (AnyObject, Selector, NSUUID, @convention(block) (IOSurface?, IOSurface?) -> Void) -> Void
 
-    /// Calls `changed` (on any queue) when the display swaps its surface, as
-    /// it does when the screen's size changes. False when it can't be watched.
     static func watchSurfaces(of descriptor: NSObject, _ changed: @escaping () -> Void) -> Bool {
         let selector = NSSelectorFromString("registerCallbackWithUUID:ioSurfacesChangeCallback:")
         guard descriptor.responds(to: selector) else { return false }
@@ -158,10 +114,7 @@ enum CoreSim {
     }
 }
 
-// MARK: - HID
 
-/// Touches, hardware buttons and keys for one device, sent the way
-/// Simulator.app sends them. Thread-safe: every send goes through `queue`.
 final class HID {
     private typealias InitFn = @convention(c) (AnyObject, Selector, AnyObject, UnsafeMutableRawPointer?) -> Unmanaged<AnyObject>?
     private typealias SendFn = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer, ObjCBool, AnyObject?, AnyObject?) -> Void
@@ -174,7 +127,6 @@ final class HID {
     enum Button: String, CaseIterable {
         case home, lock, side, siri
 
-        /// Indigo's event source for the button.
         var source: UInt32 {
             switch self {
             case .home: return 0x0
@@ -192,26 +144,17 @@ final class HID {
     private let button: ButtonFn
     private let keyboard: KeyFn
     let queue = DispatchQueue(label: "leaf.sim.hid")
-    /// Set from the send callback when the device refuses a message.
     private(set) var lastError: String?
 
-    /// Indigo's target for the built-in touch screen and for hardware buttons.
     private static let touchTarget: UInt32 = 0x32
     private static let buttonTarget: UInt32 = 0x33
-    /// Set on a target to name a screen by its ID instead.
     private static let screenTargetBit: UInt32 = 0x4000_0000
 
-    /// Where touches land.
     enum TouchScreen {
-        /// The built-in digitizer: the screen on every iPhone but the Duo.
         case builtIn
-        /// A digitizer leaf registers for one screen, by its simctl screen
-        /// ID and unique ID. The Duo's built-in digitizer is bound to its
-        /// inner screen, which iOS leaves dark; its iOS runs on the cover.
         case screen(id: UInt32, uniqueID: String)
     }
 
-    /// Read and written on `queue`.
     private var screen = TouchScreen.builtIn
 
     private init(client: AnyObject, sendFn: SendFn, sendSelector: Selector, mouse: MouseFn, button: ButtonFn, keyboard: KeyFn) {
@@ -225,7 +168,7 @@ final class HID {
 
     static func connect(to device: NSObject) -> Result<HID, SimFailure> {
         func symbol<T>(_ name: String, as type: T.Type) -> T? {
-            guard let pointer = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil } // RTLD_DEFAULT
+            guard let pointer = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }
             return unsafeBitCast(pointer, to: type)
         }
         guard let mouse = symbol("IndigoHIDMessageForMouseNSEvent", as: MouseFn.self),
@@ -245,7 +188,6 @@ final class HID {
             return .failure(SimFailure(message: CoreSim.unsupported("the HID client's init and send methods")))
         }
         var error: Unmanaged<NSError>?
-        // `init` takes ownership of what `alloc` returned and returns +1.
         let client = withUnsafeMutablePointer(to: &error) { pointer in
             unsafeBitCast(method_getImplementation(initMethod), to: InitFn.self)(
                 allocated, initSelector, device, UnsafeMutableRawPointer(pointer))
@@ -258,7 +200,6 @@ final class HID {
                             sendSelector: sendSelector, mouse: mouse, button: button, keyboard: key))
     }
 
-    /// Sends a message the Indigo functions allocated; the client frees it.
     private func send(_ message: UnsafeMutableRawPointer?) {
         guard let message else { return }
         let done: @convention(block) (NSError?) -> Void = { [weak self] error in
@@ -267,7 +208,6 @@ final class HID {
         sendFn(client, sendSelector, message, true, queue, done as AnyObject)
     }
 
-    /// Sends later touches to `screen`.
     func route(to screen: TouchScreen) {
         queue.async {
             self.screen = screen
@@ -275,26 +215,16 @@ final class HID {
         }
     }
 
-    /// Indigo's digitizer service commands.
     private enum DigitizerCommand: UInt32 {
         case create = 1, remove = 2
     }
 
-    /// Gives the routed screen a fresh digitizer, as Xcode's display view
-    /// does for screens without the built-in one. backboardd aborts on a
-    /// touch for a screen with no digitizer, or for one whose digitizer was
-    /// disconnected (as it is when that panel powers off, say when the Duo
-    /// folds shut and locks), and a backboardd restart forgets them all. So
-    /// before every touch the old one is removed and a new one made.
     private func registerDigitizer() {
         guard case .screen(let id, let uniqueID) = screen else { return }
         send(digitizerCommand(.remove, screenID: id, uniqueID: nil))
         send(digitizerCommand(.create, screenID: id, uniqueID: uniqueID))
     }
 
-    /// Indigo's service command: one 0xa0-byte payload, the command, the
-    /// target, built in, then the screen's unique ID as a C string of at
-    /// most 63 bytes.
     private func digitizerCommand(_ command: DigitizerCommand, screenID: UInt32, uniqueID: String?) -> UnsafeMutableRawPointer? {
         guard let message = calloc(1, 0xc0) else { return nil }
         message.storeBytes(of: UInt32(0xa0), toByteOffset: 0x18, as: UInt32.self)
@@ -316,7 +246,6 @@ final class HID {
         }
     }
 
-    /// One touch event at `point`, as fractions of the screen from its top left.
     func touch(_ phase: Phase, at point: CGPoint) {
         queue.async { self.touchNow(phase, at: point) }
     }
@@ -331,11 +260,9 @@ final class HID {
         case .moved: type = .leftMouseDragged
         case .up: type = .leftMouseUp
         }
-        // A move within 16 ms of the last comes back nil: Indigo drops it.
         send(mouse(&location, nil, touchTarget, UInt(type.rawValue), CGSize(width: 1, height: 1), 0))
     }
 
-    /// A tap at `point` (fractions of the screen); returns once it's sent.
     func tap(at point: CGPoint) {
         queue.sync {
             touchNow(.down, at: point)
@@ -344,7 +271,6 @@ final class HID {
         }
     }
 
-    /// A straight drag from `start` to `end` over `duration` seconds.
     func swipe(from start: CGPoint, to end: CGPoint, duration: TimeInterval) {
         queue.sync {
             let steps = max(2, Int(duration / 0.017))
@@ -366,13 +292,10 @@ final class HID {
         }
     }
 
-    /// A key going down or up, by USB HID usage (page 7).
     func key(_ usage: UInt32, down: Bool) {
         queue.async { self.send(self.keyboard(usage, down ? 1 : 2)) }
     }
 
-    /// Types `text` key by key on a US layout; returns the characters it
-    /// couldn't type, which are skipped.
     @discardableResult
     func type(_ text: String) -> [Character] {
         var skipped: [Character] = []
@@ -391,7 +314,6 @@ final class HID {
     }
 }
 
-/// USB HID keyboard usages (page 7) for a US layout.
 enum Keys {
     static let leftShift: UInt32 = 0xe1
 
@@ -428,7 +350,6 @@ enum Keys {
         return nil
     }
 
-    /// macOS virtual key codes (ANSI) to HID usages, for typing in the pane.
     static let fromKeyCode: [UInt16: UInt32] = [
         0x00: 0x04, 0x0b: 0x05, 0x08: 0x06, 0x02: 0x07, 0x0e: 0x08, 0x03: 0x09, 0x05: 0x0a, 0x04: 0x0b,
         0x22: 0x0c, 0x26: 0x0d, 0x28: 0x0e, 0x25: 0x0f, 0x2e: 0x10, 0x2d: 0x11, 0x1f: 0x12, 0x23: 0x13,
@@ -440,31 +361,21 @@ enum Keys {
         0x7d: 0x51, 0x7e: 0x52, 0x73: 0x4a, 0x77: 0x4d, 0x74: 0x4b, 0x79: 0x4e,
     ]
 
-    /// Modifier flags to the left-hand modifier usages.
     static let modifiers: [(flag: NSEvent.ModifierFlags, usage: UInt32)] = [
         (.control, 0xe0), (.shift, 0xe1), (.option, 0xe2),
     ]
 }
 
-// MARK: - The phone
 
-/// Glass the live screen can be drawn on.
 struct Glass {
-    /// Its nodes. The Duo's inner screen is two: the half that stays and,
-    /// below it in the tree, the half that folds.
     let nodes: [SCNNode]
-    /// Its size in `pivot`'s units, the main screen being 1 tall.
     let size: CGSize
 
     func contains(_ node: SCNNode) -> Bool { nodes.contains { $0 === node } }
 }
 
-/// The iPhone Duo's hinge. Its left half turns about the hinge onto the
-/// right; folded, the cover on the back of that half faces front.
 struct Fold {
-    /// Turn these about Y from 0 (open) to π (folded).
     let hinges: [SCNNode]
-    /// Moves so the glass in use stays centred.
     let holder: SCNNode
     let cover: Glass
     let openPosition: SIMD3<Float>
@@ -473,25 +384,15 @@ struct Fold {
     let foldedSize: CGSize
 }
 
-/// The 3D phone: leaf's iPhone model, turned to face +Z with its screen
-/// centred on the origin and 1 unit tall, and the screen mesh given UVs that
-/// span the display, (0, 0) at its top left.
 struct Phone {
     let scene: SCNScene
-    /// Turn this to turn the phone.
     let pivot: SCNNode
-    /// The main screen. In `pivot`'s space it spans ±width/2 across and
-    /// ±0.5 up and down, at z = 0.
     var screen: Glass
-    /// Shows the simulator. Glass not in use is `dark`.
     let material: SCNMaterial
     let dark: SCNMaterial
-    /// The whole phone's size, screen heights.
     var size: CGSize
-    /// Present on the iPhone Duo.
     let fold: Fold?
 
-    /// A flat 2D screen with no 3D phone chassis (`--2d` / `--flat`).
     static func flat(aspect: CGFloat = 9.0 / 20.0) -> Phone {
         let scene = SCNScene()
         let pivot = SCNNode()
@@ -525,44 +426,28 @@ struct Phone {
         )
     }
 
-    /// What leaf needs to know about one of its phone models.
     struct Model {
-        /// The screen's material.
         let screenMaterial: String
-        /// Prefixes of the nodes that sit on the screen (the Dynamic
-        /// Island), which are lifted just above it.
         var onScreen: [String] = []
-        /// Which way the screen faces in its mesh's own space.
         var facing: Facing = .plusZ
-        /// The file holds more than one phone (a showcase of front and
-        /// back); every mesh beside the screen's phone is dropped.
         var showcase = false
-        /// Materials of the clear cover glass over the screen. Clicks pass
-        /// through it to the screen below.
         var coverGlass: [String] = []
 
         enum Facing { case plusZ, minusZ }
     }
 
-    /// The category of every node a click can land on. Cover glass gets
-    /// another, so hit tests that ask for this one skip it.
     static let clickable = 1
     static let clickThrough = 1 << 1
 
-    /// leaf's models, by file name (Rust's `Body::model` picks one).
     static let models: [String: Model] = [
         "galaxy-s26-ultra.usdz": Model(screenMaterial: "Screen"),
         "iphone.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-duo-open.usdz": Model(screenMaterial: "COLOUR_Cherry_Screen", onScreen: ["Front_Cam", "Front_Sensor"]),
         "iphone-17-pro-max.usdz": Model(screenMaterial: "_7ProMax_Screen", facing: .minusZ, coverGlass: ["_7ProMax_glass"]),
     ]
-    /// The Duo's cover display, on the back of its left half.
     static let coverMaterial = "C_NS_Screen_Outer"
-    /// The Duo's hinge line, in the model's own space: x = 0, z = this. Its
-    /// open and folded models differ by half a turn about it.
     static let hingeZ: Float = 0.002584
 
-    /// A surface's look: its base colour and how metal and rough it is.
     struct Finish {
         let red: CGFloat, green: CGFloat, blue: CGFloat
         let metalness: CGFloat, roughness: CGFloat
@@ -578,8 +463,6 @@ struct Phone {
         }
     }
 
-    /// The Duo's black finish, by material. The model's bake kept only its
-    /// sides' colour; every other body part came out the default near-white.
     static let duoFinish: [String: Finish] = {
         let black = Finish.gray(0.012, metalness: 0, roughness: 0.4)
         let backGlass = Finish(red: 0.028, green: 0.03, blue: 0.036, metalness: 0.15, roughness: 0.32)
@@ -636,7 +519,6 @@ struct Phone {
         let material = SCNMaterial()
         material.lightingModel = .constant
         if !model.coverGlass.isEmpty {
-            // Only the cover glass is translucent. Draw the framebuffer behind it as opaque.
             material.blendMode = .replace
         }
         material.diffuse.contents = NSColor.black
@@ -645,7 +527,6 @@ struct Phone {
         material.diffuse.minificationFilter = .linear
         material.diffuse.wrapS = .clamp
         material.diffuse.wrapT = .clamp
-        // Letterboxing: a mask in the glass's own UVs blacks out around the picture.
         material.multiply.contents = NSColor.white
         material.isDoubleSided = false
         let dark = SCNMaterial()
@@ -670,9 +551,6 @@ struct Phone {
             }
         }
 
-        // The screen and the island share a depth; lift each a hair (in
-        // screen heights, as the models' units differ) so the island stays
-        // on top and nothing flickers.
         screen.simdLocalTranslate(by: SIMD3(0, 0, (backward ? -height : height) * 0.00006))
         scene.rootNode.enumerateHierarchy { node, _ in
             if let name = node.name, model.onScreen.contains(where: name.hasPrefix) {
@@ -687,14 +565,11 @@ struct Phone {
         let holder = SCNNode()
         let worldToScreen = screen.simdWorldTransform.inverse
         for child in scene.rootNode.childNodes { holder.addChildNode(child) }
-        // A screen facing -Z is turned half a turn about Y to face the camera.
         let toFront = backward ? simd_float4x4(simd_quatf(angle: .pi, axis: SIMD3(0, 1, 0))) : matrix_identity_float4x4
         holder.simdTransform = toFront * scale * move * worldToScreen
         let pivot = SCNNode()
         pivot.addChildNode(holder)
         scene.rootNode.addChildNode(pivot)
-        // Every mesh's box corners in `pivot`'s space. A node's own bounding
-        // box doesn't follow its children's turns until a frame draws.
         func bodySize() -> CGSize {
             var low = SIMD2<Float>(repeating: .infinity), high = SIMD2<Float>(repeating: -.infinity)
             pivot.enumerateHierarchy { node, _ in
@@ -735,8 +610,6 @@ struct Phone {
                               material: material, dark: dark, size: openSize, fold: fold))
     }
 
-    /// Drops every mesh that sits beside the screen's phone rather than
-    /// within it: a showcase file's other phones.
     static func keepScreensPhone(_ scene: SCNScene, screen: SCNNode) {
         let (low, high) = screen.boundingBox
         let margin = Float(high.x - low.x) * 0.25
@@ -754,7 +627,6 @@ struct Phone {
         for node in beside { node.removeFromParentNode() }
     }
 
-    /// The first node drawn with `material`.
     static func node(in scene: SCNScene, material: String) -> SCNNode? {
         var found: SCNNode?
         scene.rootNode.enumerateHierarchy { node, stop in
@@ -766,9 +638,6 @@ struct Phone {
         return found
     }
 
-    /// Gives `node`'s flat mesh UVs straight across it, from its own XY
-    /// plane, (0, 0) at the top left; `mirrored` for glass that faces -Z.
-    /// Returns its width and height, or nil for a mesh it can't read.
     static func mapUVs(_ node: SCNNode, mirrored: Bool) -> (Float, Float)? {
         guard let geometry = node.geometry, let vertices = geometry.sources(for: .vertex).first,
               vertices.usesFloatComponents, vertices.bytesPerComponent == 4, vertices.componentsPerVector >= 2 else { return nil }
@@ -789,7 +658,6 @@ struct Phone {
         let uvSource = SCNGeometrySource(data: uvs.withUnsafeBufferPointer { Data(buffer: $0) }, semantic: .texcoord,
                                          vectorCount: uvs.count, usesFloatComponents: true, componentsPerVector: 2,
                                          bytesPerComponent: 4, dataOffset: 0, dataStride: MemoryLayout<SIMD2<Float>>.stride)
-        // The new UVs follow the positions' indices.
         let kept = geometry.sources.indices.filter { geometry.sources[$0].semantic != .texcoord }
         let channels = geometry.geometrySourceChannels.map { channels in
             kept.map { channels[$0] } + [channels[geometry.sources.firstIndex { $0 === vertices } ?? 0]]
@@ -801,10 +669,6 @@ struct Phone {
         return (width, height)
     }
 
-    /// Splits every mesh under `root` at the hinge: triangles left of it move
-    /// onto a node that turns about the hinge line. Returns those turning
-    /// nodes, and the node each split mesh's left half went to, by the
-    /// original node.
     static func splitAtHinge(_ root: SCNNode) -> ([SCNNode], [ObjectIdentifier: SCNNode]) {
         var meshes: [SCNNode] = []
         root.enumerateHierarchy { node, _ in if node.geometry != nil { meshes.append(node) } }
@@ -813,8 +677,6 @@ struct Phone {
         for node in meshes {
             guard let geometry = node.geometry, let (points, channel) = positions(geometry) else { continue }
             var stay: [(SCNGeometryElement, SCNMaterial?)] = [], turn: [(SCNGeometryElement, SCNMaterial?)] = []
-            // The halves share the vertex data, so each gets the box of the
-            // corners it uses rather than the whole mesh's.
             var stayBox = Box(), turnBox = Box()
             for (index, part) in geometry.elements.enumerated() {
                 let material = geometry.materials.isEmpty ? nil : geometry.materials[index % geometry.materials.count]
@@ -856,7 +718,6 @@ struct Phone {
         return (hinges, moved)
     }
 
-    /// A bounding box grown one point at a time.
     struct Box {
         var low = SIMD3<Float>(repeating: .infinity)
         var high = SIMD3<Float>(repeating: -.infinity)
@@ -875,8 +736,6 @@ struct Phone {
         return result
     }
 
-    /// Each vertex's position, and the index channel positions use; nil for
-    /// a vertex format this can't read.
     private static func positions(_ geometry: SCNGeometry) -> ([SIMD3<Float>], Int)? {
         guard let vertices = geometry.sources(for: .vertex).first, vertices.usesFloatComponents,
               vertices.bytesPerComponent == 4, vertices.componentsPerVector >= 3 else { return nil }
@@ -894,13 +753,10 @@ struct Phone {
     }
 }
 
-/// A triangle element's indices, one or more channels of them (positions,
-/// normals and UVs can each have their own), interleaved per corner or not.
 struct Triangles {
     let count: Int
     let channels: Int
     let interleaved: Bool
-    /// Every index, widened, in the element's own order.
     let words: [UInt32]
 
     init?(_ element: SCNGeometryElement) {
@@ -921,7 +777,6 @@ struct Triangles {
         }
     }
 
-    /// Where corner `corner` of `triangle`'s index in `channel` sits in `words`.
     private func offset(_ triangle: Int, _ corner: Int, _ channel: Int) -> Int {
         interleaved ? (triangle * 3 + corner) * channels + channel : channel * count * 3 + triangle * 3 + corner
     }
@@ -930,7 +785,6 @@ struct Triangles {
         words[offset(triangle, corner, min(channel, channels - 1))]
     }
 
-    /// An element of just `triangles`, laid out like this one.
     func element(_ triangles: [Int]) -> SCNGeometryElement {
         var picked: [UInt32] = []
         picked.reserveCapacity(triangles.count * 3 * channels)
@@ -949,7 +803,6 @@ struct Triangles {
     }
 }
 
-/// The phone's turn and the camera's distance, eased toward their targets.
 struct Orbit {
     var yaw: CGFloat = -0.32
     var pitch: CGFloat = 0.1
@@ -971,8 +824,6 @@ struct Orbit {
     }
 }
 
-/// The SceneKit view the phone is drawn in; it passes mouse and keys to the
-/// simulator pane, which decides what they do.
 final class PhoneView: SCNView {
     weak var owner: Simulator?
 
@@ -997,7 +848,6 @@ final class PhoneView: SCNView {
     }
 }
 
-/// The rectangle being marked on the screen to ask about.
 final class Marquee: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
@@ -1010,17 +860,13 @@ final class Marquee: NSView {
     }
 }
 
-/// The body drawn around the simulator's screen.
 enum Chassis {
-    /// The single-screen iPhone.
     case phone
-    /// The foldable iPhone Duo, folded or open.
     case duo(Pose)
 
     enum Pose { case folded, open }
 }
 
-/// The card at the bottom: the question about the screen, and what became of it.
 final class AskCard: NSView {
     let field = NSTextField()
     let note = NSTextField(labelWithString: "")
@@ -1076,9 +922,7 @@ final class AskCard: NSView {
     }
 }
 
-// MARK: - Simulator pane
 
-/// Reads the Rust gRPC client's framed RGBA output off the capture queue.
 private final class AndroidFrameStream {
     struct Frame {
         let width: Int
@@ -1159,8 +1003,6 @@ private final class AndroidFrameStream {
     }
 }
 
-/// Android streams frames over gRPC and falls back to ADB capture.
-/// The Rust driver also handles ADB input when there's no Leaf pane.
 final class AndroidDisplay {
     let adb: String
     let serial: String
@@ -1171,7 +1013,6 @@ final class AndroidDisplay {
     var loadingFrame = false
     private let metal: MTLDevice?
     private let textures: MTKTextureLoader?
-    // Owned by the capture queue; `scrcpyLock` lets `touch()` read `scrcpy` safely.
     private let scrcpyLock = NSLock()
     private var stream: AndroidFrameStream?
     private var scrcpy: ScrcpyFrameStream?
@@ -1181,7 +1022,6 @@ final class AndroidDisplay {
     private var nextDecorationCheck: TimeInterval = -.infinity
     private var lastADBFrameAt: TimeInterval = -.infinity
     private var lastFrame: MTLTexture?
-    // Only the input queue reads or changes the shell.
     private var shell: Process?
     private var shellInput: FileHandle?
     private var touchStream: ScrcpyFrameStream?
@@ -1257,8 +1097,6 @@ final class AndroidDisplay {
                 self.stream = nil
             }
         }
-        // Start scrcpy-server for non-emulator ADB devices, or as a fast
-        // fallback when an emulator wasn't booted with gRPC.
         if triedStreaming && stream == nil && !triedScrcpy {
             triedScrcpy = true
             if let metal {
@@ -1291,7 +1129,6 @@ final class AndroidDisplay {
         if let data = run(adb, ["-s", serial, "exec-out", "screencap"]),
            let texture = rawTexture(data) { return texture }
 
-        // Older or vendor images can return a different framebuffer format.
         guard let data = run(adb, ["-s", serial, "exec-out", "screencap", "-p"]),
               let src = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
@@ -1299,8 +1136,6 @@ final class AndroidDisplay {
     }
 
     private func rawTexture(_ data: Data) -> MTLTexture? {
-        // AOSP screencap writes little-endian width, height, pixel format and
-        // color space, then one tightly packed row at a time.
         guard data.count >= 12 else { return nil }
         return data.withUnsafeBytes { bytes in
             func header(_ offset: Int) -> Int {
@@ -1326,9 +1161,6 @@ final class AndroidDisplay {
         return texture
     }
 
-    /// ADB capture omits the round-corner overlay. The gRPC stream includes
-    /// it, so make it transparent before switching to gRPC. SystemUI may
-    /// register the command after Android reports that boot is complete.
     static func makeScreenDecorationsTransparent(command: (String) -> Data?) -> Bool {
         guard let help = command("cmd statusbar screen-decor --help"),
               String(decoding: help, as: UTF8.self).contains("--color") else { return false }
@@ -1370,7 +1202,6 @@ final class AndroidDisplay {
 
     func touch(_ phase: String, at point: CGPoint, size: CGSize, failed: @escaping () -> Void) {
         input.async {
-            // Keep the gesture on its original input path if scrcpy connects midway.
             if phase == "DOWN" {
                 self.scrcpyLock.lock()
                 let stream = self.scrcpy
@@ -1378,7 +1209,6 @@ final class AndroidDisplay {
                 self.touchStream = stream
             }
             if let stream = self.touchStream {
-                // scrcpy maps encoded video pixels to device coordinates on the server.
                 let (x, y) = Self.touchPixels(point, size: size)
                 if phase == "UP" { self.touchStream = nil }
                 if stream.sendTouch(phase, x: x, y: y, width: Int(size.width), height: Int(size.height)) {
@@ -1419,7 +1249,6 @@ final class AndroidDisplay {
         let process = Process()
         let pipe = Pipe()
         let writer = pipe.fileHandleForWriting
-        // The transport can disappear between isRunning and write.
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         process.executableURL = URL(fileURLWithPath: adb)
         process.arguments = ["-s", serial, "shell", "-T"]
@@ -1452,8 +1281,6 @@ final class AndroidDisplay {
         shell = nil
     }
 
-    // These requests are small enough to write before draining the reply.
-    // Leaf's CLI sends an object, and the helper returns its answer unchanged.
     func drive(_ request: [String: Any]) -> [String: Any] {
         guard let data = try? JSONSerialization.data(withJSONObject: request),
               let reply = run(leaf, ["sim", "--android-drive", id], input: data),
@@ -1491,23 +1318,15 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     var terminalSurface: SimSurface?
     var phone: Phone?
-    /// The body the screen is drawn on. The Duo starts folded, as its iOS does.
     var chassis: Chassis
-    /// True while the Duo folds or opens; touches wait for it.
     var folding = false
-    /// On the Duo: whether touches are routed to the screen shown. Each
-    /// screen has its own digitizer, set up after it's shown; until then
-    /// touches would land on the other one. Other iPhones are always routed.
     var routed = false
     var touchable: Bool { pose == nil || routed }
     var orbit = Orbit()
     var device: NSObject?
     var display: NSObject?
-    /// Polls for surface swaps, when they can't be watched (`pollSurfaces`).
     var surfacePoll: Timer?
-    /// The Duo's two screens, once both are up.
     var duoDisplays: (cover: NSObject, inner: NSObject)?
-    /// The Duo's hinge helper's stdin, while it runs.
     var hingeInput: FileHandle?
     var lastHingeAngle: Double?
     var surface: IOSurface?
@@ -1519,34 +1338,23 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     var dragging: Dragging = .none
     var heldModifiers: NSEvent.ModifierFlags = []
 
-    // Asking the agent about the screen
     var marking = false
     var askShown = false
     var mark: CGRect?
     var markStart: CGPoint?
-    /// Questions sent to leaf and not answered yet. leaf answers them one
-    /// at a time, in order, so each reply belongs to the oldest of them.
     var unanswered = 0
-    /// Counts openings of the Ask card; a reply or timer meant for an
-    /// earlier opening leaves a newer one alone.
     var askOpening = 0
-    /// The opening the newest question was sent from.
     var askedFrom: Int?
-    /// Whether the open card's question is on its way.
     var asking: Bool { unanswered > 0 && askedFrom == askOpening }
     var agentName: String = {
         let name = ProcessInfo.processInfo.environment["LEAF_AGENT"] ?? ""
         return name.isEmpty ? "your agent" : name
     }()
 
-    /// What a mouse drag that started in the pane is doing.
     enum Dragging {
         case none
-        /// A finger on the screen, last at this point (fractions of the screen).
         case touch(CGPoint)
-        /// Turning the phone, last at this window point.
         case turning(CGPoint)
-        /// Marking part of the screen to ask about, from this view point.
         case marking(CGPoint)
     }
 
@@ -1571,7 +1379,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         build()
     }
 
-    // MARK: Building
 
     func build() {
         window.isReleasedWhenClosed = false
@@ -1649,7 +1456,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         else { super.closePane() }
     }
 
-    /// Simulator shortcuts that stay here even when Rex binds them.
     static let reserved: Set<Chord> = Set([
         "cmd+w", "cmd+q", "shift+cmd+h", "cmd+l", "cmd+v", "cmd+0", "cmd+=", "shift+cmd++", "cmd+-", "cmd+f", "shift+cmd+a",
     ].compactMap(Chord.init))
@@ -1721,30 +1527,24 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         statusLabel.textColor = .systemRed
     }
 
-    // MARK: The phone
 
-    /// The Duo's pose; nil on the iPhone.
     var pose: Chassis.Pose? {
         if case .duo(let pose) = chassis { return pose }
         return nil
     }
 
-    /// The glass the simulator is drawn on: the Duo's cover while it's folded.
     var glass: Glass? {
         guard let phone else { return nil }
         if pose == .folded, let fold = phone.fold { return fold.cover }
         return phone.screen
     }
 
-    /// The whole body's size now, screen heights.
     var bodySize: CGSize {
         guard let phone else { return .zero }
         guard let fold = phone.fold else { return phone.size }
         return pose == .folded ? fold.foldedSize : fold.openSize
     }
 
-    /// True when the picture lies a quarter turn from the glass: the Duo's
-    /// inner screen is portrait in its framebuffer but held landscape.
     var quarterTurned: Bool {
         guard !flat, let glass, let surface else { return false }
         return (surface.width < surface.height) != (glass.size.width < glass.size.height)
@@ -1756,9 +1556,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         return CGSize(width: surface.width, height: surface.height)
     }
 
-    /// Where the picture sits on the glass, as fractions of it, after any
-    /// quarter turn. A picture of another shape than the glass is fitted in
-    /// the middle with black beside it.
     var picture: CGRect {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
         guard let glass, let size = frameSize, size.width > 0, size.height > 0 else { return whole }
@@ -1771,7 +1568,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     let flat = ProcessInfo.processInfo.environment["LEAF_SIM_FLAT"] == "1"
 
-    /// Lights the glass in use and darkens the rest.
     func dressGlass() {
         if flat, var current = phone, let size = frameSize, size.width > 0, size.height > 0 {
             let aspect = size.width / size.height
@@ -1809,9 +1605,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    /// Takes a point on a landscape picture, (x, y) from its top left, to the
-    /// portrait framebuffer under it: (y, 1 - x). iOS holds the open Duo's
-    /// inner screen with the framebuffer's top along the picture's right.
     static let quarterTurn: SCNMatrix4 = {
         var turn = SCNMatrix4Identity
         turn.m11 = 0
@@ -1822,8 +1615,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         return turn
     }()
 
-    /// Which body to draw: the model `leaf sim install` downloaded, which
-    /// leaf passes as LEAF_SIM_MODEL.
     func modelURL() -> URL? {
         guard let path = ProcessInfo.processInfo.environment["LEAF_SIM_MODEL"], !path.isEmpty else { return nil }
         return URL(fileURLWithPath: path)
@@ -1868,10 +1659,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    /// Folds or opens the Duo: its left half swings about the hinge, and
-    /// iOS's hinge follows. Folded, the cover faces front; open, the inner
-    /// screen does. Folding shut locks the phone, as on the device; a tap on
-    /// the cover wakes it.
     @objc func toggleFold() {
         guard canFold, let pose, let phone, let fold = phone.fold else { return }
         let opening = pose == .folded
@@ -1891,11 +1678,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             let eased = t < 0.5 ? 4 * t * t * t : 1 - pow(2 - 2 * t, 3) / 2
             for hinge in fold.hinges { hinge.simdEulerAngles.y = from + (to - from) * eased }
             fold.holder.simdPosition = start + (end - start) * eased
-            // iOS's hinge follows the model's, so its own fold transition
-            // plays in step.
             let degrees = Double(opening ? eased : 1 - eased) * 180
             DispatchQueue.main.async { self?.moveHinge(to: degrees, settled: false) }
-            // Halfway, the glass that ends up in front takes the picture.
             if !swapped, eased >= 0.5 {
                 swapped = true
                 DispatchQueue.main.async {
@@ -1920,7 +1704,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         SCNTransaction.commit()
     }
 
-    /// The dark screen breathes while the simulator starts.
     func pulseScreen() {
         guard let phone else { return }
         let period = 2.4
@@ -1932,7 +1715,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         phone.pivot.runAction(.repeatForever(pulse), forKey: "loading")
     }
 
-    /// Moves the camera back far enough that the whole phone fits, with room.
     func frameCamera() {
         guard phone != nil, let camera = phoneView.pointOfView, phoneView.bounds.width > 0, phoneView.bounds.height > 0 else { return }
         let aspect = phoneView.bounds.width / phoneView.bounds.height
@@ -1957,9 +1739,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         SCNTransaction.commit()
     }
 
-    /// Idle sway and the coast after a flick at the pane's animation cadence.
     func animate() {
-        // Nothing to draw while the pane is hidden.
         let nativeView = terminalSurface == nil && shown
         if phoneView.rendersContinuously != nativeView { phoneView.rendersContinuously = nativeView }
         guard phone != nil, nativeView || terminalSurface != nil else { return }
@@ -2013,9 +1793,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         return canFold
     }
 
-    /// Where `event` lands on the simulator's picture, as fractions from its
-    /// top left; nil when it misses. `slide` keeps a finger that's already
-    /// down on the screen even when the phone's body is in front.
     func screenPoint(_ event: NSEvent, slide: Bool) -> CGPoint? {
         guard let glass, let root = glass.nodes.first, !folding else { return nil }
         let point = phoneView.convert(event.locationInWindow, from: nil)
@@ -2027,7 +1804,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
         let hits = terminalSurface?.hitTest(point, options: options) ?? phoneView.hitTest(point, options: options)
         guard let hit = hits.first, glass.contains(hit.node) else { return nil }
-        // The UVs `Phone.mapUVs` gave the glass, (0, 0) at its top left, as stored.
         let uv = hit.textureCoordinates(withMappingChannel: 0)
         let fit = picture
         let across = (uv.x - fit.minX) / fit.width, down = (uv.y - fit.minY) / fit.height
@@ -2036,7 +1812,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         return (0...1).contains(x) && (0...1).contains(y) ? CGPoint(x: x, y: y) : nil
     }
 
-    // MARK: Mouse
 
     func mouseDown(_ event: NSEvent) {
         checkForShutdown()
@@ -2058,7 +1833,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
                 return
             }
             if let hid {
-                // The Duo's screen changed and its touches aren't routed yet.
                 guard touchable else { return }
                 dragging = .touch(point)
                 hid.touch(.down, at: point)
@@ -2165,9 +1939,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         magnify(by: 1 + event.magnification)
     }
 
-    // MARK: Keys
 
-    /// Typing goes to the simulator; command shortcuts stay with the menus.
     func keyDown(_ event: NSEvent) -> Bool {
         lastInputAt = Date()
         guard !event.modifierFlags.contains(.command) else { return false }
@@ -2248,9 +2020,7 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     @objc func pressBack() { androidAction(["button": ["name": "back"]]) }
     @objc func pressRecents() { androidAction(["button": ["name": "recents"]]) }
 
-    /// Pastes the clipboard's text by typing it.
     @objc func paste() {
-        // While a question is typed, Paste is the field's, not the phone's.
         if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
             editor.paste(nil)
             return
@@ -2300,7 +2070,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         keyboard.async { work(hid) }
     }
 
-    // MARK: Starting the simulator
 
     private func bootAndroid(_ android: AndroidDisplay) {
         startServer()
@@ -2370,9 +2139,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
                 }
                 return .success((set, device))
             }.flatMap { found -> Result<(NSObject, NSObject), SimFailure> in
-                // The device's lock is waited for here, off the main thread:
-                // a closed pane's guardian may be shutting it down. `started`
-                // reads its state and claims it while it's held.
                 guard let owner, !BootOwner.lock(owner, wait: 60) else { return .success(found) }
                 return .failure(SimFailure(message: "Another leaf pane is still shutting \(name) down. Wait a moment, then open it again."))
             }
@@ -2387,20 +2153,12 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     func started(_ device: NSObject) {
         self.device = device
-        // `boot` took the device's lock: held while the state is read and the
-        // device claimed, so a gone pane's guardian can't shut it down in
-        // between. One already shutting it down finished first, so the state
-        // read here is fresh.
         defer { if let owner = ownerFile { BootOwner.unlock(owner) } }
         let state = CoreSim.object(device, "stateString") as? String
         let booted = state == "Booted"
-        // Booted, but by a leaf pane that's gone: still leaf's to shut down.
-        // The Duo is shut down with its pane however it was booted: it's
-        // heavy, and nothing but leaf drives its cover.
         bootedHere = !booted || BootOwner.orphaned(ownerFile) || pose != nil
         if bootedHere, !guardShutdown() {
             bootedHere = false
-            // Nothing would shut a device booted now down again.
             if !booted {
                 fail(SimFailure(message: "leaf couldn't start the helper that shuts \(name) down when this pane closes, so it didn't boot it. Boot it with `xcrun simctl boot \(udid)` (it then stays on after the pane closes) and open it again."))
                 return
@@ -2410,7 +2168,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             showStatus("Booting \(name)…", busy: true)
             simctl(["boot", udid]) { [weak self] status, output in
                 guard let self else { return }
-                // "Unable to boot device in current state: Booted" is fine.
                 if status != 0 && !output.contains("current state: Booted") {
                     self.bootedHere = false
                     if let owner = self.ownerFile { BootOwner.release(owner) }
@@ -2426,7 +2183,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    /// Shows what `simctl bootstatus` reports until the device is ready.
     func followBoot() {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
@@ -2464,7 +2220,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    /// A `bootstatus` line worth showing, cleaned up; nil for noise.
     static func bootStep(_ line: String) -> String? {
         let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !text.hasPrefix("Monitoring boot status"), !text.contains("<private>") else { return nil }
@@ -2480,15 +2235,9 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 
     var booted = false
-    /// `bootstatus`'s last line, for when it fails.
     var lastBootLine: String?
-    /// True after `bootstatus` failed before the screen appeared.
     var bootFailed = false
 
-    /// `bootstatus` exited. A failure there isn't always fatal (it reports
-    /// "Data Migration Failed" on devices that then run fine), so it only
-    /// counts while the screen hasn't appeared; `attachDisplay` clears it
-    /// if the screen comes after all.
     func bootFinished(_ status: Int32) {
         guard !didShutDown else { return }
         booted = true
@@ -2503,8 +2252,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    /// Fades the boot progress out once the screen is live; a message that
-    /// isn't progress (a failure) stays.
     func fadeStatus() {
         guard !spinner.isHidden else { return }
         if let terminalSurface {
@@ -2523,10 +2270,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         })
     }
 
-    /// Waits for the display to appear (it does early in the boot, so the
-    /// boot animation shows), then puts it on the phone. The Duo has two:
-    /// its cover, the smaller, and its inner screen; both are wanted (or
-    /// after a few seconds, whichever came), and its hinge starts folded.
     func attachDisplay(tries: Int) {
         guard let device else { return }
         let screens = CoreSim.builtInDisplays(of: device).compactMap { display in
@@ -2557,7 +2300,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         if !watched { pollSurfaces() }
         if pose != nil {
             startHinge()
-            // Opened before the screens were up: catch up.
             showDuoScreen()
         }
         switch HID.connect(to: device) {
@@ -2570,7 +2312,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
         updateControls()
         if bootFailed, hid != nil {
-            // bootstatus gave up, but the screen came: it was a false alarm.
             bootFailed = false
             status.isHidden = true
             statusLabel.textColor = .labelColor
@@ -2583,19 +2324,14 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     func surfaceChanged() {
         guard let display, let latest = CoreSim.surface(of: display), latest !== surface else { return }
         show(latest)
-        // A swapped surface can mean a restarted display server, with new IDs.
         routeTouches(to: latest)
     }
 
-    /// Shows the Duo's screen that faces front: the inner one open, the
-    /// cover folded.
     func showDuoScreen() {
         guard !didShutDown else { return }
         if duoDisplays == nil { findDuoDisplays() }
         guard let pose else { return }
         guard let duoDisplays else {
-            // The inner screen isn't up yet: look again until it is, or
-            // the phone is folded, when the cover will do.
             if pose == .open {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showDuoScreen() }
             }
@@ -2606,13 +2342,10 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         display = wanted
         if let latest = CoreSim.surface(of: wanted) {
             show(latest)
-            // Mid-fold, the fold's end routes touches; found late, route now.
             if !folding { routeTouches(to: latest) }
         }
     }
 
-    /// Looks again for the Duo's two screens, when the inner one wasn't up
-    /// in time for `attachDisplay`, and watches the one that's new.
     func findDuoDisplays() {
         guard pose != nil, let device else { return }
         let screens = CoreSim.builtInDisplays(of: device).compactMap { display in
@@ -2630,27 +2363,17 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    /// Checks the shown screen's surface twice a second, for a display whose
-    /// surface swaps can't be watched. One timer serves every display, as
-    /// `surfaceChanged` reads whichever is shown.
     func pollSurfaces() {
         guard surfacePoll == nil else { return }
         surfacePoll = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.surfaceChanged() }
     }
 
-    /// Starts the hinge helper inside the Duo (src/duo-hinge.m), which tells
-    /// iOS where the hinge is, and folds it to match the phone.
-    /// The Duo's hinge helper beside this one; nil when this leaf was built
-    /// without it, and iOS can't leave the cover screen.
     static let hingeHelper: URL? = {
         guard let helper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("leaf-duo-hinge"),
               let size = (try? FileManager.default.attributesOfItem(atPath: helper.path))?[.size] as? Int, size > 0 else { return nil }
         return helper
     }()
 
-    /// Whether the Duo can open now: iOS's hinge has to move with the
-    /// model, or the pane would show the inner screen iOS isn't using.
-    /// Folding an open one is always allowed.
     var canFold: Bool { !flat && !didShutDown && pose != nil && !folding && (pose == .open || Simulator.hingeHelper != nil) }
 
     func startHinge() {
@@ -2680,15 +2403,11 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             fail(SimFailure(message: "Couldn't start the iPhone Duo's hinge helper (\(error.localizedDescription)), so \(name)'s iOS stays on its cover screen. Close the pane and open it again."))
             return
         }
-        // Writing to a helper that has exited must fail the write, not kill the pane.
         signal(SIGPIPE, SIG_IGN)
         hingeInput = input.fileHandleForWriting
         moveHinge(to: pose == .open ? 180 : 0, settled: true)
     }
 
-    /// Tells iOS the hinge is at `degrees` (0 shut, 180 flat). Mid-swing
-    /// steps smaller than a few degrees are skipped; a settled angle is
-    /// always sent.
     func moveHinge(to degrees: Double, settled: Bool) {
         guard !didShutDown else { return }
         if hingeInput == nil, !settled { return }
@@ -2696,24 +2415,17 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         guard let hingeInput else { return }
         if !settled, let last = lastHingeAngle, abs(degrees - last) < 4 { return }
         lastHingeAngle = degrees
-        // A helper that has exited fails the write; its termination handler
-        // clears `hingeInput`, and the next settled angle starts it again.
         try? hingeInput.write(contentsOf: Data(String(format: "%.1f\n", degrees).utf8))
     }
 
-    /// Points the Duo's touches at the screen leaf shows, found in `simctl io
-    /// enumerate` by its pixel size. Other iPhones keep the built-in
-    /// digitizer. Until this resolves, Duo touches go nowhere.
     func routeTouches(to surface: IOSurface, tries: Int = 0) {
         guard pose != nil else { return }
         routed = false
         let size = (surface.width, surface.height)
         simctl(["io", udid, "enumerate"]) { [weak self] status, output in
             guard let self, let hid = self.hid else { return }
-            // The phone folded or opened meanwhile; that change routes again.
             guard let shown = self.surface, (shown.width, shown.height) == size else { return }
             guard status == 0, let screen = Simulator.screen(in: output, width: size.0, height: size.1) else {
-                // A screen just switched on may not be listed yet.
                 if tries < 10 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                         guard let self, let shown = self.surface, (shown.width, shown.height) == size else { return }
@@ -2724,15 +2436,11 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
                 self.fail(SimFailure(message: "\(self.name)'s screen shows, but touches can't reach it: leaf couldn't find its \(size.0)×\(size.1) screen in `xcrun simctl io \(self.udid) enumerate`\(status == 0 ? "" : " (simctl exited with \(status))"). Close the pane and open it again."))
                 return
             }
-            // Touches queue on the HID's queue behind the route.
             hid.route(to: screen)
             self.routed = true
         }
     }
 
-    /// The connected screen `width`×`height` pixels in `simctl io enumerate`
-    /// output, whose entries read "Screen ID: 1", "Unique ID: <uuid>",
-    /// "Pixel Size: {1398, 2034}".
     static func screen(in enumeration: String, width: Int, height: Int) -> HID.TouchScreen? {
         var id: UInt32?, uniqueID: String?
         for line in enumeration.split(whereSeparator: \.isNewline) {
@@ -2753,14 +2461,13 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         return nil
     }
 
-    /// Puts `surface` on the phone's screen as a texture over the same memory.
     func show(_ surface: IOSurface) {
         guard let phone, let device = phoneView.device ?? MTLCreateSystemDefaultDevice() else { return }
         let format: MTLPixelFormat
         switch IOSurfaceGetPixelFormat(surface) {
-        case 0x52474241: format = .rgba8Unorm_srgb // 'RGBA'
-        case 0x6c313072: format = .bgr10a2Unorm // 'l10r'
-        default: format = .bgra8Unorm_srgb // 'BGRA'
+        case 0x52474241: format = .rgba8Unorm_srgb
+        case 0x6c313072: format = .bgr10a2Unorm
+        default: format = .bgra8Unorm_srgb
         }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: surface.width,
                                                                   height: surface.height, mipmapped: false)
@@ -2776,7 +2483,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         dressGlass()
     }
 
-    // MARK: Agent control
 
     func startServer() {
         guard server == nil, let path = ProcessInfo.processInfo.environment["LEAF_SIM_SOCKET"], !path.isEmpty else { return }
@@ -2787,12 +2493,10 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         case .success:
             server = control
         case .failure(let failure):
-            // The pane still works by hand; only the agent can't drive it.
             showStatus(failure.message, busy: false)
         }
     }
 
-    /// One request from `leaf sim`, on the server's thread (see `Driver`).
     func handle(_ request: [String: Any]) -> [String: Any] {
         if request["identify"] as? Bool == true { return ["ok": udid] }
         if let android {
@@ -2814,7 +2518,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
             guard let hid = self.hid, let surface = self.surface, let device = self.device else { return .starting }
             if self.folding || !self.touchable { return .folding }
             var info: [String: Any] = ["udid": self.udid, "name": self.name, "runtime": self.runtime]
-            // The Duo's screen in use, for `leaf sim screenshot`.
             if self.pose != nil { info["display"] = self.pose == .open ? "primary-1" : "primary" }
             let turned = self.quarterTurned
             return .live(LiveScreen(hid: hid, device: device,
@@ -2834,12 +2537,10 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    /// A ring where the agent touches, so the person sees what it does.
     func ripple(_ at: CGPoint) {
         DispatchQueue.main.async { [weak self] in
             guard let self, let phone = self.phone, let glass = self.glass else { return }
             let fit = self.picture
-            // `at` is a fraction of the framebuffer; the glass may show it a quarter turn round.
             let shown = self.quarterTurned ? CGPoint(x: 1 - at.y, y: at.x) : at
             let x = fit.minX + shown.x * fit.width, y = fit.minY + shown.y * fit.height
             let ring = SCNNode(geometry: SCNTorus(ringRadius: 0.035, pipeRadius: 0.004))
@@ -2859,7 +2560,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    // MARK: Asking the agent
 
     @objc func toggleAsk() {
         guard !didShutDown else { return }
@@ -2908,13 +2608,10 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         return false
     }
 
-    /// Hands the question to leaf, which saves a screenshot and sends both.
     @objc func sendAsk() {
         guard !asking else { return }
         var request: [String: Any] = ["question": askCard.field.stringValue]
         if let mark, let size = frameSize {
-            // `mark` is a fraction of the framebuffer. The open Duo's screenshot
-            // is landscape: a framebuffer point (x, y) is at (1 - y, x) there.
             let shot = quarterTurned
                 ? CGRect(x: 1 - mark.maxY, y: mark.minX, width: mark.height, height: mark.width)
                 : mark
@@ -2945,7 +2642,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
 
     func askWhichAgent() { _ = tellLeaf(["agent": [String: Any]()]) }
 
-    /// leaf's answer to a question, one JSON line.
     func replied(_ line: Data) {
         guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
         if let op = object["op"] as? String {
@@ -2961,7 +2657,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
         guard unanswered > 0 else { return }
         unanswered -= 1
-        // An earlier question's answer, or one for a card since closed.
         guard unanswered == 0, askShown, askedFrom == askOpening else { return }
         if let sent = object["sent"] as? [String: Any] {
             let agent = sent["agent"] as? String ?? agentName
@@ -3004,7 +2699,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    // MARK: simctl
 
     func simctlEnvironment() -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
@@ -3012,8 +2706,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         return environment
     }
 
-    /// Runs `xcrun simctl …` off the main thread; `done` gets its status and
-    /// output on the main thread.
     func simctl(_ arguments: [String], done: @escaping (Int32, String) -> Void) {
         let environment = simctlEnvironment()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -3043,10 +2735,8 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
     }
 
-    // MARK: Lifecycle
 
     override func refresh() {
-        // The pane refreshes even when the display stops sending surface callbacks.
         checkForShutdown()
         super.refresh()
     }
@@ -3069,7 +2759,6 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         updateControls()
         showStatus(shutdownMessage, busy: false)
 
-        // A later boot outside this pane belongs to whoever started it.
         if bootedHere, let owner = ownerFile {
             DispatchQueue.global(qos: .utility).async {
                 guard BootOwner.lock(owner, wait: 60) else { return }
@@ -3102,39 +2791,21 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
         }
     }
 
-    /// A device leaf booted is shut down by its guardian once this helper
-    /// exits (see `guardShutdown`); one that was already running is left
-    /// running.
     override func willShutDown() {
         server?.stop()
         surfacePoll?.invalidate()
         android?.stop()
     }
 
-    /// Records this helper as the device's owner, next to the control
-    /// socket. Nil without a socket path.
     var ownerFile: String? {
         guard let socket = ProcessInfo.processInfo.environment["LEAF_SIM_SOCKET"], !socket.isEmpty else { return nil }
         return socket + ".owner"
     }
 
-    /// Starts a guardian that shuts the device down once this helper exits,
-    /// however it goes. Closing the pane hangs up its processes and quitting
-    /// Rex can kill them outright, so the helper can't count on running its
-    /// own cleanup. The guardian runs in its own session, out of reach of
-    /// that hangup, and stands down if another pane has taken the device.
-    /// False when no guardian could be started; the claim is then dropped.
     func guardShutdown() -> Bool {
         guard let owner = ownerFile else { return true }
         let pid = getpid()
         guard BootOwner.claim(owner, pid: pid) else { return false }
-        // The check, the record's removal and the shutdown happen under the
-        // device's lock (BootOwner.lock), so a pane adopting the device
-        // either goes first, and this stands down, or waits for it to be off.
-        // A lock whose holder has exited is taken over, as is one with no
-        // pid made over 10 s ago (its holder died before writing it), as
-        // BootOwner.stale decides; without the lock after a minute, the
-        // guardian leaves everything as it is.
         let script = """
         while kill -0 "$1" 2>/dev/null; do sleep 0.5; done
         lock="$3.lock"
@@ -3168,23 +2839,14 @@ final class Simulator: PaneController, SCNSceneRendererDelegate, NSTextFieldDele
     }
 }
 
-// MARK: - Boot ownership
 
-/// Which helper booted a device: a file holding that helper's pid, so the
-/// device is shut down when it goes, even after a crash.
 enum BootOwner {
-    /// True when `file` names a helper that has exited: leaf booted the
-    /// device, and nothing shut it down.
     static func orphaned(_ file: String?) -> Bool {
         guard let file, let text = try? String(contentsOfFile: file, encoding: .utf8),
               let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
         return kill(pid, 0) != 0 && errno == ESRCH
     }
 
-    /// Records `pid` as the device's owner. The folder is made here: on a
-    /// fresh install nothing else has made it yet (the control socket that
-    /// lives beside it comes later), and without the record no guardian
-    /// shuts the device down.
     static func claim(_ file: String, pid: pid_t) -> Bool {
         let folder = (file as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
@@ -3195,11 +2857,6 @@ enum BootOwner {
         try? FileManager.default.removeItem(atPath: file)
     }
 
-    /// Takes `file`.lock: a folder holding its holder's pid, made with
-    /// `mkdir` so the guardian's shell script can take it too. A lock whose
-    /// holder has exited is taken over; a live holder keeps it however
-    /// long it takes, and is waited for up to `wait` seconds. False when
-    /// the lock wasn't had in that time.
     static func lock(_ file: String, wait: TimeInterval) -> Bool {
         let lock = file + ".lock"
         try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent,
@@ -3221,9 +2878,6 @@ enum BootOwner {
         }
     }
 
-    /// Whether `lock`'s holder has exited. One that hasn't written its pid
-    /// yet is between making the folder and writing it, unless it made the
-    /// folder over 10 s ago and died there.
     static func stale(_ lock: String) -> Bool {
         if let text = try? String(contentsOfFile: lock + "/pid", encoding: .utf8),
            let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
@@ -3233,7 +2887,6 @@ enum BootOwner {
         return Date().timeIntervalSince(made) > 10
     }
 
-    /// Lets go of `file`.lock, if this process holds it.
     static func unlock(_ file: String) {
         let lock = file + ".lock"
         guard let text = try? String(contentsOfFile: lock + "/pid", encoding: .utf8),
@@ -3242,8 +2895,6 @@ enum BootOwner {
         rmdir(lock)
     }
 
-    /// Starts `arguments` in a new session with no open files but /dev/null,
-    /// so neither the pane's hangup nor its pipes tie it to this process.
     @discardableResult
     static func spawnDetached(_ arguments: [String], environment: [String: String]) -> Bool {
         var attributes: posix_spawnattr_t?
@@ -3264,15 +2915,11 @@ enum BootOwner {
     }
 }
 
-// MARK: - Control socket
 
-/// A Unix socket that takes one JSON line per connection and answers with
-/// one. Only this user can connect (the socket is mode 0600).
 final class ControlServer {
     let path: String
     let handle: ([String: Any]) -> [String: Any]
     private var listener: Int32 = -1
-    /// The socket file this server bound, to tell it from a later one.
     private var inode: ino_t?
 
     init(path: String, handle: @escaping ([String: Any]) -> [String: Any]) {
@@ -3292,12 +2939,8 @@ final class ControlServer {
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
                                                  withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        // From the check to `listen`, under the path's lock: two panes
-        // opening the device at once can't both find it free, and the
-        // second can't unlink the first one's socket.
         guard BootOwner.lock(path, wait: 5) else { return .failure(busy) }
         defer { BootOwner.unlock(path) }
-        // A live socket at the path belongs to another pane on this device.
         if ControlServer.answers(path) { return .failure(busy) }
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -3321,7 +2964,6 @@ final class ControlServer {
 
     func stop() {
         if listener >= 0 { close(listener) }
-        // Only this server's socket: another pane may have bound the path since.
         var info = stat()
         if let inode, stat(path, &info) == 0, info.st_ino == inode { unlink(path) }
     }
@@ -3349,9 +2991,6 @@ final class ControlServer {
             }
             var one: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-            // Requests are served one at a time: a client that stalls while
-            // sending its line or reading the answer is cut off after 5 s
-            // rather than holding up every request after it.
             var limit = timeval(tv_sec: 5, tv_usec: 0)
             setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
             setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
@@ -3377,7 +3016,6 @@ final class ControlServer {
         }
     }
 
-    /// One line, at most 1 MB, without its newline.
     private static func readLine(_ fd: Int32) -> Data? {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
@@ -3394,7 +3032,6 @@ final class ControlServer {
     }
 }
 
-// MARK: - App
 
 final class SimulatorDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let simulator: Simulator

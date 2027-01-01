@@ -1,14 +1,3 @@
-// POST /api/sponsor: turns the sponsor dialog into a Dodo Payments checkout
-// session and answers with its URL. The product is a pay-what-you-want one, so
-// the amount picked in the dialog is what the sponsor pays. A person picks any
-// amount; a company pays COMPANY_CENTS from company.js.
-//
-// Secrets (wrangler secret put):
-//   DODO_PAYMENTS_API_KEY   API key from Dashboard → Developer → API
-//   DODO_SPONSOR_PRODUCT_ID a one-time product with "pay what you want" on
-// Vars:
-//   DODO_ENV                "live_mode" (default) or "test_mode"
-
 import { COMPANY_CENTS, domainOf } from "./company.js";
 
 const DODO_BASE = { live_mode: "https://live.dodopayments.com", test_mode: "https://test.dodopayments.com" };
@@ -22,10 +11,6 @@ const fail = (status, code, message) => json(status, { error: { code, message } 
 
 const BAD_BODY = "Send a JSON object with name, email, and either cents and github, or kind \"company\" and website.";
 
-/**
- * Checks the dialog's fields. Returns { ok, value } or { ok: false, response }.
- * value.metadata is what the webhook gets back with the payment.
- */
 const parse = (body) => {
   if (typeof body !== "object" || body === null) {
     return { ok: false, response: fail(400, "bad_body", BAD_BODY) };
@@ -44,7 +29,6 @@ const parse = (body) => {
     if (!domain) {
       return { ok: false, response: fail(400, "bad_website", "Enter your company's website, such as acme.com.") };
     }
-    // The price is fixed here, whatever the page sent.
     return { ok: true, value: { name, email, cents: COMPANY_CENTS, metadata: { kind: "company", name, domain } } };
   }
 
@@ -88,7 +72,6 @@ export const sponsor = async (request, env) => {
       headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
       body: JSON.stringify({
         product_cart: [{ product_id: product, quantity: 1, amount: cents }],
-        // Prefills the checkout; Dodo needs the email to accept a name.
         customer: { email, name },
         metadata,
         return_url: `${origin}/?sponsor=done`,

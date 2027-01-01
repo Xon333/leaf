@@ -1,66 +1,38 @@
-//! Speeding speech or music up or slowing it down without changing its pitch.
-//!
-//! WSOLA (waveform similarity overlap-add): the output is built from
-//! windowed frames of the input, half-overlapped, taken `speed` times
-//! further apart than they're laid down. Each frame is nudged a little so
-//! its start matches the waveform the last frame was heading into, which
-//! keeps voices from warbling. Every channel of a frame is nudged by the
-//! same amount, so stereo keeps its image.
-
-/// Samples in one frame at 24 kHz: about 21 ms, enough to hold a pitch period.
 const FRAME: usize = 512;
-/// Output samples per frame at 24 kHz: frames overlap by half.
 #[cfg(test)]
 const HOP: usize = FRAME / 2;
-/// How far either way a frame may move at 24 kHz to line up with the last one.
 const REACH: usize = 120;
-/// The rate the sizes above are for; other rates scale them to the same time.
 const BASE_RATE: f64 = 24_000.0;
-/// Every this many samples are compared when lining frames up; enough to
-/// find the best fit at a fraction of the work.
 const STRIDE: usize = 2;
 
-/// One sound being stretched. Feed it the whole clip, or a window of it
-/// that [`Stretch::rebase`] keeps in step; pull output a sample at a time.
-/// A clip with several channels is interleaved, and positions count frames
-/// (one sample per channel).
 pub struct Stretch {
     channels: usize,
     frame: usize,
     hop: usize,
     reach: usize,
-    /// Every this many samples are compared when lining frames up.
     stride: usize,
     window: Vec<f32>,
     heading: Vec<f32>,
     mixed: Vec<f32>,
-    /// Where the next frame would be taken from at the current speed.
     nominal: f64,
-    /// Where the last frame was taken from.
     previous: Option<usize>,
-    /// The falling half of the last frame, still to be added to the next.
     tail: Vec<f32>,
-    /// Output samples ready to hand out, and how many have been.
     ready: Vec<f32>,
     taken: usize,
 }
 
 impl Default for Stretch {
-    /// Mono speech at 24 kHz, as reading aloud plays it.
     fn default() -> Self {
         Stretch::new(1, BASE_RATE as u32)
     }
 }
 
 impl Stretch {
-    /// A stretch for `channels` interleaved channels at `rate` samples a second.
     pub fn new(channels: usize, rate: u32) -> Self {
         let scale = f64::from(rate.max(1)) / BASE_RATE;
         let frame = ((FRAME as f64 * scale).round() as usize).max(64) & !1;
         let hop = frame / 2;
         let channels = channels.max(1);
-        // A periodic Hann window: half-overlapped copies sum to exactly one,
-        // so at normal speed the input comes out unchanged.
         let window = (0..frame)
             .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / frame as f32).cos())
             .collect();
@@ -81,19 +53,15 @@ impl Stretch {
         }
     }
 
-    /// Starts playing mono 24 kHz speech from sample `at` of the clip.
     pub fn at(at: usize) -> Self {
         Stretch::default().starting_at(at)
     }
 
-    /// The same stretch, starting from frame `at` of the clip.
     pub fn starting_at(mut self, at: usize) -> Self {
         self.nominal = at as f64;
         self
     }
 
-    /// Where in `clip` the sound being played comes from: the middle of the
-    /// frame now being handed out.
     pub fn position(&self) -> usize {
         match self.previous {
             Some(previous) => previous + (self.taken / self.channels).min(self.hop),
@@ -101,27 +69,21 @@ impl Stretch {
         }
     }
 
-    /// How many frames of the clip the next output frame may read: a clip
-    /// this long or longer plays on without running short.
     pub fn reads_to(&self) -> usize {
         self.nominal as usize + self.reach + self.frame + self.hop
     }
 
-    /// The first frame still needed; everything before it may be dropped
-    /// from the clip, with [`Stretch::rebase`] told how much was.
     pub fn needs_from(&self) -> usize {
         let nominal = (self.nominal as usize).saturating_sub(self.reach);
         self.previous
             .map_or(nominal, |previous| previous.min(nominal))
     }
 
-    /// Follows `frames` frames being dropped from the front of the clip.
     pub fn rebase(&mut self, frames: usize) {
         self.nominal = (self.nominal - frames as f64).max(0.0);
         self.previous = self.previous.map(|p| p.saturating_sub(frames));
     }
 
-    /// The next output sample of `clip` played at `speed`, or `None` at its end.
     pub fn next(&mut self, clip: &[f32], speed: f32) -> Option<f32> {
         if self.taken >= self.ready.len() {
             if self.nominal as usize >= clip.len() / self.channels {
@@ -134,7 +96,6 @@ impl Stretch {
         Some(sample)
     }
 
-    /// Lays down one more hop of output.
     fn step(&mut self, clip: &[f32], speed: f32) {
         let channels = self.channels;
         let at = |frame: usize, channel: usize| -> f32 {
@@ -143,8 +104,6 @@ impl Stretch {
         let (hop, reach) = (self.hop, self.reach);
         let nominal = self.nominal as usize;
         let start = match self.previous {
-            // At normal speed the natural continuation is exactly where the
-            // next frame would be taken, so there's nothing to line up.
             Some(previous) if (speed - 1.0).abs() > f32::EPSILON => {
                 let stride = self.stride;
                 let natural = previous + hop;
@@ -174,9 +133,6 @@ impl Stretch {
                         })
                         .1
                 };
-                // Every few positions first, then each one near the best of
-                // those: a fraction of the work of trying them all, which
-                // the audio thread can't afford at music's sample rates.
                 let coarse = best_of(lowest..=highest, radius);
                 best_of(coarse.saturating_sub(radius)..=coarse + radius, 1)
             }
@@ -212,7 +168,6 @@ mod tests {
         std::iter::from_fn(|| stretch.next(clip, speed)).collect()
     }
 
-    /// Zero crossings going up, a measure of pitch.
     fn crossings(samples: &[f32]) -> usize {
         samples
             .windows(2)
@@ -224,7 +179,6 @@ mod tests {
     fn normal_speed_gives_back_the_input() {
         let clip = tone(24_000, 97.0);
         let out = play(&clip, 1.0);
-        // The first half frame fades in; past it, the output is the input.
         for i in HOP..clip.len() - FRAME {
             assert!((out[i] - clip[i]).abs() < 1e-4, "sample {i}");
         }
@@ -280,8 +234,6 @@ mod tests {
         assert!((out.len() / 2).abs_diff(left.len() * 2 / 3) <= fast.hop * 2);
     }
 
-    /// Music at 44.1 kHz stereo, sped up, must stretch much faster than it
-    /// plays, even unoptimized, or the audio device runs dry and crackles.
     #[test]
     fn stretching_stereo_music_keeps_well_ahead_of_playing_it() {
         let (left, right) = (tone(44_100 * 2, 101.0), tone(44_100 * 2, 61.0));
@@ -303,8 +255,6 @@ mod tests {
         }
     }
 
-    /// Sped up, a steady tone stays a steady tone: no clicks between frames
-    /// and nothing louder than the input.
     #[test]
     fn sped_up_stereo_stays_smooth_and_no_louder() {
         let (left, right) = (tone(44_100, 101.0), tone(44_100, 61.0));
@@ -319,7 +269,6 @@ mod tests {
         let body = &out[skip..out.len() - skip];
         let loudest = body.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(loudest < 1.1, "peaks at {loudest}");
-        // A sine with a 61-sample period moves at most 2π/61 a sample.
         let right: Vec<f32> = body.as_chunks::<2>().0.iter().map(|f| f[1]).collect();
         let jump = right
             .windows(2)

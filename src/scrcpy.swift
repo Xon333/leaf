@@ -1,7 +1,3 @@
-// Hardware-accelerated Android screen streaming via scrcpy-server and VideoToolbox.
-// Used for physical/TCP ADB devices (and emulators started without gRPC), falling
-// back cleanly to `adb exec-out screencap` when scrcpy-server isn't available.
-
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -92,9 +88,6 @@ final class ScrcpyFrameStream {
         }
     }
 
-    /// Sends a 32-byte `SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT` over scrcpy's
-    /// control socket. Returns false if the control socket isn't ready so the
-    /// caller can fall back to `adb shell input motionevent`.
     func sendTouch(_ phase: String, x: Int, y: Int, width: Int, height: Int) -> Bool {
         let action: UInt8
         let pressure: UInt16
@@ -116,9 +109,8 @@ final class ScrcpyFrameStream {
               x >= 0, x < width, y >= 0, y < height else { return false }
 
         var packet = Data(capacity: 32)
-        packet.append(2) // SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT
+        packet.append(2)
         packet.append(action)
-        // POINTER_ID_GENERIC_FINGER (-2)
         var pointerId = Int64(-2).bigEndian
         withUnsafeBytes(of: &pointerId) { packet.append(contentsOf: $0) }
         var px = Int32(x).bigEndian
@@ -139,7 +131,6 @@ final class ScrcpyFrameStream {
         return writeControlPacket(packet)
     }
 
-    /// Sends a 2-byte `SC_CONTROL_MSG_TYPE_SET_DISPLAY_POWER` packet (type 10).
     @discardableResult
     func setDisplayPower(on: Bool) -> Bool {
         writeControlPacket(Data([10, on ? 1 : 0]))
@@ -169,7 +160,6 @@ final class ScrcpyFrameStream {
         return ok
     }
 
-    // MARK: - Server discovery
 
     static func findServer() -> ServerInfo? {
         let env = ProcessInfo.processInfo.environment
@@ -218,7 +208,6 @@ final class ScrcpyFrameStream {
             .split(separator: "\n", maxSplits: 1)
             .first
             .map(String.init) ?? ""
-        // Format: "scrcpy 5.0.1 <https://github.com/Genymobile/scrcpy>"
         let parts = firstLine.split(separator: " ")
         guard parts.count >= 2, parts[0] == "scrcpy" else { return nil }
         return String(parts[1])
@@ -242,7 +231,6 @@ final class ScrcpyFrameStream {
         return process.terminationStatus == 0 ? data : nil
     }
 
-    // MARK: - Streaming loop
 
     private func runLoop() {
         var jarToRemove: String?
@@ -351,7 +339,6 @@ final class ScrcpyFrameStream {
         socketFD = fd
         lock.unlock()
 
-        // The control channel follows the video socket through the same forward.
         guard let ctl = connectControlSocket(port: port) else { return }
         guard fcntl(ctl, F_SETNOSIGPIPE, 1) == 0 else {
             Darwin.close(ctl)
@@ -366,8 +353,6 @@ final class ScrcpyFrameStream {
         controlFD = ctl
         lock.unlock()
 
-        // Older servers send width and height after the codec ID.
-        // scrcpy 5 sends a session header here and after a resize or rotation.
         guard let codec = readExactly(fd: fd, count: 4), loadUInt32BE(codec, offset: 0) == 0x68323634,
               let initial = readExactly(fd: fd, count: 8) else { return }
         let sessionHeaders = loadUInt32BE(initial, offset: 0) & 0x8000_0000 != 0
@@ -477,7 +462,6 @@ final class ScrcpyFrameStream {
         }
     }
 
-    // MARK: - H.264 Annex-B -> VideoToolbox -> MTLTexture
 
     private func handlePacket(_ payload: Data, ptsUs: UInt64) {
         let nals = Self.splitAnnexB(payload)
@@ -558,7 +542,6 @@ final class ScrcpyFrameStream {
             sampleBufferOut: &sampleBuffer
         ) == noErr, let sampleBuffer else { return }
 
-        // Synchronous decode so the pixel buffer is ready immediately.
         VTDecompressionSessionDecodeFrame(
             session,
             sampleBuffer: sampleBuffer,
@@ -631,8 +614,6 @@ final class ScrcpyFrameStream {
               let cvTexture,
               let source = CVMetalTextureGetTexture(cvTexture) else { return }
 
-        // SceneKit draws later. Hold the decoder's buffer through a GPU copy so
-        // it can reuse the surface without changing a frame SceneKit still holds.
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: source.pixelFormat, width: width, height: height, mipmapped: false
         )
@@ -665,8 +646,6 @@ final class ScrcpyFrameStream {
         formatDescription = nil
     }
 
-    /// Splits an Annex-B H.264 byte stream (3-byte `00 00 01` or 4-byte `00 00 00 01`
-    /// start codes) into raw NAL units without start-code prefixes.
     static func splitAnnexB(_ data: Data) -> [Data] {
         let bytes = [UInt8](data)
         let n = bytes.count

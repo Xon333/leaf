@@ -1,4 +1,3 @@
--- From the repository root: lua tests/rex_simulator_palette.lua
 local actions = {}
 local devices, choice, dismissed, picker, command
 local iphone = { id = "iphone-id", detail = "booted" }
@@ -36,7 +35,6 @@ local open = actions.leaf_simulator
 assert(open, "Run this test on macOS")
 assert(actions.leaf_android_simulator == nil, "One action asks for the platform")
 
--- Answers each palette question in turn.
 local answers, asked
 rex.ui.pick = function(spec)
   asked[#asked + 1] = spec

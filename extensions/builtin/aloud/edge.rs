@@ -1,10 +1,3 @@
-//! Microsoft Edge's online read-aloud voices: speech for a stretch of text,
-//! with the time each word is spoken, and the list of voices there are.
-//!
-//! The protocol is the one the Edge browser speaks (as reverse engineered
-//! by the `edge-tts` project): a websocket that takes SSML and sends back
-//! MP3 frames plus word-boundary metadata.
-
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -23,16 +16,13 @@ const BASE: &str = "speech.platform.bing.com/consumer/speech/synthesize/readalou
 const TRUSTED_CLIENT_TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 const CHROMIUM_FULL_VERSION: &str = "143.0.3650.75";
 const CHROMIUM_MAJOR_VERSION: &str = "143";
-/// Seconds from 1601-01-01 (Windows file time) to 1970-01-01.
 const WINDOWS_EPOCH: u64 = 11_644_473_600;
-/// Metadata times are in 100 ns ticks.
 pub const TICKS_PER_SECOND: u64 = 10_000_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub const DEFAULT_VOICE: &str = "en-US-EmmaMultilingualNeural";
 
-/// How far the server's clock is ahead of ours, learned from a rejected request.
 static CLOCK_SKEW: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Debug, thiserror::Error)]
@@ -57,20 +47,15 @@ pub enum EdgeFailed {
     Voices { cause: String },
 }
 
-/// A voice to read with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Voice {
-    /// What the service calls it, e.g. `en-US-AriaNeural`.
     pub name: String,
-    /// e.g. `en-US`.
     pub locale: String,
-    /// e.g. `English (United States)`.
     pub language: String,
     pub gender: String,
 }
 
 impl Voice {
-    /// The name people know it by: `en-GB-SoniaNeural` is "Sonia".
     pub fn short(&self) -> &str {
         let rest = self
             .name
@@ -80,17 +65,14 @@ impl Voice {
     }
 }
 
-/// A word in the speech and when it's said, in ticks from the start of the audio.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Word {
     pub at: u64,
     pub text: String,
 }
 
-/// Speech for one stretch of text.
 #[derive(Debug, Clone, Default)]
 pub struct Spoken {
-    /// MP3, 24 kHz mono.
     pub audio: Vec<u8>,
     pub words: Vec<Word>,
 }
@@ -102,15 +84,12 @@ fn unix_now() -> i64 {
     since.as_secs() as i64 + CLOCK_SKEW.load(Ordering::Relaxed)
 }
 
-/// The `Sec-MS-GEC` token for a moment: the Windows file time rounded down
-/// to five minutes, with the client token, hashed.
 fn sec_ms_gec(unix: i64) -> String {
     let seconds = unix.max(0) as u64 + WINDOWS_EPOCH;
     let ticks = (seconds - seconds % 300) * TICKS_PER_SECOND;
     gec::token(&format!("{ticks}{TRUSTED_CLIENT_TOKEN}"))
 }
 
-/// 32 random hex digits, for connection and request ids and the MUID cookie.
 fn random_hex() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let half = || {
@@ -127,7 +106,6 @@ fn random_hex() -> String {
     format!("{:016X}{:016X}", half(), half())
 }
 
-/// Year, month (1–12) and day of a day counted from 1970-01-01.
 fn civil(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -141,7 +119,6 @@ fn civil(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-/// Days from 1970-01-01 to a date.
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
@@ -157,7 +134,6 @@ const MONTHS: [&str; 12] = [
 ];
 const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
 
-/// A JavaScript-style UTC date, as the browser sends in `X-Timestamp`.
 fn js_date(unix: i64) -> String {
     let days = unix.div_euclid(86_400);
     let secs = unix.rem_euclid(86_400);
@@ -172,7 +148,6 @@ fn js_date(unix: i64) -> String {
     )
 }
 
-/// Reads an HTTP date such as `Sat, 07 Nov 2026 17:16:06 GMT`.
 fn parse_http_date(date: &str) -> Option<i64> {
     let mut parts = date.split_whitespace().skip(1);
     let day: u32 = parts.next()?.parse().ok()?;
@@ -184,14 +159,11 @@ fn parse_http_date(date: &str) -> Option<i64> {
     Some(days_from_civil(year, month, day) * 86_400 + h * 3600 + m * 60 + s)
 }
 
-/// The full name the service wants for a short voice name:
-/// `en-US-AriaNeural` is `Microsoft Server Speech Text to Speech Voice (en-US, AriaNeural)`.
 fn long_voice_name(short: &str) -> String {
     let mut parts = short.splitn(3, '-');
     let (Some(lang), Some(region), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
         return short.to_owned();
     };
-    // `zh-CN-liaoning-XiaobeiNeural` has a region with a dash in it.
     let (region, name) = match name.split_once('-') {
         Some((sub, name)) => (format!("{region}-{sub}"), name),
         None => (region.to_owned(), name),
@@ -199,8 +171,6 @@ fn long_voice_name(short: &str) -> String {
     format!("Microsoft Server Speech Text to Speech Voice ({lang}-{region}, {name})")
 }
 
-/// Text made safe inside SSML. Control characters the service rejects
-/// (common in OCR'd PDFs) become spaces.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -230,7 +200,6 @@ fn user_agent() -> String {
     )
 }
 
-/// The words in an `audio.metadata` message.
 fn parse_metadata(body: &str) -> Vec<Word> {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
         return Vec::new();
@@ -251,7 +220,6 @@ fn parse_metadata(body: &str) -> Vec<Word> {
         .collect()
 }
 
-/// A text message's `Path` header and body.
 fn split_text_message(message: &str) -> (Option<&str>, &str) {
     let (head, body) = message.split_once("\r\n\r\n").unwrap_or((message, ""));
     let path = head
@@ -261,7 +229,6 @@ fn split_text_message(message: &str) -> (Option<&str>, &str) {
     (path, body)
 }
 
-/// The audio in a binary message: two bytes of header length, the header, then the data.
 fn binary_audio(data: &[u8]) -> Option<&[u8]> {
     let length = u16::from_be_bytes([*data.first()?, *data.get(1)?]) as usize;
     let header = std::str::from_utf8(data.get(2..2 + length)?).ok()?;
@@ -308,7 +275,6 @@ fn connect(
     match tungstenite::client_tls(request, stream) {
         Ok((socket, _)) => Ok(socket),
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))) => {
-            // A clock too far off makes the token stale; learn the server's time for next try.
             if response.status().as_u16() == 403
                 && let Some(server) = response
                     .headers()
@@ -326,18 +292,14 @@ fn connect(
     }
 }
 
-/// Speaks `text` in `voice`, at normal speed. A connection already open is
-/// used when there is one, which saves the half second a new one takes.
 pub fn speak(text: &str, voice: &str) -> Result<Spoken, EdgeFailed> {
     if let Some(mut socket) = take_warm() {
-        // A warm connection the service has since dropped just costs a new one.
         if let Ok(spoken) = request(&mut socket, text, voice) {
             keep_warm(socket);
             return Ok(spoken);
         }
     }
     let mut socket = match open() {
-        // The first refusal may have been a stale token from a skewed clock.
         Err(EdgeFailed::Refused { status: 403 }) => open()?,
         other => other?,
     };
@@ -348,13 +310,9 @@ pub fn speak(text: &str, voice: &str) -> Result<Spoken, EdgeFailed> {
 
 type Socket = WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>;
 
-/// The service closes an idle connection within about half a minute; this
-/// is well short of that.
 const WARM_FOR: Duration = Duration::from_secs(15);
-/// Connections kept open, enough for the passages asked for at once.
 const SPARE: usize = 4;
 
-/// Open connections, and when each was last used.
 static WARM: Mutex<Vec<(Instant, Socket)>> = Mutex::new(Vec::new());
 
 fn take_warm() -> Option<Socket> {
@@ -371,8 +329,6 @@ fn keep_warm(socket: Socket) {
     }
 }
 
-/// Opens a connection in the background if none is open, so the next
-/// request (a new voice, say) starts sooner.
 pub fn warm_up() {
     let fresh = WARM
         .lock()
@@ -386,7 +342,6 @@ pub fn warm_up() {
     }
 }
 
-/// A new connection to the speech service.
 fn open() -> Result<Socket, EdgeFailed> {
     let url = format!(
         "wss://{BASE}/edge/v1?TrustedClientToken={TRUSTED_CLIENT_TOKEN}&ConnectionId={}&Sec-MS-GEC={}&Sec-MS-GEC-Version=2-{CHROMIUM_FULL_VERSION}",
@@ -396,7 +351,6 @@ fn open() -> Result<Socket, EdgeFailed> {
     connect(&url)
 }
 
-/// Asks for `text` in `voice` over an open connection and reads the reply.
 fn request(socket: &mut Socket, text: &str, voice: &str) -> Result<Spoken, EdgeFailed> {
     let dropped = |e: tungstenite::Error| EdgeFailed::Dropped {
         cause: e.to_string(),
@@ -452,7 +406,6 @@ fn request(socket: &mut Socket, text: &str, voice: &str) -> Result<Spoken, EdgeF
     Ok(spoken)
 }
 
-/// Every voice the service offers.
 pub fn voices() -> Result<Vec<Voice>, EdgeFailed> {
     let failed = |cause: String| EdgeFailed::Voices { cause };
     let url = format!(
@@ -484,7 +437,6 @@ fn parse_voices(body: &str) -> Option<Vec<Voice>> {
             .map(|v| Voice {
                 name: field(v, "ShortName"),
                 locale: field(v, "Locale"),
-                // "Microsoft Aria Online (Natural) - English (United States)"
                 language: field(v, "FriendlyName")
                     .rsplit_once(" - ")
                     .map(|(_, language)| language.to_owned())
@@ -496,7 +448,6 @@ fn parse_voices(body: &str) -> Option<Vec<Voice>> {
     )
 }
 
-/// Voices to pick from before (or without) the full list arriving.
 pub fn built_in() -> Vec<Voice> {
     let (us, gb, au, india) = (
         "English (United States)",
@@ -536,12 +487,10 @@ mod tests {
 
     #[test]
     fn the_token_is_the_hash_of_the_five_minute_windows_time() {
-        // 2024-01-01T00:02:30Z rounds down to 00:00:00.
         let a = sec_ms_gec(1_704_067_350);
         let b = sec_ms_gec(1_704_067_200);
         assert_eq!(a, b);
         assert_ne!(a, sec_ms_gec(1_704_067_500));
-        // Values from edge-tts 7.3.1's generate_sec_ms_gec_v2.
         assert_eq!(
             a,
             "9586E5FBB4BD2CFF-DE636BA8369C7431ED826BDEEB00ECA1CC52826A6BB736DCB150A2AF37DFC498"

@@ -1,6 +1,3 @@
-//! A database browser with a shared spreadsheet grid and a SQL drawer.
-//! The terminal keeps taking input while the database reads on a worker thread.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -131,7 +128,6 @@ struct Editor {
 }
 
 impl Editor {
-    /// Replaces the word before the cursor with the highlighted suggestion.
     fn complete(&mut self) {
         let Some(completion) = self.completion.take() else {
             return;
@@ -188,7 +184,6 @@ impl Editor {
         }
     }
 
-    /// Draws the draft and returns the cursor's cell.
     fn draw(&self, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
         let before = &self.text[..self.cursor];
         let after = &self.text[self.cursor..];
@@ -266,7 +261,6 @@ struct Browser {
     elapsed: Duration,
     grid: App,
     column_widths: HashMap<usize, u16>,
-    /// Column names by table key, read from each table's grid header, for SQL completion.
     columns: HashMap<String, Vec<String>>,
     editor: Editor,
     keys: Keymap<A>,
@@ -407,7 +401,6 @@ impl Browser {
     }
 
     fn load(&mut self, view: View, kind: Load) {
-        // Keep only the latest request while SQLite finishes the current read.
         if self.pending.is_some() {
             self.queued = Some((view, kind));
             return;
@@ -552,7 +545,6 @@ impl Browser {
                     _ => {}
                 }
             }
-            // Typing and deleting refresh the suggestions. Anything else closes them.
             let mut suggest = false;
             if let Some(action) = actions
                 .into_iter()
@@ -622,9 +614,6 @@ impl Browser {
                     ) => {
                         if let Some(prompt) = &mut self.grid.prompt {
                             let text = prompt.text();
-                            // `left` and `right` reach these held with `ctrl`,
-                            // `alt` or `cmd` too, which move by a word or to
-                            // an end instead.
                             let held =
                                 KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
                             if matches!(key.code, KeyCode::Left | KeyCode::Right)
@@ -648,7 +637,6 @@ impl Browser {
                             if let Some(c) = typed(key) {
                                 prompt.text().insert(c.encode_utf8(&mut [0; 4]));
                             } else if key.modifiers.contains(KeyModifiers::CONTROL) {
-                                // `ctrl+a`, `ctrl+e`, `ctrl+u` and `ctrl+w`.
                                 prompt.text().line_key(&key);
                             }
                         }
@@ -918,8 +906,6 @@ impl Browser {
         }
     }
 
-    /// Draws the suggestion list under the word at the cursor `at`, or over it
-    /// when the drawer has no room below, inside `bounds`.
     fn draw_completion(&self, at: (u16, u16), bounds: Rect, buf: &mut Buffer) {
         const ROWS: usize = 8;
         let Some(completion) = &self.editor.completion else {
@@ -960,7 +946,6 @@ impl Browser {
         {
             let line = Rect::new(x, y + row as u16, width, 1);
             let selected = index == completion.selected;
-            // Without a theme the selection style is an underline, which reads as a link here.
             let tint = self.grid.colors.selection;
             let base = if selected {
                 self.grid.colors.cursor
@@ -1667,7 +1652,6 @@ mod tests {
             first_col + 1,
             first_row,
         );
-        // Release over the sidebar, outside the grid body.
         send(
             &mut app,
             MouseEventKind::Up(MouseButton::Left),
@@ -1677,7 +1661,6 @@ mod tests {
         assert!(!app.grid.dragging);
         assert!(!app.grid.dragged);
         assert_eq!(app.grid.copy.as_deref(), Some("1250"));
-        // A later bare press on the sidebar + release in the grid does not copy.
         app.grid.copy = None;
         send(
             &mut app,

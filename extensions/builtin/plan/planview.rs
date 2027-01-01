@@ -1,6 +1,3 @@
-//! Margin's plan screen: the plan split into numbered blocks, notes on each
-//! block or on the whole plan, and a verdict that sends them all at once.
-
 use std::collections::HashSet;
 use std::io::{self, Write as _};
 use std::process::Command;
@@ -38,46 +35,33 @@ use crate::scheme::Colors;
 use crate::textbox::{self, TextBox};
 use crate::theme;
 
-/// Widest the plan's text gets.
 const MAX_TEXT_WIDTH: u16 = 80;
-/// Block numbers and the bar marking the block under the cursor.
 const GUTTER: u16 = 6;
 const WHEEL_STEP: usize = 3;
 const EDGE_SCROLL_TICK: Duration = Duration::from_millis(80);
 const ACCENT: Color = Color::Blue;
 const SELECTION: Color = Color::Indexed(8);
-/// Diagram colors on a light theme the terminal didn't describe.
 const LIGHT_INK: Rgb = [31, 31, 31];
 const LIGHT_PAPER: Rgb = [255, 255, 255];
 
-/// Hears the unsent notes, as JSON, each time they change; `None` once the
-/// review is sent and there's nothing left to keep.
 pub type SaveDraft = Box<dyn FnMut(Option<&str>)>;
 
-/// What is being reviewed.
 pub struct Plan {
-    /// Shown in the header and the review: the plan's path, usually.
     pub subject: String,
     pub source: String,
     pub watch: Option<Watch>,
-    /// The plan's round, from the second submission on.
     pub round: Option<u32>,
-    /// The plan as the round before submitted it, to show what changed.
     pub previous: Option<String>,
-    /// Notes left last time and not sent, as `save` wrote them.
     pub draft: Option<String>,
     pub save: SaveDraft,
 }
 
-/// Where the cursor is: the row for notes on the whole plan, or a block
-/// (0-based into the blocks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Global,
     Block(usize),
 }
 
-/// What the composer is writing. `editing` names the note being rewritten.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Writing {
     Comment {
@@ -103,43 +87,31 @@ enum Dialog {
     Help,
     Verdict,
     Quit,
-    /// Every note, with the one picked.
     Notes {
         selected: usize,
     },
 }
 
-/// One row of the notes list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Listed {
-    /// The note on the whole plan.
     Global,
-    /// `notes[index]`.
     Note(usize),
 }
 
-/// `[plan] jump`: where `]`, `[`, `D` and the other block jumps leave the
-/// block they land on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Jump {
-    /// Scroll only as far as it takes to show the block's first line.
     #[default]
     Nearest,
-    /// Scroll the block's first line to the top of the screen.
     Top,
 }
 
-/// One character position inside a laid-out block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct TextPos {
     block: usize,
     offset: usize,
 }
 
-/// Text selected in the plan: character offsets normalized to `start..end`.
-/// A single-block selection can attach a comment, removal or replacement;
-/// dragging across blocks copies the whole span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selection {
     start: TextPos,
@@ -157,7 +129,6 @@ impl Selection {
         }
     }
 
-    /// Inclusive range covering both endpoints of a drag.
     fn between(a: TextPos, b: TextPos) -> Self {
         if b >= a {
             Self {
@@ -204,12 +175,9 @@ impl Selection {
     }
 }
 
-/// One screen row of the plan, and what it belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     GlobalTitle,
-    /// Row `line` of the box holding the note on the whole plan: its top
-    /// edge, then the note's lines, then its bottom edge.
     GlobalNote {
         line: usize,
     },
@@ -242,9 +210,6 @@ fn hue_of(edit: &PlanEdit) -> Color {
     }
 }
 
-/// A diagram's size for layout: as wide as `width` columns allow, up to the
-/// most it's drawn sharp at, and as tall as that makes it. A diagram drawn
-/// to fit a figure's height cap shrinks its labels past reading.
 fn diagram_size(diagram: &Diagram, width: u16, cell: (u16, u16)) -> render::ImageSize {
     let sharpest = diagram.size.0 * mermaid::MAX_SCALE / u32::from(cell.0.max(1));
     let cols = u16::try_from(sharpest)
@@ -256,10 +221,6 @@ fn diagram_size(diagram: &Diagram, width: u16, cell: (u16, u16)) -> render::Imag
     }
 }
 
-/// The ink and paper diagrams are drawn in. The theme says whether the
-/// background is light, and gives its color when it knows it; the colors the
-/// terminal answered are used only when they agree, so a reply that never
-/// came doesn't leave a light pane with diagrams drawn for a dark one.
 fn diagram_colors(colors: Colors, (ink, paper): (Option<Rgb>, Option<Rgb>)) -> (Rgb, Rgb) {
     let light = colors.light;
     let paper = colors
@@ -281,13 +242,10 @@ fn diagram_colors(colors: Colors, (ink, paper): (Option<Rgb>, Option<Rgb>)) -> (
     (ink, paper)
 }
 
-/// Where the `nth` diagram of block `block` is held in the gallery.
 fn diagram_href(block: usize, nth: usize) -> String {
     format!("leaf-plan:diagram-{block}-{nth}")
 }
 
-/// Where each image in `markdown` points, as the parser reads it (with
-/// entities decoded), so a name made up for a diagram can avoid them all.
 fn image_destinations(markdown: &str) -> Vec<String> {
     use pulldown_cmark::{Event, Parser, Tag};
     Parser::new_ext(markdown, render::MARKDOWN)
@@ -298,17 +256,12 @@ fn image_destinations(markdown: &str) -> Vec<String> {
         .collect()
 }
 
-/// A diagram drawn in a block in place of its fence.
 #[derive(Debug, Clone, PartialEq)]
 struct Drawn {
-    /// Its first row among the block's rows, and how many it covers.
     top: usize,
     rows: u16,
-    /// What's between the fences.
     source: String,
-    /// The source's lines in the plan, 1-based and inclusive.
     lines: (usize, usize),
-    /// Which of the block's ```mermaid fences it is, counting from 0.
     fence: usize,
 }
 
@@ -318,80 +271,48 @@ struct App {
     pending: Option<(String, Vec<Block>)>,
     round: Option<u32>,
     blocks: Vec<Block>,
-    /// The blocks the round before had, when there was one: a block whose
-    /// occurrence here is beyond the count before is new or rewritten.
     before: Option<std::collections::HashMap<String, usize>>,
-    /// How many of the round before's blocks are gone.
     dropped_blocks: usize,
-    /// Each block laid out at `laid_width` with `laid_heading_color`.
     laid: Vec<Laid>,
     laid_width: u16,
     laid_heading_color: Color,
-    /// `diagram_generation` when `laid` was laid out.
     laid_diagram_generation: u64,
     diagrams: Diagrams,
-    /// Draws diagrams over the text with Kitty graphics, when the terminal can.
     gallery: Gallery,
-    /// Whether diagrams are drawn (`m` switches to their source, for line comments).
     show_diagrams: bool,
-    /// Bumped when a drawing arrives or `show_diagrams` changes, so blocks are laid out again.
     diagram_generation: u64,
-    /// The terminal's text and background colors, as it answered when asked.
     asked_colors: (Option<Rgb>, Option<Rgb>),
-    /// The ink and paper `laid`'s diagrams were drawn in.
     laid_colors: (Rgb, Rgb),
-    /// A diagram written out to open in the reader, once the screen is handed
-    /// over: the file, alone in a folder of its own, since the reader steps
-    /// through every picture in the folder of the one it opens.
     open_diagram: Option<(tempfile::TempDir, std::path::PathBuf)>,
-    /// Widest a diagram may be drawn, in columns: the pane, less a margin.
     figure_width: u16,
     laid_figure_width: u16,
-    /// The diagrams drawn in each block, as laid out.
     drawn: Vec<Vec<Drawn>>,
-    /// The gallery names diagrams are held under, so those gone can be let go.
     held: HashSet<String>,
-    /// `m` asked for diagrams still being drawn, so the toast follows up.
     waiting_for_diagrams: bool,
     look: Look,
     notes: Vec<PlanNote>,
     global: Option<String>,
     focus: Focus,
-    /// The laid-out row of the focused block the cursor is on; unused on the
-    /// global row.
     row: usize,
-    /// In visual mode, the row of the focused block the selection started
-    /// on. Moving extends `selection` from it, inside that block.
     visual: Option<usize>,
     scroll: usize,
-    /// Keeps `scroll` tracking the cursor on draw; turned off while an edge
-    /// drag scrolls the viewport past the cursor's own paragraph.
     follow_cursor: bool,
-    /// Rows of plan on screen, as last drawn.
     view_height: usize,
-    /// Top screen row of the plan body, as last drawn.
     body_y: u16,
-    /// The plan's rows on screen, as last drawn, for clicks.
     shown: Vec<(u16, Row)>,
     composer: Option<Composer>,
     dialog: Dialog,
     toast: Option<String>,
     outcome: Option<Outcome>,
     selection: Option<Selection>,
-    /// Where a mouse drag started: a block and an offset in its text.
     drag: Option<TextPos>,
-    /// Pointer column and row while held above or below the body during a drag.
     drag_edge: Option<(u16, u16)>,
-    /// Text to put on the system clipboard after the next draw.
     copy: Option<String>,
-    /// The text column's left edge, as last drawn, for clicks.
     text_x: u16,
     save: SaveDraft,
     watch: Option<Watch>,
-    /// The keys it answers to, as `[keys.plan]` and its neighbours set them.
     keys: KeysConfig,
     jump: Jump,
-    /// `[plan] scrolloff`: rows kept below the cursor as it moves down.
     scrolloff: usize,
 }
 
@@ -471,13 +392,10 @@ impl App {
         if let Some(draft) = plan.draft.as_deref() {
             app.restore(draft);
         }
-        // Laid out now so the cursor can move by lines before the first draw.
         app.lay_out(MAX_TEXT_WIDTH);
         app
     }
 
-    // Unsent notes, kept between runs. A note is tied to its block's text,
-    // so one whose block was rewritten since is dropped rather than misplaced.
 
     fn draft_json(&self) -> Option<String> {
         if self.note_count() == 0 {
@@ -520,7 +438,6 @@ impl App {
         for saved in value["notes"].as_array().into_iter().flatten() {
             let text = saved["block"].as_str().unwrap_or_default();
             let index = saved["index"].as_u64().map(|i| i as usize);
-            // The same place first, then the same text anywhere.
             let block = index
                 .filter(|i| self.blocks.get(*i).is_some_and(|b| b.text == text))
                 .or_else(|| self.blocks.iter().position(|b| b.text == text));
@@ -554,8 +471,6 @@ impl App {
                 dropped
             ),
         });
-        // Save the trimmed set now, so a dropped note can't come back if the
-        // plan later grows the text it was tied to again.
         if dropped > 0 {
             self.persist();
         }
@@ -661,7 +576,6 @@ impl App {
             .iter()
             .map(|block| planblocks::mermaid(&block.text))
             .collect();
-        // The pane's width matters only to a diagram drawn wider than the text.
         let figure_width = if drawing && fences.iter().any(|f| !f.is_empty()) {
             self.figure_width
         } else {
@@ -692,8 +606,6 @@ impl App {
         let mut drawn_blocks = Vec::with_capacity(self.blocks.len());
         let mut drawn: Vec<(String, u16, Diagram)> = Vec::new();
         for (index, (block, fences)) in self.blocks.iter().zip(fences).enumerate() {
-            // Each diagram drawn so far takes its fence's place as a figure,
-            // under a name no image in the block's own text can have.
             let pictures = image_destinations(&block.text);
             let mut prefix = String::from("leaf-diagram-");
             while block.text.contains(&prefix) || pictures.iter().any(|dest| dest.contains(&prefix))
@@ -707,9 +619,6 @@ impl App {
                     continue;
                 };
                 let href = format!("{prefix}{nth}");
-                // The figure keeps the fence's place in a list or a quote: its
-                // lines carry what comes before the fence on its line, with a
-                // list marker turned into spaces.
                 let line_start = block.text[..fence.range.start]
                     .rfind('\n')
                     .map_or(0, |at| at + 1);
@@ -730,8 +639,6 @@ impl App {
                     .find(|(href, ..)| href == at)
                     .map(|(_, diagram, ..)| diagram_size(diagram, figure_width, cell))
             };
-            // Layout spaces blocks apart; here the gaps are drawn between
-            // blocks instead, so each starts on its first line of text.
             let mut laid = render::layout_with_heading_color(
                 markdown.as_ref(),
                 width,
@@ -745,7 +652,6 @@ impl App {
             for figure in &mut laid.figures {
                 figure.top -= lead;
             }
-            // Trailing blank rows go, but not the rows a figure is drawn over.
             let held = laid
                 .figures
                 .iter()
@@ -757,7 +663,6 @@ impl App {
             }
             let mut in_block = Vec::new();
             for figure in &mut laid.figures {
-                // Other pictures in the plan hold their rows, as they always have.
                 let Some((_, diagram, fence, nth)) =
                     diagrams.iter().find(|(href, ..)| *href == figure.href)
                 else {
@@ -799,8 +704,6 @@ impl App {
         if same_layout {
             return;
         }
-        // Rows move with the width, so the cursor goes to a row that exists
-        // and a visual selection ends.
         if self.visual.take().is_some() {
             self.selection = None;
         }
@@ -818,7 +721,6 @@ impl App {
         }
     }
 
-    /// The diagram drawn on row `row` of block `block`.
     fn drawn_at(&self, block: usize, row: usize) -> Option<&Drawn> {
         self.drawn
             .get(block)?
@@ -826,10 +728,6 @@ impl App {
             .find(|drawn| (drawn.top..drawn.top + usize::from(drawn.rows)).contains(&row))
     }
 
-    /// Block `block`'s lines as Markdown has them, top to bottom: the first
-    /// and last row of each. A line wrapped onto several rows is still one
-    /// line, so the cursor and line comments take it whole. A drawn diagram
-    /// is one line too.
     fn text_lines(&self, block: usize) -> Vec<(usize, usize)> {
         let mut lines = self.written_lines(block);
         if let Some(drawn) = self.drawn.get(block).filter(|drawn| !drawn.is_empty()) {
@@ -843,13 +741,11 @@ impl App {
         lines
     }
 
-    /// The lines of text in block `block`, as `text_lines` has them.
     fn written_lines(&self, block: usize) -> Vec<(usize, usize)> {
         let Some(laid) = self.laid.get(block) else {
             return Vec::new();
         };
         let mut lines: Vec<(usize, usize, usize)> = Vec::new();
-        // Rows run through the text in order, so newlines are counted once.
         let (mut line, mut counted) = (0, 0);
         for (at, row) in laid.rows.iter().enumerate() {
             let Some(offset) = row.segs.iter().find_map(|seg| seg.offset) else {
@@ -870,7 +766,6 @@ impl App {
             .collect()
     }
 
-    /// The first row of each of block `block`'s lines: where the cursor can be.
     fn text_rows(&self, block: usize) -> Vec<usize> {
         self.text_lines(block)
             .into_iter()
@@ -878,7 +773,6 @@ impl App {
             .collect()
     }
 
-    /// The line holding row `row` of block `block`, as its first and last row.
     fn line_of(&self, block: usize, row: usize) -> (usize, usize) {
         self.text_lines(block)
             .into_iter()
@@ -886,8 +780,6 @@ impl App {
             .unwrap_or((row, row))
     }
 
-    /// Every row with text in the plan, as (block, row), top to bottom. A
-    /// block with no text gets its first row, so the cursor can still land on it.
     fn lines(&self) -> Vec<(usize, usize)> {
         (0..self.blocks.len())
             .flat_map(|block| {
@@ -901,8 +793,6 @@ impl App {
             .collect()
     }
 
-    /// The character range of block `block`'s text drawn on rows `from`
-    /// through `to`, either way round.
     fn row_span(&self, block: usize, from: usize, to: usize) -> Option<(usize, usize)> {
         let laid = self.laid.get(block)?;
         let (first, last) = (from.min(to), from.max(to));
@@ -917,7 +807,6 @@ impl App {
             .reduce(|(s1, e1), (s2, e2)| (s1.min(s2), e1.max(e2)))
     }
 
-    /// Selects rows `from` through `to` of block `block`.
     fn select_rows(&mut self, block: usize, from: usize, to: usize) {
         let first = self.line_of(block, from.min(to)).0;
         let last = self.line_of(block, from.max(to)).1;
@@ -926,9 +815,6 @@ impl App {
             .map(|(start, end)| Selection::single(block, start, end));
     }
 
-    /// `j`/`k`: the next or previous line, crossing into the next block or
-    /// up to the global row. In visual mode the cursor stays in its block
-    /// and the selection follows it.
     fn move_line(&mut self, by: isize) {
         if let (Some(anchor), Focus::Block(block)) = (self.visual, self.focus) {
             let rows = self.text_rows(block);
@@ -959,7 +845,6 @@ impl App {
         self.follow();
     }
 
-    /// `V`: starts selecting lines from the cursor's, or stops.
     fn toggle_visual(&mut self) {
         if self.visual.take().is_some() {
             self.selection = None;
@@ -973,7 +858,6 @@ impl App {
         self.select_rows(block, self.row, self.row);
     }
 
-    /// Ends visual mode and lets go of the selection.
     fn clear_selection(&mut self) {
         self.visual = None;
         self.selection = None;
@@ -991,7 +875,6 @@ impl App {
             .filter(move |(_, note)| block_of(&note.target) == block)
     }
 
-    /// Whether block `block` is new or rewritten since the round before.
     fn changed(&self, block: usize) -> bool {
         let Some(before) = self.before.as_ref() else {
             return false;
@@ -1008,8 +891,6 @@ impl App {
         (0..self.blocks.len()).filter(|b| self.changed(*b)).count()
     }
 
-    /// `D`: the next block that changed since the round before, coming round
-    /// to the first after the last.
     fn next_change(&mut self) {
         if self.before.is_none() {
             self.toast = Some("this is the plan's first round, so nothing to compare".into());
@@ -1026,14 +907,12 @@ impl App {
         }
     }
 
-    /// Whether the whole block is marked for removal.
     fn removed(&self, block: usize) -> bool {
         self.notes_on(block).any(|(_, note)| {
             note.edit == PlanEdit::Remove && matches!(note.target, PlanTarget::Block { .. })
         })
     }
 
-    /// The note on the whole plan, wrapped to fit inside its box.
     fn global_lines(&self) -> Option<Vec<String>> {
         let text = self.global.as_deref()?;
         Some(word_wrapped(
@@ -1042,7 +921,6 @@ impl App {
         ))
     }
 
-    /// Every row of the plan, top to bottom.
     fn rows(&self) -> Vec<Row> {
         let mut rows = match self.global_lines() {
             Some(lines) => (0..lines.len() + 2)
@@ -1071,8 +949,6 @@ impl App {
         rows
     }
 
-    /// Where `quote` sits in block `block`'s laid-out text, as a character
-    /// range: its first occurrence.
     fn passage_range(&self, block: usize, quote: &str) -> Option<(usize, usize)> {
         let quote: Vec<char> = quote.chars().collect();
         if quote.is_empty() {
@@ -1087,8 +963,6 @@ impl App {
         Some((start, start + quote.len()))
     }
 
-    /// The row a passage note is drawn under: the one its passage ends on.
-    /// `None` for a block note, or a passage that can't be found.
     fn note_row(&self, note: usize) -> Option<usize> {
         let note = self.notes.get(note)?;
         let PlanTarget::Passage { quote, .. } = &note.target else {
@@ -1096,8 +970,6 @@ impl App {
         };
         let block = block_of(&note.target);
         let bottom = |drawn: &Drawn| drawn.top + usize::from(drawn.rows) - 1;
-        // A passage of a drawn diagram's source hangs under that diagram,
-        // found by its lines first, so the same text elsewhere can't take it.
         if let PlanTarget::Passage {
             lines: Some((first, last)),
             ..
@@ -1125,8 +997,6 @@ impl App {
         })
     }
 
-    /// The column row `row` of block `block`'s text starts at, past any
-    /// list marker.
     fn text_indent(&self, block: usize, row: usize) -> u16 {
         self.laid
             .get(block)
@@ -1141,8 +1011,6 @@ impl App {
         (first.unwrap_or(0), last.unwrap_or(0))
     }
 
-    /// Scrolls so the cursor's line (or the global row) is on screen, with
-    /// `scrolloff` rows below it while there are rows left to show.
     fn follow(&mut self) {
         self.follow_cursor = true;
         let rows = self.rows();
@@ -1159,7 +1027,6 @@ impl App {
             Focus::Global => self.focus_rows(&rows),
         };
         let height = self.view_height.max(1);
-        // Never so much margin that the cursor can't stay on screen.
         let below = self.scrolloff.min(height.saturating_sub(1) / 2);
         let max = rows.len().saturating_sub(height);
         if first < self.scroll {
@@ -1196,8 +1063,6 @@ impl App {
                 row: self.line_of(block, self.row).0,
             };
             let rows = self.rows();
-            // Near the end there's too little left to fill the screen, so the
-            // block shows lower down instead of over blank rows.
             let max = rows.len().saturating_sub(self.view_height.max(1));
             if let Some(at) = rows.iter().position(|row| *row == start) {
                 self.scroll = at.min(max);
@@ -1209,7 +1074,6 @@ impl App {
         self.set_focus_index(self.focus_index() + by);
     }
 
-    /// The next (or previous) block with notes.
     fn step_noted(&mut self, forward: bool) {
         let here = self.focus_index();
         let noted = |block: usize| self.notes_on(block).next().is_some();
@@ -1231,7 +1095,6 @@ impl App {
         let total = self.rows().len();
         let max = total.saturating_sub(self.view_height.max(1));
         self.scroll = self.scroll.saturating_add_signed(rows).min(max);
-        // The cursor goes to the first line on screen.
         let found = self
             .rows()
             .into_iter()
@@ -1251,8 +1114,6 @@ impl App {
         }
     }
 
-    /// Scrolls the viewport during an edge drag without moving the cursor or
-    /// letting `follow()` snap back to the top of a tall paragraph.
     fn drag_scroll_by(&mut self, rows: isize) {
         let total = self.rows().len();
         let max = total.saturating_sub(self.view_height.max(1));
@@ -1260,7 +1121,6 @@ impl App {
         self.follow_cursor = false;
     }
 
-    /// The selection, or else the block under the cursor, as a note target.
     fn target_here(&self) -> Option<PlanTarget> {
         if let Some(selection) = self.selection
             && let Some((block, _, _)) = selection.single_block()
@@ -1287,7 +1147,6 @@ impl App {
         false
     }
 
-    /// The selection, or else the line under the cursor, as a note target.
     fn line_target(&self) -> Option<PlanTarget> {
         if self.selection.is_some() {
             return self.target_here();
@@ -1312,7 +1171,6 @@ impl App {
         })
     }
 
-    /// `c`: a comment on the selection or the cursor's line.
     fn compose_comment(&mut self) {
         if self.multi_block_note_toast() {
             return;
@@ -1323,7 +1181,6 @@ impl App {
         self.compose_comment_on(target);
     }
 
-    /// `B`: a comment on the whole block under the cursor.
     fn compose_block_comment(&mut self) {
         match self.focus {
             Focus::Block(block) => self.compose_comment_on(self.block_target(block)),
@@ -1351,7 +1208,6 @@ impl App {
             return;
         };
         self.clear_selection();
-        // An earlier replacement of the same thing is edited, not doubled.
         let editing = self
             .notes
             .iter()
@@ -1373,7 +1229,6 @@ impl App {
         });
     }
 
-    /// Opens note `index` in the composer to rewrite it.
     fn edit_note(&mut self, index: usize) {
         let Some(note) = self.notes.get(index) else {
             return;
@@ -1419,7 +1274,6 @@ impl App {
         }
     }
 
-    /// A passage of block `block`, with the source lines it spans when found.
     fn passage_target(&self, block: usize, quote: &str) -> PlanTarget {
         let b = &self.blocks[block];
         let lines = planblocks::locate(&b.text, quote)
@@ -1498,7 +1352,6 @@ impl App {
                 if text.is_empty() || text == target_text(&target).trim() {
                     self.toast = Some("unchanged, so nothing to replace".into());
                 } else {
-                    // A replaced block isn't also removed.
                     self.notes
                         .retain(|note| !(note.target == target && note.edit == PlanEdit::Remove));
                     self.toast = Some(format!("replacement for {} saved", target_label(&target)));
@@ -1513,7 +1366,6 @@ impl App {
         self.follow();
     }
 
-    /// `x`: removes the selected passage, or marks (and unmarks) the block.
     fn remove_here(&mut self) {
         if self.multi_block_note_toast() {
             return;
@@ -1554,8 +1406,6 @@ impl App {
         }
     }
 
-    /// Notes in the order the list shows them: the whole-plan note first, then
-    /// by block, then as written.
     fn listed(&self) -> Vec<Listed> {
         let mut order: Vec<usize> = (0..self.notes.len()).collect();
         order.sort_by_key(|at| block_of(&self.notes[*at].target));
@@ -1574,7 +1424,6 @@ impl App {
                 .retain(|note| !(note.target == target && note.edit == PlanEdit::Remove));
             self.toast = Some(format!("block {} kept", block + 1));
         } else {
-            // A removed block isn't also replaced.
             self.notes.retain(|note| {
                 !(note.target == target && matches!(note.edit, PlanEdit::Replace(_)))
             });
@@ -1726,8 +1575,6 @@ impl App {
             Focus::Block(block) => Some(block),
             Focus::Global => None,
         };
-        // Moving by lines extends a visual selection and lets go of any other;
-        // jumping lets go of both.
         use PlanAction as A;
         let moves_line = matches!(
             action,
@@ -1803,8 +1650,6 @@ impl App {
         }
     }
 
-    /// `m`: draws the plan's diagrams, or shows their source so single lines
-    /// take comments. The cursor stays on the diagram it's on.
     fn toggle_diagrams(&mut self) {
         if !self
             .blocks
@@ -1819,7 +1664,6 @@ impl App {
                 Some("This terminal can't draw pictures, so diagrams show as source.".into());
             return;
         }
-        // Which of the block's fences the cursor is on, drawn or as source.
         let here = match self.focus {
             Focus::Block(block) => match self.drawn_at(block, self.row) {
                 Some(drawn) => Some(drawn.fence),
@@ -1861,8 +1705,6 @@ impl App {
         self.waiting_for_diagrams = self.show_diagrams && self.diagrams.is_drawing();
     }
 
-    /// What `m` did: whether diagrams show as source, are drawn, are still
-    /// drawing, or couldn't be drawn.
     fn diagrams_toast(&self) -> String {
         let key = self.keys.plan.first(PlanAction::Diagrams);
         if !self.show_diagrams {
@@ -1876,9 +1718,6 @@ impl App {
         }
     }
 
-    /// Where each of block `block`'s ```mermaid fences shows its source in
-    /// the laid-out text, in order; `None` for one drawn as a diagram. A
-    /// fence is looked for after the one before, so two alike stay apart.
     fn source_ranges(&self, block: usize) -> Vec<Option<(usize, usize)>> {
         let Some(laid) = self.laid.get(block) else {
             return Vec::new();
@@ -1887,9 +1726,6 @@ impl App {
         planblocks::mermaid(&self.blocks[block].text)
             .iter()
             .map(|fence| {
-                // Not before the top-level block or list item the fence is
-                // in, so a code block earlier with the same text can't match.
-                // Drawn diagrams move the text, so then only order counts.
                 if self.drawn.get(block).is_none_or(|drawn| drawn.is_empty()) {
                     let enclosing = laid
                         .markdown_blocks
@@ -1916,7 +1752,6 @@ impl App {
             .collect()
     }
 
-    /// The row of block `block` that draws character `offset` of its text.
     fn row_of_offset(&self, block: usize, offset: usize) -> Option<usize> {
         self.laid.get(block)?.rows.iter().position(|row| {
             row.segs.iter().any(|seg| {
@@ -1927,7 +1762,6 @@ impl App {
         })
     }
 
-    /// Follows the pane's cell size, so diagrams are drawn as sharp as its cells.
     fn observe_window(&mut self) {
         if let Ok(window) = crossterm::terminal::window_size()
             && self.gallery.observe(&window)
@@ -1936,14 +1770,11 @@ impl App {
         }
     }
 
-    /// `o`: writes the focused block's first diagram out, in the plan's
-    /// colors, for the event loop to open in the reader.
     fn open_diagram(&mut self) {
         let Focus::Block(block) = self.focus else {
             self.toast = Some("Move to a block with a diagram first.".into());
             return;
         };
-        // The diagram under the cursor, or else the block's first.
         let nth = self
             .drawn_at(block, self.row)
             .map_or(0, |drawn| drawn.fence);
@@ -1974,11 +1805,9 @@ impl App {
         }
     }
 
-    /// Takes in diagrams drawn since the last call.
     fn receive_diagrams(&mut self) {
         if self.diagrams.receive() {
             self.diagram_generation += 1;
-            // `m` said they were drawing; say how that went.
             if self.waiting_for_diagrams {
                 self.waiting_for_diagrams = false;
                 self.lay_out(self.laid_width);
@@ -2194,8 +2023,6 @@ impl App {
             .map(|(_, row)| *row)
     }
 
-    /// The character of block `block`'s text drawn at screen column `x` on
-    /// its row `row`: the nearest one when `x` is past either end.
     fn offset_at(&self, block: usize, row: usize, x: u16) -> Option<usize> {
         let line = self.laid.get(block)?.rows.get(row)?;
         let x = x.saturating_sub(self.text_x);
@@ -2215,8 +2042,6 @@ impl App {
         nearest
     }
 
-    /// Ranges of block `block`'s text to mark: passages with notes, in their
-    /// note's color.
     fn passage_marks(&self, block: usize) -> Vec<(usize, usize, Color)> {
         self.notes_on(block)
             .filter_map(|(_, note)| {
@@ -2226,10 +2051,6 @@ impl App {
             .collect()
     }
 
-    /// Where a passage note's quote sits in block `block`'s laid-out text.
-    /// One on a diagram's source shown as text is looked for in the fence
-    /// its lines are in, so a note on the second of two alike diagrams
-    /// stays with it; anything else is its first occurrence.
     fn quote_range(&self, block: usize, target: &PlanTarget) -> Option<(usize, usize)> {
         let PlanTarget::Passage { quote, lines, .. } = target else {
             return None;
@@ -2257,7 +2078,6 @@ impl App {
         self.passage_range(block, quote)
     }
 
-    // Drawing
 
     fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
@@ -2306,7 +2126,6 @@ impl App {
             self.gallery.uncover(at);
         }
         self.draw_footer(f, footer);
-        // Kitty images sit above the text, so any under a dialog would hide it.
         if self.dialog != Dialog::None {
             self.gallery.uncover(area);
         }
@@ -2411,8 +2230,6 @@ impl App {
             Focus::Block(block) => self.line_of(block, self.row),
             Focus::Global => (0, 0),
         };
-        // A block with notes on all of it gets a bar in the first one's color
-        // down its side, which its notes close off at the bottom.
         let block_notes: Vec<Vec<usize>> = (0..self.blocks.len())
             .map(|block| {
                 self.notes_on(block)
@@ -2426,10 +2243,7 @@ impl App {
                 .first()
                 .map(|note| hue_of(&self.notes[*note].edit))
         };
-        // Diagrams are drawn on a clear background, so the gutter's bars would
-        // show through one wide enough to cover them.
         let bar_x = left + GUTTER - 2;
-        // The left edge of the figure drawn over the gutter on this row, if one is.
         let under_figure = |block: usize, row: usize| {
             self.laid[block].figures.iter().find_map(|figure| {
                 let x = area.x + area.width.saturating_sub(figure.cols) / 2;
@@ -2445,7 +2259,6 @@ impl App {
                 _ => None,
             };
             let focused = row.focus() == Some(self.focus);
-            // The cursor's line gets the full bar; the rest of its block a thin one.
             let cursor = match (*row, self.focus) {
                 (Row::Text { row, .. }, Focus::Block(_)) => {
                     focused && (cursor_line.0..=cursor_line.1).contains(&row)
@@ -2460,8 +2273,6 @@ impl App {
             };
             let buf = f.buffer_mut();
             if let Some(x) = covered {
-                // The diagram is drawn over this row's gutter, so the cursor
-                // goes just left of it, where there's room.
                 if cursor && x > area.x {
                     buf.set_string(x - 1, y, "▌", Style::default().fg(ACCENT));
                 }
@@ -2583,15 +2394,12 @@ impl App {
                     }
                 }
                 Row::Note { block, note } => {
-                    // A passage note hangs under the row its passage ends on;
-                    // a block note, or one whose passage is gone, sits below.
                     let (indent, mark) = match self.note_row(note) {
                         Some(row) => (self.text_indent(block, row).min(width), "└ "),
                         None if on_block => (1.min(width), ""),
                         None => (0, "● "),
                     };
                     let note = &self.notes[note];
-                    // The kind in the note's color, what it says in the text's.
                     let (label, body) = note_parts(note);
                     let room = usize::from(width - indent);
                     let head = clip(&format!("{mark}{label}  "), room);
@@ -2612,9 +2420,6 @@ impl App {
                 Row::Gap => {}
             }
         }
-        // A figure's rows hold no text, so no note comes between them: it
-        // sits from wherever its first row falls among the plan's rows.
-        // Diagrams may be wider than the text, so they center on the pane.
         let body = area;
         for (block, laid) in self.laid.iter().enumerate() {
             for figure in &laid.figures {
@@ -2648,7 +2453,6 @@ impl App {
         let inner = frame.inner(area);
         f.render_widget(Clear, area);
         f.render_widget(frame, area);
-        // One cell short of the width, so a cursor at the end of a full line fits.
         let width = (inner.width as usize).saturating_sub(1).max(1);
         f.render_widget(
             Paragraph::new(composer.text.lines(width, inner.height as usize)),
@@ -2656,8 +2460,6 @@ impl App {
         );
     }
 
-    /// Whether the cursor is on a drawn diagram, when the focused block has
-    /// a diagram the terminal can draw.
     fn diagram_here(&self) -> Option<bool> {
         let Focus::Block(block) = self.focus else {
             return None;
@@ -2682,8 +2484,6 @@ impl App {
                 Style::default().fg(DIM),
             )],
             None => {
-                // The comment box's keys are the editor's own; the rest are
-                // the plan's, as `[keys.plan]` binds them.
                 let key = |action| self.keys.plan.first(action);
                 let keys: Vec<(String, &str)> = if self.composer.is_some() {
                     vec![
@@ -2831,7 +2631,6 @@ impl App {
     }
 }
 
-/// The text a note's target covers: the whole block, or the passage.
 fn target_text(target: &PlanTarget) -> &str {
     match target {
         PlanTarget::Block { text, .. } => text,
@@ -2856,13 +2655,11 @@ fn target_label(target: &PlanTarget) -> String {
     }
 }
 
-/// One line about a note: what it asks, and its text's first line.
 fn note_summary(note: &PlanNote) -> String {
     let (label, body) = note_parts(note);
     format!("{label}  {body}")
 }
 
-/// What kind of note `note` is, and its text's first line.
 fn note_parts(note: &PlanNote) -> (&'static str, String) {
     let (label, body) = match &note.edit {
         PlanEdit::Comment(body) => ("comment", body.as_str()),
@@ -2875,7 +2672,6 @@ fn note_parts(note: &PlanNote) -> (&'static str, String) {
     (label, one_line(body))
 }
 
-/// A note's first line for a one-line list row, with `…` when there's more.
 fn one_line(body: &str) -> String {
     let first = body.lines().next().unwrap_or("");
     let more = if body.lines().nth(1).is_some() {
@@ -2886,11 +2682,9 @@ fn one_line(body: &str) -> String {
     format!("{first}{more}")
 }
 
-/// Key hints, `key action` apart, as many as fit `room` columns.
 fn hints(keys: &[(String, &str)], room: usize) -> Vec<Span<'static>> {
     let mut spans = vec![Span::raw(" ")];
     let mut used = 1;
-    // An action left with no key has nothing to show.
     for (key, action) in keys.iter().filter(|(key, _)| !key.is_empty()) {
         let width = key.width() + 1 + action.width() + 3;
         if used + width > room {
@@ -2935,9 +2729,6 @@ fn clip(text: &str, width: usize) -> String {
     out
 }
 
-/// `text` broken into lines no wider than `width`, keeping its own line breaks.
-/// `text` broken between words into lines no wider than `width`; a word
-/// longer than that is broken where it must be.
 fn word_wrapped(text: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.split('\n') {
@@ -3007,7 +2798,6 @@ fn popup(f: &mut Frame, area: Rect, lines: Vec<Line>, width: u16) {
     );
 }
 
-/// The keys as `[keys.plan]` binds them, so a rebound key shows here too.
 fn draw_help(f: &mut Frame, area: Rect, keymap: &Keymap<PlanAction>) {
     use PlanAction as A;
     let keys = |actions: &[PlanAction]| keymap.labels(actions);
@@ -3101,7 +2891,6 @@ fn draw_help(f: &mut Frame, area: Rect, keymap: &Keymap<PlanAction>) {
         .max(10);
     let lines: Vec<Line> = rows
         .into_iter()
-        // An action left with no key has nothing to show.
         .filter(|(keys, _)| !keys.is_empty())
         .map(|(keys, what)| {
             Line::from(vec![
@@ -3116,7 +2905,6 @@ fn draw_help(f: &mut Frame, area: Rect, keymap: &Keymap<PlanAction>) {
     popup(f, area, lines, 60);
 }
 
-/// Opens the plan for review and says how it was left.
 pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Outcome, String)> {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -3133,11 +2921,8 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
     )
     .and_then(|()| crate::keyboard::enhance());
     let mut app = App::new(plan);
-    // Asked once the terminal is in raw mode, so the replies aren't echoed.
     app.gallery = Gallery::detect();
     app.observe_window();
-    // Only a plan with diagrams to draw needs the colors: a key pressed
-    // while the terminal is asked could be read as its answer.
     let has_diagrams = app
         .blocks
         .iter()
@@ -3164,7 +2949,6 @@ pub fn run(plan: Plan, keys: KeysConfig, settings: PlanConfig) -> io::Result<(Ou
     result.map(|()| (app.outcome.unwrap_or(Outcome::Closed), app.source))
 }
 
-/// Hands the screen to the reader on the diagram at `path`, then takes it back.
 fn read_diagram(
     app: &mut App,
     terminal: &mut ratatui::DefaultTerminal,
@@ -3202,7 +2986,6 @@ fn read_diagram(
 fn copy_to_clipboard(text: &str) {
     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
     let mut out = io::stdout();
-    // A terminal that refuses the clipboard write only loses the copy.
     let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
 }
 
@@ -3239,7 +3022,6 @@ fn event_loop(app: &mut App, terminal: &mut ratatui::DefaultTerminal) -> io::Res
             }
             Event::Mouse(mouse) => app.mouse(mouse),
             Event::Paste(text) => app.paste(&text),
-            // The redraw after a resize clears the screen, and the images with it.
             Event::Resize(..) => {
                 app.gallery.reset();
                 app.observe_window();
@@ -3285,7 +3067,6 @@ create table tokens (id int);
         })
     }
 
-    /// An app whose saved drafts land in the returned cell.
     fn saving(source: &str, draft: Option<String>) -> (App, Rc<RefCell<Option<String>>>) {
         let saved = Rc::new(RefCell::new(None));
         let sink = saved.clone();
@@ -3310,7 +3091,6 @@ create table tokens (id int);
         });
     }
 
-    /// The screen position of the first character of `needle`.
     fn find(screen: &str, needle: &str) -> (u16, u16) {
         for (y, line) in screen.lines().enumerate() {
             if let Some(at) = line.find(needle) {
@@ -3377,7 +3157,6 @@ graph LR
         sources.iter().map(|_| Diagram::new(svg)).collect()
     }
 
-    /// An app over `DIAGRAM_PLAN` in a terminal that draws pictures, its diagram drawn.
     fn drawn_app() -> App {
         let (mut app, _) = saving(DIAGRAM_PLAN, None);
         app.gallery = Gallery::drawing();
@@ -3401,7 +3180,6 @@ graph LR
         let screen = draw(&mut app, 100, 40);
         assert!(!screen.contains("A-->B"), "{screen}");
         assert!(screen.contains("How a request moves."), "{screen}");
-        // The block's bar stops where the diagram, wider than the text, covers it.
         let figure = &app.laid[0].figures[0];
         let covered: Vec<u16> = app
             .shown
@@ -3420,7 +3198,6 @@ graph LR
                 .all(|y| !lines[usize::from(*y)].contains(['▏', '▌'])),
             "{screen}"
         );
-        // The cursor starts on the paragraph; the big heading holds no line.
         press(&mut app, KeyCode::Char('c'));
         type_text(&mut app, "Say who sends it");
         press(&mut app, KeyCode::Enter);
@@ -3475,8 +3252,6 @@ graph LR
 ```
 ";
 
-    /// Draws every diagram as a 320 by 160 picture, except one that says
-    /// `broken`, which can't be drawn, or `unreadable`, which resvg can't read.
     fn some_boxes(sources: &[String]) -> Vec<Option<Diagram>> {
         sources
             .iter()
@@ -3494,7 +3269,6 @@ graph LR
             .collect()
     }
 
-    /// An app over `source` in a terminal that draws pictures, its diagrams drawn.
     fn drawing_app(source: &str) -> App {
         let (mut app, _) = saving(source, None);
         app.gallery = Gallery::drawing();
@@ -3516,7 +3290,6 @@ graph LR
         let mut app = drawing_app(AROUND_PLAN);
         assert_eq!(app.drawn[0].len(), 1);
         assert_eq!(app.drawn[0][0].lines, (6, 8));
-        // The paragraph, the diagram, the closing line; a big heading isn't a line.
         assert_eq!(app.text_lines(0).len(), 3);
         press(&mut app, KeyCode::Char('j'));
         assert!(app.drawn_at(0, app.row).is_some());
@@ -3564,7 +3337,6 @@ graph LR
         );
         press(&mut app, KeyCode::Char('m'));
         assert!(app.drawn_at(0, app.row).is_some());
-        // The line's note hangs under the diagram it's in.
         let drawn = &app.drawn[0][0];
         assert_eq!(
             app.note_row(0),
@@ -3636,7 +3408,6 @@ graph LR
                 .iter()
                 .find(|row| row.segs.iter().any(|seg| seg.text.contains(after)))
                 .expect("the text after the diagram shows");
-            // Not a code block, which draws a bar down its side.
             assert!(!row.segs.iter().any(|seg| seg.text.contains('┃')), "{plan}");
             let seg = row
                 .segs
@@ -3736,7 +3507,6 @@ graph LR
         let mut app = drawn_app();
         let href = diagram_href(0, 0);
         let cols = u32::from(app.laid[0].figures[0].cols);
-        // Drawn for the placeholder 8×16 cell a new split reports at first.
         assert_eq!(app.gallery.size(&href).map(|(w, _)| w), Some(cols * 8));
         let settled = crossterm::terminal::WindowSize {
             columns: 100,
@@ -3761,7 +3531,6 @@ graph LR
             theme: None,
             light: true,
         };
-        // No reply, and a reply for a dark theme, both give way to the theme.
         assert_eq!(
             diagram_colors(light, (None, None)),
             (LIGHT_INK, LIGHT_PAPER)
@@ -3788,7 +3557,6 @@ graph LR
         let wide = wide_boxes(&["graph LR".to_owned()])
             .remove(0)
             .expect("draws");
-        // 400 px drawn at most 4 times over, in 8 px cells: 200 columns.
         assert_eq!(
             diagram_size(&wide, 170, (8, 16)).kind,
             render::ImageKind::Zoomed(170)
@@ -3805,7 +3573,6 @@ graph LR
         press(&mut app, KeyCode::Char('o'));
         let (folder, path) = app.open_diagram.take().expect("a diagram to open");
         let svg = std::fs::read_to_string(&path).expect("written");
-        // Alone in its folder, so the reader has no other pictures to step to.
         assert_eq!(std::fs::read_dir(folder.path()).expect("listed").count(), 1);
         assert!(svg.starts_with("<svg"), "{svg}");
         assert!(svg.contains("fill=\"red\""), "{svg}");
@@ -3872,7 +3639,6 @@ graph LR
         for _ in 0..5 {
             press(&mut app, KeyCode::Char('j'));
         }
-        // The selection stops at the block's last line.
         assert_eq!(app.focus, Focus::Block(1));
         let screen = draw(&mut app, 90, 30);
         assert!(screen.contains("c comment"), "{screen}");
@@ -4105,8 +3871,6 @@ graph LR
     #[test]
     fn a_note_whose_block_changed_is_dropped_and_sending_clears_the_draft() {
         let (mut first, saved) = saving(PLAN, None);
-        // On block 1's first line; ] then goes to block 2, the one rewritten
-        // below.
         press(&mut first, KeyCode::Char('c'));
         type_text(&mut first, "keep");
         press(&mut first, KeyCode::Enter);
@@ -4134,7 +3898,6 @@ graph LR
         app.key(KeyEvent::new(code, KeyModifiers::NONE));
     }
 
-    /// A plan of twelve sections, longer than a short screen.
     fn long_app() -> App {
         let source = (1..=12)
             .map(|n| format!("## Step {n}\n\nDo thing {n}."))
@@ -4151,7 +3914,6 @@ graph LR
         })
     }
 
-    /// The row on the top line of the screen, and where the cursor's block starts.
     fn top_and_block_start(app: &App) -> (Row, Row) {
         let Focus::Block(block) = app.focus else {
             panic!("the cursor should be on a block");
@@ -4205,7 +3967,6 @@ graph LR
                 app.scroll
             );
         }
-        // Moving back up scrolls only once the cursor reaches the top line.
         let scroll = app.scroll;
         press(&mut app, KeyCode::Char('k'));
         assert_eq!(app.scroll, scroll);
@@ -4550,8 +4311,6 @@ graph LR
     #[test]
     fn review_fix_live_reorder_persists_moved_note_through_blocked_update() {
         let source = "# A\n\nAlpha.\n\n# B\n\nBeta.\n";
-        // Keep this rewrite a different length so the watcher notices it even
-        // on filesystems whose modification timestamps have coarse precision.
         let reordered = "# B\n\nBeta.\n\n# A\n\nAlpha.\n\n";
         let ambiguous = "# A\n\nAlpha.\n\n# A\n\nAlpha.\n";
         let path = std::env::temp_dir().join(format!(
@@ -4752,8 +4511,6 @@ graph LR
             "{:?}",
             app.toast
         );
-        // Notes attach to one block, so `c` tells the person rather than
-        // dropping the selection or attaching to the wrong block.
         press(&mut app, KeyCode::Char('c'));
         assert!(app.composer.is_none());
         assert!(
@@ -4792,7 +4549,6 @@ graph LR
         let (x, y) = find(&screen, "sessions");
         press(&mut app, KeyCode::Char('V'));
         assert!(app.selection.is_some());
-        // Help ignores the press, then closes before the release.
         press(&mut app, KeyCode::Char('?'));
         mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
         press(&mut app, KeyCode::Esc);
@@ -4833,7 +4589,6 @@ graph LR
             .selection
             .map(|s| app.selected_text(s))
             .unwrap_or_default();
-        // Drawing does not snap `scroll` back to the start of the tall paragraph.
         let drawn = draw(&mut app, 50, 10);
         assert_eq!(
             app.scroll, after_first_step,
@@ -4845,7 +4600,6 @@ graph LR
             revealed_text.contains(last_word),
             "post-scroll endpoint {revealed_text:?} should include newly revealed {last_word:?}"
         );
-        // Holding at the edge continues scrolling on timer ticks without new Drag events.
         for _ in 0..30 {
             app.tick_edge_drag();
             draw(&mut app, 50, 10);
@@ -4862,13 +4616,11 @@ graph LR
             copied.contains("FINALMARKER"),
             "edge drag should reach the end of the tall paragraph: {copied:?}"
         );
-        // Widening the pane after an edge drag clamps `scroll` so the body stays visible.
         let wide = draw(&mut app, 120, 30);
         assert!(
             wide.contains("FINALMARKER"),
             "widening after an edge drag left the viewport past the end:\n{wide}"
         );
-        // Opening a modal mid-edge-drag stops timer-driven scrolling behind it.
         let narrow = draw(&mut app, 50, 10);
         let (x, y) = find(&narrow, "word00");
         mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);

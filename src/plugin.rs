@@ -1,6 +1,3 @@
-//! Installs leaf as a Rex plugin: a Lua file beside Rex's config, and a marked
-//! block in init.lua that loads it. The actions then show up in the command palette.
-
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -52,12 +49,6 @@ pub fn install() -> Result<String, String> {
     ))
 }
 
-/// Brings an installed plugin up to this leaf's own, so updating leaf with
-/// `cargo install` updates the palette without `leaf rex install`. leaf runs
-/// this on every start, and Rex runs leaf (`leaf rex state`) each time it
-/// loads its config, so a new version takes over at the latest when Rex
-/// next starts. Only the leaf the plugin names does it: a development build
-/// run by hand leaves the installed plugin alone. `true` when it changed.
 pub fn refresh() -> Result<bool, String> {
     let config = config_path();
     let Ok(content) = fs::read_to_string(&config) else {
@@ -93,7 +84,6 @@ pub fn refresh() -> Result<bool, String> {
         }
         return Err(error);
     }
-    // Not waited for: Rex may be loading its config right now, waiting on this leaf.
     if let Ok(bin) = crate::agent::rex_program() {
         let _ = Command::new(bin)
             .args(["config", "reload"])
@@ -105,15 +95,11 @@ pub fn refresh() -> Result<bool, String> {
     Ok(true)
 }
 
-/// What the managed block in init.lua names: the plugin file, the leaf it
-/// runs, and what's open.
 #[derive(Debug, PartialEq, Eq)]
 struct Installed {
     plugin: PathBuf,
     bin: PathBuf,
     open: String,
-    /// False when someone added `resume = false` to the block's `setup` call,
-    /// which an update keeps.
     resume: bool,
 }
 
@@ -122,7 +108,6 @@ impl Installed {
         let start = content.find(BEGIN)?;
         let end = start + content[start..].find(END)?;
         let block = &content[start..end];
-        // The path and what follows its closing quote.
         let quoted = |after: &str| -> Option<(PathBuf, &str)> {
             let rest = &block[block.find(after)? + after.len()..];
             let rest = rest.strip_prefix('"')?;
@@ -175,15 +160,12 @@ pub fn uninstall() -> Result<String, String> {
     if plugin_path.is_file() {
         fs::remove_file(&plugin_path).map_err(|e| e.to_string())?;
     }
-    // Its folder too, unless something else was put there.
     if let Some(folder) = plugin_path.parent() {
         let _ = fs::remove_dir(folder);
     }
     Ok("Removed Leaf from the command palette.".into())
 }
 
-/// Rex's init.lua, where `rex config` says it reads it: REX_CONFIG, else
-/// `%AppData%\rex` on Windows and `$XDG_CONFIG_HOME/rex` or `~/.config/rex` elsewhere.
 fn config_path() -> PathBuf {
     if let Some(path) = std::env::var_os("REX_CONFIG").filter(|path| !path.is_empty()) {
         return PathBuf::from(path);
@@ -202,9 +184,6 @@ fn config_path() -> PathBuf {
         .join("init.lua")
 }
 
-/// The managed block. It names the plugin's version by a hash of its source:
-/// the Rex app fetches its actions again only when init.lua itself changed,
-/// so a new plugin with the same loader line would keep the old palette.
 fn loader(plugin_path: &Path, bin: &Path, resume: bool) -> String {
     format!(
         "{BEGIN}\n-- Managed by `leaf rex install`; `leaf rex uninstall` removes it.\n{PLUGIN}{:016x}\ndofile({}).setup({{ bin = {{ {} }}{} }})\n{OPEN}idle\n{END}\n",
@@ -215,32 +194,24 @@ fn loader(plugin_path: &Path, bin: &Path, resume: bool) -> String {
     )
 }
 
-/// FNV-1a, 64 bits: stable across builds, unlike std's hasher.
 pub(crate) fn fnv1a(text: &str) -> u64 {
     fnv1a_bytes(text.as_bytes())
 }
 
-/// FNV-1a over bytes: stable across builds and Rust releases, unlike
-/// `DefaultHasher`, so it's safe for values that are saved.
 pub(crate) fn fnv1a_bytes(bytes: &[u8]) -> u64 {
     fnv1a_continue(0xcbf2_9ce4_8422_2325, bytes)
 }
 
-/// FNV-1a carried on from `hash` over more bytes.
 pub(crate) fn fnv1a_continue(hash: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(hash, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
 
-/// The line in the managed block that names what leaf shows, such as `document diff`.
 const OPEN: &str = "-- open: ";
-/// The opt-in comment for configs that load Leaf through Amber.
 const PALETTE_STATE: &str = "-- leaf palette state: ";
-/// The line in the managed block naming the plugin's version.
 const PLUGIN: &str = "-- plugin: ";
 
-/// Updates the managed block's open line or the opt-in palette state comment.
 pub fn with_open(content: &str, open: &str) -> String {
     palette_update(content, open).unwrap_or_else(|| content.to_owned())
 }
@@ -277,11 +248,6 @@ fn with_palette_state(content: &str, open: &str) -> Option<String> {
     None
 }
 
-/// Tells Rex's apps what leaf shows, so the palette offers the right actions.
-///
-/// The Rex app refetches its actions after a config reload only when
-/// init.lua changed. Rewriting the state comment and reloading updates the
-/// palette without a reload notice.
 pub fn note_open(open: &str) -> Result<(), String> {
     note_open_at(&config_path(), open, || rex(&["config", "reload"]))
 }
@@ -319,8 +285,6 @@ fn update_palette(
         crate::config::atomic_write(config, &next)
             .map_err(|e| format!("couldn't write {}: {e}", config.display()))?;
     }
-    // An empty directory records a failed reload without reverting concurrent
-    // config edits. Claim it before calling Rex so a later retry survives.
     let pending = config.with_added_extension("leaf-reload");
     let retry = match fs::remove_dir(&pending) {
         Ok(()) => true,
@@ -356,7 +320,6 @@ fn lua_string(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Puts `block` where the managed block was, or at the end. `None` removes it.
 pub fn with_block(content: &str, block: Option<&str>) -> String {
     let replacement = block.unwrap_or("");
     if let Some(start) = content.find(BEGIN)
@@ -537,7 +500,6 @@ mod tests {
         assert!(block.contains(&format!("-- plugin: {:016x}\n", fnv1a(SOURCE))));
         assert_ne!(fnv1a("rex.action{a}"), fnv1a("rex.action{b}"));
         assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
-        // Rewriting the open line keeps the version.
         assert!(with_open(&block, "diff").contains("-- plugin: "));
     }
 
@@ -559,7 +521,6 @@ mod tests {
             })
         );
         assert_eq!(Installed::read("no leaf here"), None);
-        // Rebuilding the block for a new plugin keeps what's open.
         let installed = Installed::read(&config).unwrap();
         let next = with_open(
             &with_block(

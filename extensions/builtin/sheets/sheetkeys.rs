@@ -1,6 +1,3 @@
-//! What the spreadsheet grid (`sheetview`) does from a key, and the keys it
-//! does it from until `[keys.sheet]` in `config.toml` says otherwise.
-
 use crate::keymap::actions;
 
 actions! {

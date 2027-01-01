@@ -1,5 +1,3 @@
-//! Community extension manifests and the settings leaf passes to an extension.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -23,9 +21,6 @@ pub struct Manifest {
     pub prompts: Vec<Prompt>,
 }
 
-/// A question Rex's command palette asks before it runs the command, since
-/// the palette has no other way to pass arguments. A nonempty answer becomes
-/// the two arguments `--<name> <answer>`, in the order of the prompts.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Prompt {

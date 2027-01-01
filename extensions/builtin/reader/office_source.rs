@@ -1,6 +1,3 @@
-//! A linked Office document in a modular reader. The Office provider keeps the
-//! parsed file and renders pages on demand. Only Reader owns the terminal.
-
 use std::cell::{Cell, RefCell};
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
 use std::path::Path;

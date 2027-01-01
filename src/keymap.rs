@@ -1,29 +1,16 @@
-//! Keys a view answers to, as `config.toml` may rebind them. Each view names
-//! its actions and their default keys; `[keys.<view>]` replaces the keys of
-//! the actions it names and leaves the rest as they were.
-
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
 
-/// What a view can do from a key. `TABLE` lists every action once, by the
-/// name `config.toml` calls it, with its default keys. A key bound to several
-/// actions tries them in the table's order, so the view can pass on an action
-/// that does nothing at the moment to the next one.
 pub trait Action: Copy + Eq + 'static {
-    /// The `[keys.<VIEW>]` table that rebinds these actions.
     const VIEW: &'static str;
-    /// Where these keys work, for `leaf keys`.
     const WHERE: &'static str = "";
     const TABLE: &'static [(&'static str, Self, &'static [&'static str])];
-    /// What each action in `TABLE` does, in the same order, for `leaf keys`.
     const ABOUT: &'static [&'static str] = &[];
 }
 
-/// Declares a view's actions: the enum, and its `Action` table with each
-/// action's name in `config.toml`, its default keys and what it does.
 macro_rules! actions {
     (
         $(#[$meta:meta])*
@@ -49,8 +36,6 @@ macro_rules! actions {
 
 pub(crate) use actions;
 
-/// `[keys.<view>]` with every action and its default keys, commented with
-/// what it does: what `leaf keys` prints.
 pub fn defaults_toml<A: Action>() -> String {
     let mut out = format!("# {}\n[keys.{}]\n", A::WHERE, A::VIEW);
     for (i, (name, _, keys)) in A::TABLE.iter().enumerate() {
@@ -64,26 +49,20 @@ pub fn defaults_toml<A: Action>() -> String {
     out
 }
 
-/// One key with the modifiers held for it, such as `ctrl+d` or `G`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chord {
     code: KeyCode,
     mods: KeyModifiers,
 }
 
-/// The modifiers a chord can ask for. Shift is the letter's case for typed
-/// characters, which terminals report either way.
 const HELD: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);
 
 impl Chord {
-    /// Reads `ctrl+d`, `alt+enter`, `shift+tab`, `G`, `space`, `+` and the like.
     pub fn parse(text: &str) -> Result<Chord, String> {
         let bad = |why: &str| format!("`{text}` is not a key: {why}");
         if text.is_empty() {
             return Err(bad("it is empty"));
         }
-        // The key comes last, and may itself be `+`.
-        // `None` when no modifiers are named; `Some("")` when a `+` names none.
         let (mods_text, key) = match text.strip_suffix('+') {
             Some("") => (None, "+"),
             Some(rest) if rest.ends_with('+') => (rest.strip_suffix('+'), "+"),
@@ -140,7 +119,6 @@ impl Chord {
         Ok(Chord::new(code, mods))
     }
 
-    /// Folds shift into the key it changes: `shift+g` is `G`, `shift+tab` is backtab.
     fn new(code: KeyCode, mods: KeyModifiers) -> Chord {
         let shift = mods.contains(KeyModifiers::SHIFT);
         let code = match code {
@@ -148,9 +126,6 @@ impl Chord {
             KeyCode::Tab if shift => KeyCode::BackTab,
             code => code,
         };
-        // A letter's case already says shift. Symbols keep it, so `shift+space`
-        // is its own key; a terminal that reports `?` with shift still finds
-        // `?`, as a binding asking for fewer modifiers.
         let mods = match code {
             KeyCode::Char(c) if c.is_alphabetic() => mods & HELD,
             KeyCode::BackTab => mods & HELD,
@@ -163,12 +138,10 @@ impl Chord {
         Chord::new(key.code, key.modifiers)
     }
 
-    /// Whether `key` is this chord, for bindings outside an action table.
     pub fn matches(self, key: &KeyEvent) -> bool {
         Chord::of(key) == self
     }
 
-    /// How the help screens show it: `^d`, `⌥enter`, `↓`, `space`.
     pub fn label(self) -> String {
         let mut label = String::new();
         if self.mods.contains(KeyModifiers::CONTROL) {
@@ -205,20 +178,12 @@ impl Chord {
     }
 }
 
-/// `[keys.layout]`: the characters another keyboard layout types, each with
-/// the Latin key in the same place. A typed character no action is bound to
-/// then acts as its Latin key, so `о` scrolls down as `j` does.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Layout {
-    /// Typed character, then the Latin key in its place.
     places: Vec<(char, char)>,
 }
 
 impl Layout {
-    /// Reads rows such as `"йцукен" = "qwerty"`: each character on the left
-    /// is typed where the layout of the bindings has the one on the right.
-    /// A letter's capital stands for the shifted key, as on a US keyboard,
-    /// unless a row places the capital itself.
     pub fn with(rows: &BTreeMap<String, String>) -> Result<Self, String> {
         let mut places: Vec<(char, char)> = Vec::new();
         for (typed, latin) in rows {
@@ -240,7 +205,6 @@ impl Layout {
                 }
             }
         }
-        // Two letters can share a capital, as `ς` and `σ` share `Σ`.
         let mut capitals: Vec<(char, char)> = Vec::new();
         for &(typed, latin) in &places {
             let mut upper = typed.to_uppercase();
@@ -274,7 +238,6 @@ impl Layout {
     }
 }
 
-/// What shift types on `key` on a US keyboard.
 fn shifted(key: char) -> char {
     const PLAIN: &str = "`1234567890-=[]\\;',./";
     const SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
@@ -291,10 +254,8 @@ impl<'de> Deserialize<'de> for Layout {
     }
 }
 
-/// The keys of every action of one view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keymap<A> {
-    /// In `A::TABLE`'s order, which is the order a shared key tries them in.
     bindings: Vec<(A, Vec<Chord>)>,
     layout: Layout,
 }
@@ -322,9 +283,6 @@ impl<A: Action> Default for Keymap<A> {
 }
 
 impl<A: Action> Keymap<A> {
-    /// The defaults, with the actions `overrides` names bound to its keys
-    /// instead. A key taken that way leaves the defaults of other actions, so
-    /// it does one thing; two actions named with the same key are refused.
     pub fn with(overrides: &BTreeMap<String, Keys>) -> Result<Self, String> {
         let view = A::VIEW;
         let mut chosen: Vec<(A, &str, Vec<Chord>)> = Vec::new();
@@ -350,8 +308,6 @@ impl<A: Action> Keymap<A> {
                 .iter()
                 .any(|(mine, chords)| *mine == action && chords.contains(chord))
         };
-        // A key both actions have by default is shared on purpose, as `n`
-        // finds the next match or turns the page; any other is a clash.
         for (i, (action, name, chords)) in chosen.iter().enumerate() {
             for (theirs_action, other, theirs) in &chosen[i + 1..] {
                 let clash = chords.iter().find(|chord| {
@@ -366,8 +322,6 @@ impl<A: Action> Keymap<A> {
                 }
             }
         }
-        // Only a key an action didn't have before is taken from the others,
-        // so restating an action's defaults changes nothing.
         let taken: Vec<Chord> = chosen
             .iter()
             .flat_map(|(action, _, chords)| {
@@ -388,17 +342,10 @@ impl<A: Action> Keymap<A> {
         Ok(keymap)
     }
 
-    /// The actions `key` is bound to, to be tried in order. A binding with
-    /// exactly the modifiers held comes first, so `ctrl+d` finds its own
-    /// action before `d`'s; then those that ask for fewer of them, so `j` also
-    /// answers to `ctrl+j` when nothing else takes it. A character bound to
-    /// nothing acts as the Latin key `[keys.layout]` places it on.
     pub fn actions(&self, key: &KeyEvent) -> Vec<A> {
         self.actions_for(Chord::of(key))
     }
 
-    /// Text fields keep printable characters unless bound directly. Control
-    /// chords still use the layout so shortcuts such as `ctrl+r` work.
     pub fn actions_while_typing(&self, key: &KeyEvent) -> Vec<A> {
         let pressed = Chord::of(key);
         if matches!(key.code, KeyCode::Char(c) if !c.is_control())
@@ -416,15 +363,11 @@ impl<A: Action> Keymap<A> {
             && let KeyCode::Char(typed) = pressed.code
             && let Some(latin) = self.layout.latin(typed)
         {
-            // The layout already says which character is shifted. Terminals
-            // may report Shift along with that character or leave it off.
             return self.bound(Chord::new(KeyCode::Char(latin), pressed.mods & HELD));
         }
         direct
     }
 
-    /// A binding's own keys and the aliases that still reach it after direct
-    /// bindings have taken precedence.
     pub fn effective_chords(&self, action: A) -> impl Iterator<Item = Chord> + '_ {
         self.chords(action).iter().flat_map(move |&chord| {
             let aliases = self
@@ -436,7 +379,6 @@ impl<A: Action> Keymap<A> {
                     let code = KeyCode::Char(typed);
                     let plain = Chord::new(code, chord.mods);
                     let shifted = Chord::new(code, chord.mods | KeyModifiers::SHIFT);
-                    // Terminals may report a shifted symbol with or without Shift.
                     std::iter::once(plain).chain((plain != shifted).then_some(shifted))
                 })
                 .filter(move |alias| self.hears(*alias, action));
@@ -444,7 +386,6 @@ impl<A: Action> Keymap<A> {
         })
     }
 
-    /// Whether a key of another table also reaches this action.
     pub fn hears(&self, chord: Chord, action: A) -> bool {
         self.actions_for(chord).contains(&action)
     }
@@ -468,12 +409,10 @@ impl<A: Action> Keymap<A> {
         held(true).chain(held(false)).collect()
     }
 
-    /// Hears the keys of another keyboard layout as `layout` places them.
     pub fn set_layout(&mut self, layout: &Layout) {
         self.layout = layout.clone();
     }
 
-    /// The keys of `action` for a help screen, such as `j/↓`; empty when unbound.
     pub fn label(&self, action: A) -> String {
         self.bindings
             .iter()
@@ -488,7 +427,6 @@ impl<A: Action> Keymap<A> {
             .unwrap_or_default()
     }
 
-    /// The keys `action` is bound to.
     pub fn chords(&self, action: A) -> &[Chord] {
         self.bindings
             .iter()
@@ -496,7 +434,6 @@ impl<A: Action> Keymap<A> {
             .map_or(&[], |(_, chords)| chords.as_slice())
     }
 
-    /// The first key of `action`, for a hint that shows one; empty when unbound.
     pub fn first(&self, action: A) -> String {
         self.bindings
             .iter()
@@ -506,8 +443,6 @@ impl<A: Action> Keymap<A> {
             .unwrap_or_default()
     }
 
-    /// The arrow key of `action` when it has one, else its first key: what a
-    /// footer shows for moving, such as `↑` rather than `k`.
     pub fn arrow(&self, action: A) -> String {
         let arrows = [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right];
         self.bindings
@@ -523,7 +458,6 @@ impl<A: Action> Keymap<A> {
             .unwrap_or_default()
     }
 
-    /// The first keys of two actions that go together, such as `j/k`.
     pub fn pair(&self, one: A, other: A) -> String {
         let (one, other) = (self.first(one), self.first(other));
         match (one.is_empty(), other.is_empty()) {
@@ -532,7 +466,6 @@ impl<A: Action> Keymap<A> {
         }
     }
 
-    /// The keys of several actions, such as `h/←  l/→`, skipping unbound ones.
     pub fn labels(&self, actions: &[A]) -> String {
         actions
             .iter()
@@ -543,21 +476,16 @@ impl<A: Action> Keymap<A> {
     }
 }
 
-/// `label` padded on the right to `cells` terminal cells, for a help column.
-/// `format!` pads by characters, which a wide key would throw out of line.
 pub fn pad_end(label: &str, cells: usize) -> String {
     let fill = cells.saturating_sub(UnicodeWidthStr::width(label));
     format!("{label}{}", " ".repeat(fill))
 }
 
-/// `label` padded on the left to `cells` terminal cells.
 pub fn pad_start(label: &str, cells: usize) -> String {
     let fill = cells.saturating_sub(UnicodeWidthStr::width(label));
     format!("{}{label}", " ".repeat(fill))
 }
 
-/// One key or several, as `config.toml` writes them: `quit = "q"` or
-/// `quit = ["q", "ctrl+c"]`. An empty list unbinds the action.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Keys {
@@ -581,8 +509,6 @@ impl<'de, A: Action> Deserialize<'de> for Keymap<A> {
     }
 }
 
-/// Fails when `A`'s table names an action twice, lists an action twice, has
-/// a default key that doesn't parse, or describes a different number of actions.
 #[cfg(test)]
 pub fn check<A: Action + std::fmt::Debug>() {
     let view = A::VIEW;
@@ -704,7 +630,6 @@ mod tests {
             keys.actions(&press(KeyCode::Char('j'), KeyModifiers::CONTROL)),
             vec![Test::Down]
         );
-        // Shift is the letter's case, however the terminal reports it.
         assert_eq!(
             keys.actions(&press(KeyCode::Char('Q'), KeyModifiers::SHIFT)),
             Vec::<Test>::new()
@@ -799,7 +724,6 @@ mod tests {
                 keys.actions(&press(KeyCode::Char('Ж'), mods)),
                 vec![Test::Down]
             );
-            // `Й` is `Q`, which nothing here is bound to.
             assert!(keys.actions(&press(KeyCode::Char('Й'), mods)).is_empty());
         }
     }

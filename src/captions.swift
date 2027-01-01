@@ -1,14 +1,3 @@
-// leaf-captions: transcribes an audio file on the device with macOS's
-// SpeechTranscriber and prints what it hears as JSON lines, one phrase at a
-// time, as soon as each is known:
-//
-//   {"words":[{"start":1.20,"end":1.46,"text":"Hello"}, …]}
-//
-// Times are seconds into the file. A line {"error":"…"} says why it stopped
-// early. leaf (src/captions.rs) reads these while the file plays.
-//
-// Usage: leaf-captions <file> [locale]
-
 import AVFoundation
 import Foundation
 import Speech

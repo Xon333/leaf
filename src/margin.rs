@@ -1,7 +1,3 @@
-//! Running a Margin round: where the review screen opens (here, or in a Rex
-//! pane beside the agent that asked), and where the review goes when it's
-//! sent (that agent, stdout, or a result file a waiting process reads).
-
 use std::cell::RefCell;
 use std::io::{IsTerminal, Write as _};
 use std::path::{Path, PathBuf};
@@ -18,14 +14,10 @@ use crate::planview::{self, Plan};
 use crate::progress::Store;
 use crate::review::{Outcome, Verdict};
 
-/// Where a sent review goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
-    /// Into an agent pane: the one named, or the one the usual lookup finds.
     Agent(Option<String>),
-    /// To stdout, after the screen closes.
     Print,
-    /// Into a file that a waiting `leaf plan --wait` reads.
     Result(PathBuf),
 }
 
@@ -49,14 +41,11 @@ pub enum MarginFailed {
     Terminal(std::io::Error),
 }
 
-/// What `leaf plan` was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PlanRequest {
     file: String,
-    /// What the review calls the plan, in place of its path.
     title: Option<String>,
     reply: Reply,
-    /// Block until the review is sent and print it, instead of returning at once.
     wait: bool,
 }
 
@@ -112,7 +101,6 @@ fn parse_plan(args: &[String]) -> Result<PlanRequest, String> {
     })
 }
 
-/// `leaf plan`.
 pub fn plan_command(args: &[String]) -> ExitCode {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         println!("{PLAN_USAGE}");
@@ -147,7 +135,6 @@ pub fn plan_command(args: &[String]) -> ExitCode {
             .display()
             .to_string();
         let (draft, save, failure) = drafts(&key);
-        // A round that can't be kept has no snapshot to update when sent.
         let (round, previous) = record_round(&key, &source)
             .map(|(round, previous)| (Some(round), previous))
             .unwrap_or((None, None));
@@ -220,9 +207,6 @@ pub fn plan_command(args: &[String]) -> ExitCode {
     }
 }
 
-/// The unsent notes kept for the plan `key`, a saver for them, and where a
-/// store failure is left to report once the screen is gone. Without a store,
-/// notes last only for this run.
 fn drafts(
     key: &str,
 ) -> (
@@ -266,7 +250,6 @@ Run by an agent (no terminal) inside Rex, it opens beside the agent and returns
 at once; the review arrives as the agent's next message. --wait blocks until
 the review is sent and prints it instead.";
 
-/// Takes Margin's own options out of `args`, leaving the rest for the diff.
 fn split_review(args: &[String]) -> Result<(Reply, bool, Vec<String>), String> {
     let mut reply = Reply::Agent(None);
     let mut wait = false;
@@ -290,7 +273,6 @@ fn split_review(args: &[String]) -> Result<(Reply, bool, Vec<String>), String> {
     Ok((reply, wait, rest))
 }
 
-/// `leaf review`.
 pub fn review_command(args: &[String]) -> ExitCode {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         println!("{REVIEW_USAGE}");
@@ -370,8 +352,6 @@ pub fn review_command(args: &[String]) -> ExitCode {
     }
 }
 
-/// File and global notes for the diff `key`, kept like a plan's notes. A store
-/// failure is left in `failure`, which the diff screen reports on leaving.
 pub fn diff_margin(key: &str, failure: Rc<RefCell<Option<String>>>) -> Margin {
     let (draft, save) = diff_notes(key, &failure);
     Margin {
@@ -383,13 +363,11 @@ pub fn diff_margin(key: &str, failure: Rc<RefCell<Option<String>>>) -> Margin {
     }
 }
 
-/// The draft and saver for the diff `key`'s notes.
 fn diff_notes(key: &str, failure: &Rc<RefCell<Option<String>>>) -> (Option<String>, SaveNotes) {
     let (draft, save, failed) = drafts(&format!("diff:{key}"));
     if let Some(message) = failed.borrow().clone() {
         *failure.borrow_mut() = Some(message);
     }
-    // Later save failures surface the same way.
     let failure = failure.clone();
     let mut inner = save;
     let save: SaveNotes = Box::new(move |json| {
@@ -401,8 +379,6 @@ fn diff_notes(key: &str, failure: &Rc<RefCell<Option<String>>>) -> (Option<Strin
     (draft, save)
 }
 
-/// A plan's path as the person would write it: from this folder when it's
-/// under it, else from the home folder.
 fn shown_path(file: &str) -> String {
     let path = Path::new(file);
     if path.is_relative() {
@@ -435,19 +411,11 @@ pub fn read_plan(path: &Path) -> Result<String, MarginFailed> {
     Ok(source)
 }
 
-/// How a review opened beside the agent went, from the caller's side.
 pub enum Opened {
-    /// The pane is open; the review will reach the agent on its own.
     Returned,
-    /// The caller waited, and this is how the review ended.
     Waited(Outcome),
 }
 
-/// Opens `leaf <args>` in a Rex pane beside the agent that ran this. With
-/// `wait` or `--print`, the pane writes a result file that this process waits
-/// for and reads (then copies to a `--result` file, when one was named).
-/// Otherwise this returns at once: the pane writes a `--result` file itself,
-/// or sends the review to the agent.
 pub fn beside(
     args: &[String],
     wait: bool,
@@ -464,11 +432,6 @@ pub fn beside(
         .unwrap_or_else(|_| "leaf".into());
     let (verb, rest) = args.split_first().ok_or_else(nowhere)?;
     let mut argv = vec![exe, verb.clone()];
-    // `--wait` and `--print` both need the outcome back in this process, so
-    // the pane writes it to a file of leaf's own that this process awaits and
-    // then removes. A caller's `--result` file is never awaited or removed:
-    // without `--wait` the pane writes it, and with it this process copies the
-    // outcome there once it has it.
     let awaited = (wait || matches!(reply, Reply::Print)).then(result_path);
     let forwarded = match reply {
         Reply::Result(path) if awaited.is_none() => Some(path.clone()),
@@ -496,8 +459,6 @@ pub fn beside(
     if let Reply::Result(target) = reply
         && let Err(cause) = write_result(target, &outcome)
     {
-        // The error says the review is printed below, so it is: the review
-        // isn't lost with the file.
         print_outcome(&outcome);
         return Err(MarginFailed::WriteResult {
             path: target.display().to_string(),
@@ -511,7 +472,6 @@ fn margin_dir() -> PathBuf {
     crate::progress::default_path().with_file_name("margin")
 }
 
-/// Where Margin keeps plans it's handed, rounds and results.
 pub fn data_dir() -> PathBuf {
     margin_dir()
 }
@@ -522,8 +482,6 @@ fn round_dir(key: &str) -> PathBuf {
         .join(format!("{:016x}", crate::plugin::fnv1a(key)))
 }
 
-/// Keeps `text` as the next round of the plan `key` when it differs from the
-/// last one, and says which round it is and what the round before said.
 fn record_round(key: &str, text: &str) -> std::io::Result<(u32, Option<String>)> {
     record_round_in(&round_dir(key), text)
 }
@@ -545,7 +503,6 @@ fn record_round_in(dir: &Path, text: &str) -> std::io::Result<(u32, Option<Strin
     Ok((last + 1, read(last)))
 }
 
-/// A fresh file for one round's result.
 fn result_path() -> PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -554,13 +511,9 @@ fn result_path() -> PathBuf {
     margin_dir().join(format!("result-{}-{stamp}.json", std::process::id()))
 }
 
-/// How often a waiter looks for the result, and how often it checks the pane
-/// is still there.
 const POLL: Duration = Duration::from_millis(250);
 const PANE_CHECK: Duration = Duration::from_secs(2);
 
-/// Waits for the review pane's result. A pane closed without one counts as
-/// closed without a verdict.
 pub fn wait_for(host: &Host, path: &Path, pane: &str) -> Outcome {
     let mut checked = Instant::now();
     loop {
@@ -571,7 +524,6 @@ pub fn wait_for(host: &Host, path: &Path, pane: &str) -> Outcome {
         if checked.elapsed() >= PANE_CHECK {
             checked = Instant::now();
             if !host.is_open(pane) {
-                // One last look: the pane may have written it as it closed.
                 let outcome = read_result(path).unwrap_or(Outcome::Closed);
                 let _ = std::fs::remove_file(path);
                 return outcome;
@@ -605,13 +557,10 @@ fn parse_outcome(text: &str) -> Option<Outcome> {
     }
 }
 
-/// The result, once it's been written whole.
 fn read_result(path: &Path) -> Option<Outcome> {
     parse_outcome(&std::fs::read_to_string(path).ok()?)
 }
 
-/// Writes the result next to its final name, then moves it there, so a
-/// waiter never reads half of it.
 fn write_result(path: &Path, outcome: &Outcome) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -636,14 +585,12 @@ fn copy_to_clipboard(text: &str) {
     let _ = write!(out, "\x1b]52;c;{encoded}\x07").and_then(|_| out.flush());
 }
 
-/// Holds a pane that's about to close until the person has read why.
 fn hold_open() {
     eprintln!("Press enter to close this pane.");
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
 }
 
-/// Sends a finished review where it was meant to go.
 pub fn finish(outcome: &Outcome, reply: &Reply) -> ExitCode {
     match reply {
         Reply::Result(path) => match write_result(path, outcome) {
@@ -667,9 +614,6 @@ pub fn finish(outcome: &Outcome, reply: &Reply) -> ExitCode {
         }
         Reply::Agent(pane) => {
             let Outcome::Sent { text, verdict } = outcome else {
-                // Only an agent that asked for the review is waiting on it;
-                // without one named, a person opened it and no agent should
-                // be interrupted.
                 let Some(pane) = pane else {
                     eprintln!("leaf: the review was closed without a verdict.");
                     return ExitCode::SUCCESS;

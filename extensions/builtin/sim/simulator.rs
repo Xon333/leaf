@@ -1,20 +1,3 @@
-//! `leaf sim`: iOS and Android devices on 3D phones in a Rex pane on macOS.
-//! Android Emulator runs through ADB (androidsim.rs).
-//!
-//! The pane is a native helper (src/simulator.swift with src/sim-surface.swift,
-//! compiled by build.rs and embedded here; see src/helper.rs), unpacked with
-//! the iPhone and iPhone Duo models beside it. It boots the device, shows its
-//! live screen and sends touches and keys. It also listens on a Unix socket, one per
-//! device, which `leaf sim snapshot|tap|swipe|type|key|button|info` talk to.
-//! With no pane on a booted device, those run the helper headless
-//! (`leaf-sim-host --drive`), one request each. `screenshot`, `open-url`
-//! and `launch` go through `simctl`. Snapshots and their refs are in
-//! simsnap.rs.
-//!
-//! Asking about the screen: the helper sends a JSON object to leaf. Leaf
-//! saves a screenshot, sends the question with its path to the person's
-//! agent, and answers on the helper's stdin.
-
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 #[cfg(unix)]
@@ -31,7 +14,6 @@ use crate::simmodels::Platform;
 use crate::simsnap::{Detail, Element, Key, Snapshot, Tree, Unresolved, parse_ref};
 
 const SIM_HOST: &[u8] = leaf_assets::SIM_HOST;
-/// Runs inside the iPhone Duo's simulator to move its hinge (src/duo-hinge.m).
 const DUO_HINGE: &[u8] = leaf_assets::DUO_HINGE;
 
 const USAGE: &str = "Usage: leaf sim install [--platform ios|android] [--yes]   download the selected platform’s models
@@ -58,38 +40,27 @@ const USAGE: &str = "Usage: leaf sim install [--platform ios|android] [--yes]   
 Add --device <udid> to pick a simulator when more than one is open or booted.
 Put -- before text that starts with --device: leaf sim type -- --device";
 
-/// One installed iOS simulator or Android virtual device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Device {
     pub udid: String,
     pub name: String,
-    /// Such as "iOS 26.1".
     pub runtime: String,
-    /// simctl's state: "Booted", "Shutdown", "Booting"…
     pub state: String,
-    /// The 3D body the pane draws it on.
     #[serde(skip)]
     body: Body,
     #[serde(skip)]
     version: Vec<u32>,
 }
 
-/// Which 3D phone the pane draws a simulator on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Body {
-    /// The foldable iPhone Duo, which opens and shuts.
     Duo,
-    /// The iPhone 18 Pro Max.
     ProMax18,
-    /// The iPhone 17 Pro Max.
     ProMax17,
     Galaxy,
 }
 
 impl Body {
-    /// The body for a simctl device type identifier, such as
-    /// `com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max`.
-    /// None for every phone leaf doesn't offer.
     fn for_device_type(identifier: &str) -> Option<Body> {
         match identifier.rsplit('.').next().unwrap_or_default() {
             "iPhone-Duo" => Some(Body::Duo),
@@ -99,8 +70,6 @@ impl Body {
         }
     }
 
-    /// The body when simctl left the device type off and only the name is
-    /// known. A shorter name, such as iPhone 18 Pro, is not the Pro Max.
     fn for_name(name: &str) -> Option<Body> {
         match name {
             "iPhone Duo" => Some(Body::Duo),
@@ -110,7 +79,6 @@ impl Body {
         }
     }
 
-    /// Its model's file name beside the helper (see `helper`).
     fn model(self) -> &'static str {
         match self {
             Body::Duo => "iphone-duo-open.usdz",
@@ -122,7 +90,6 @@ impl Body {
 }
 
 impl Device {
-    /// A device as `leaf sim list` would list it, for other modules' tests.
     #[cfg(test)]
     pub fn listed(udid: &str, name: &str, runtime: &str, state: &str) -> Device {
         Device {
@@ -135,8 +102,6 @@ impl Device {
         }
     }
 
-    /// An Android emulator as `leaf sim list` would list it, for other
-    /// modules' tests.
     #[cfg(test)]
     pub fn listed_android(name: &str) -> Device {
         Device {
@@ -184,9 +149,6 @@ fn available() -> bool {
     true
 }
 
-/// A runtime identifier such as `com.apple.CoreSimulator.SimRuntime.iOS-26-1`
-/// as its platform and version. A device-specific runtime adds the model
-/// after the version (`iOS-27-2-iPhone19-4`); the version stops there.
 fn runtime(identifier: &str) -> Option<(&str, Vec<u32>)> {
     let tail = identifier.rsplit('.').next()?;
     let mut parts = tail.split('-');
@@ -195,8 +157,6 @@ fn runtime(identifier: &str) -> Option<(&str, Vec<u32>)> {
     (!version.is_empty()).then_some((platform, version))
 }
 
-/// The iPhones in `simctl list devices available -j` output: booted first,
-/// then the newest iOS, then by name.
 fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
     let listing: Listing = serde_json::from_str(json)
         .map_err(|e| format!("simctl's device list couldn't be read ({e})"))?;
@@ -244,12 +204,9 @@ fn parse_devices(json: &str) -> Result<Vec<Device>, String> {
     Ok(devices)
 }
 
-/// What went wrong running a `leaf sim` command, for the person or agent.
 #[derive(Debug, PartialEq, Eq)]
 enum SimError {
-    /// Plain message, already saying what to do.
     Message(String),
-    /// Bad arguments: print the usage.
     Usage,
 }
 
@@ -259,7 +216,6 @@ impl From<String> for SimError {
     }
 }
 
-/// The Xcode developer folder simulators come from.
 fn developer_dir() -> Result<PathBuf, String> {
     let dir = match std::env::var_os("DEVELOPER_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
@@ -284,7 +240,6 @@ fn developer_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Runs `xcrun simctl …`, returning its stdout or a message with its stderr.
 fn simctl(args: &[&str]) -> Result<String, String> {
     let output = Command::new("/usr/bin/xcrun")
         .arg("simctl")
@@ -344,7 +299,6 @@ fn device_file_key(udid: &str) -> String {
         Some(androidsim::DeviceId::Adb(serial)) => {
             use sha2::{Digest, Sha256};
 
-            // A network serial can be longer than a macOS Unix socket path.
             let digest = Sha256::digest(serial.as_bytes());
             let mut key = ADB_PANE_PREFIX.to_owned();
             for byte in &digest[..12] {
@@ -362,7 +316,6 @@ fn android_target(udid: &str) -> Result<androidsim::Target, String> {
     androidsim::Target::resolve(udid)
 }
 
-/// Where a device's pane listens for `leaf sim` commands.
 fn socket_dir() -> Result<PathBuf, String> {
     let home =
         std::env::var_os("HOME").ok_or("HOME is unset, so leaf can't find the simulator panes")?;
@@ -373,7 +326,6 @@ fn socket_path(udid: &str) -> Result<PathBuf, String> {
     Ok(socket_dir()?.join(format!("{}.sock", device_file_key(udid))))
 }
 
-/// The devices open in a Leaf pane right now, by udid.
 fn open_panes() -> Vec<String> {
     let Ok(dir) = socket_dir() else {
         return Vec::new();
@@ -408,13 +360,11 @@ fn pane_device(path: &Path) -> Option<String> {
     (device_file_key(udid) == key).then(|| udid.to_owned())
 }
 
-/// `--device <udid>` taken out of `args`.
 fn take_device(args: &[String]) -> Result<(Option<String>, Vec<String>), SimError> {
     let mut device = None;
     let mut rest = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        // `--` ends the options: `leaf sim type -- --device` types it.
         if arg == "--" {
             rest.extend(iter.cloned());
             break;
@@ -430,8 +380,6 @@ fn take_device(args: &[String]) -> Result<(Option<String>, Vec<String>), SimErro
     Ok((device, rest))
 }
 
-/// Which device a command means: the one named, else the only one open in a
-/// pane, else the only booted one.
 fn pick_device(named: Option<String>) -> Result<String, String> {
     if let Some(udid) = named.or_else(|| {
         std::env::var("LEAF_SIM_DEVICE")
@@ -472,7 +420,6 @@ fn pick_device(named: Option<String>) -> Result<String, String> {
     }
 }
 
-/// A pane's answer to one request.
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Answer {
@@ -480,8 +427,6 @@ enum Answer {
     Failed { message: String },
 }
 
-/// Windows has no Unix sockets in std and runs no simulator panes, so leaf
-/// there never finds a pane listening.
 #[cfg(windows)]
 struct UnixStream;
 
@@ -518,13 +463,11 @@ impl Write for UnixStream {
     }
 }
 
-/// Sends one request to the pane showing `udid` and returns its answer.
 fn ask_pane(udid: &str, request: &serde_json::Value) -> Result<serde_json::Value, String> {
     let path = socket_path(udid)?;
     let mut stream = UnixStream::connect(&path).map_err(|_| {
         format!("Simulator {udid} isn't open in a Leaf pane, so leaf can't touch or type on it. Open it with Leaf: Open Simulator… in Rex, or `leaf sim open {udid}` in a Rex pane.")
     })?;
-    // Typing a long text takes a while; nothing else comes close.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(180)));
     let mut line = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     line.push(b'\n');
@@ -544,14 +487,12 @@ fn ask_pane(udid: &str, request: &serde_json::Value) -> Result<serde_json::Value
     }
 }
 
-/// How long after an action a snapshot waits for the screen to react.
 const ACTION_GRACE: Duration = Duration::from_millis(1500);
 
 fn action_path(udid: &str) -> Result<PathBuf, String> {
     Ok(socket_dir()?.join(format!("{}.acted", device_file_key(udid))))
 }
 
-/// Notes that something was just done to `udid`; best effort.
 fn acted(udid: &str) {
     if let Ok(path) = action_path(udid) {
         if let Some(dir) = path.parent() {
@@ -561,7 +502,6 @@ fn acted(udid: &str) {
     }
 }
 
-/// How long ago something was last done to `udid` through leaf.
 fn since_action(udid: &str) -> Option<Duration> {
     let modified = std::fs::metadata(action_path(udid).ok()?)
         .ok()?
@@ -570,8 +510,6 @@ fn since_action(udid: &str) -> Option<Duration> {
     modified.elapsed().ok()
 }
 
-/// Sends `request` to the pane showing `udid` or, with none open, to the
-/// helper run headless for this one request.
 fn drive(udid: &str, request: &serde_json::Value) -> Result<serde_json::Value, String> {
     let acts = ["tap", "swipe", "type", "key", "button"]
         .iter()
@@ -630,8 +568,6 @@ fn drive_once(udid: &str, request: &serde_json::Value) -> Result<serde_json::Val
     }
 }
 
-/// The frontmost app's elements, once the screen has been still for a
-/// moment or after `settle` seconds.
 fn tree(udid: &str, settle: f64) -> Result<Tree, String> {
     let value = drive(
         udid,
@@ -642,12 +578,10 @@ fn tree(udid: &str, settle: f64) -> Result<Tree, String> {
     })
 }
 
-/// Where the last snapshot of `udid` is kept, for its refs and `--diff`.
 fn snapshot_path(udid: &str) -> Result<PathBuf, String> {
     Ok(socket_dir()?.join(format!("{}.snapshot.json", device_file_key(udid))))
 }
 
-/// The last snapshot of `udid`; an empty one when there's none yet.
 fn last_snapshot(udid: &str) -> Snapshot {
     snapshot_path(udid)
         .ok()
@@ -662,7 +596,6 @@ fn save_snapshot(udid: &str, snapshot: &Snapshot) -> Result<(), String> {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
     }
-    // Written beside it and renamed over it, so a reader never sees half a file.
     let partial = path.with_extension(format!("json.{}", std::process::id()));
     let json = serde_json::to_vec(snapshot).map_err(|e| e.to_string())?;
     std::fs::write(&partial, json)
@@ -676,9 +609,6 @@ fn save_snapshot(udid: &str, snapshot: &Snapshot) -> Result<(), String> {
         })
 }
 
-/// Holds `udid`'s snapshot for one command, from reading the last one to
-/// saving the next, so two commands at once can't hand out the same ref.
-/// Released when dropped.
 fn lock_snapshots(udid: &str) -> Result<std::fs::File, String> {
     let path = socket_dir()?.join(format!("{}.snapshot.lock", device_file_key(udid)));
     if let Some(dir) = path.parent() {
@@ -700,8 +630,6 @@ fn lock_snapshots(udid: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-/// The element `@e<number>` from `udid`'s last snapshot names, on the
-/// screen now, with the screen.
 fn locate(udid: &str, number: u32) -> Result<(Element, Tree), String> {
     let snapshot = last_snapshot(udid);
     let tree = tree(udid, 1.0)?;
@@ -712,7 +640,6 @@ fn locate(udid: &str, number: u32) -> Result<(Element, Tree), String> {
     Ok((element, tree))
 }
 
-/// What to tell the agent when `@e<number>` can't be acted on.
 fn unresolved(number: u32, why: Unresolved) -> String {
     let named = |key: &Key| {
         let name = match (key.label.as_str(), key.id.as_str()) {
@@ -747,20 +674,14 @@ fn unresolved(number: u32, why: Unresolved) -> String {
     }
 }
 
-/// Taps `@e<number>` where a tap on it lands.
 fn tap_ref(udid: &str, number: u32) -> Result<(), String> {
     let (element, tree) = locate(udid, number)?;
     let (x, y) = element.tap_point(tree.width, tree.height);
-    // The screen's size goes with the tap: if the Duo folded since the
-    // frame was read, the pane refuses it rather than tap the wrong place.
     let request = serde_json::json!({ "tap": { "at": [x, y], "size": [tree.width, tree.height] } });
     drive(udid, &request)?;
     Ok(())
 }
 
-/// Characters `leaf sim type` can't type: it uses a US keyboard, which
-/// has every printable ASCII character, space, tab and return
-/// (`Keys.stroke` in simulator.swift).
 fn untypeable(text: &str) -> Vec<char> {
     let mut out: Vec<char> = text
         .chars()
@@ -770,8 +691,6 @@ fn untypeable(text: &str) -> Vec<char> {
     out
 }
 
-/// A swipe that scrolls `direction` across `area` (x, y, width, height):
-/// "down" moves the content up to show what's below.
 fn scroll_swipe(direction: &str, area: [i64; 4]) -> Option<([i64; 2], [i64; 2])> {
     let [x, y, w, h] = area;
     let (cx, cy) = (x + w / 2, y + h / 2);
@@ -786,16 +705,13 @@ fn scroll_swipe(direction: &str, area: [i64; 4]) -> Option<([i64; 2], [i64; 2])>
     }
 }
 
-/// An installed app.
 #[derive(Debug, PartialEq, Eq)]
 struct App {
     name: String,
     bundle: String,
-    /// Installed by someone, not part of iOS.
     user: bool,
 }
 
-/// `simctl listapps`, as JSON (plutil's conversion of its property list).
 fn parse_apps(json: &str) -> Result<Vec<App>, String> {
     let listed: BTreeMap<String, serde_json::Value> = serde_json::from_str(json)
         .map_err(|e| format!("couldn't read simctl's list of apps ({e})."))?;
@@ -842,8 +758,6 @@ fn apps(udid: &str) -> Result<Vec<App>, String> {
     parse_apps(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// The bundle id `name` means: itself when it looks like one, else the
-/// app with that name, or the only one whose name starts with it.
 fn bundle_for(name: &str, apps: &[App]) -> Result<String, String> {
     if let Some(app) = apps.iter().find(|app| app.bundle == name) {
         return Ok(app.bundle.clone());
@@ -878,7 +792,6 @@ fn number(text: &str) -> Result<f64, SimError> {
         .ok_or(SimError::Usage)
 }
 
-/// The width and height a PNG file says it has.
 fn png_size(path: &Path) -> Option<(u32, u32)> {
     let mut header = [0u8; 24];
     std::fs::File::open(path)
@@ -893,7 +806,6 @@ fn png_size(path: &Path) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-/// Saves the screen of `udid` to `path`, or to a new file in leaf's cache.
 fn screenshot(udid: &str, path: Option<&str>) -> Result<PathBuf, String> {
     let target = match path {
         Some(path) => PathBuf::from(path),
@@ -914,16 +826,10 @@ fn screenshot(udid: &str, path: Option<&str>) -> Result<PathBuf, String> {
         return Ok(target);
     }
     let shown = target.to_string_lossy().into_owned();
-    // The iPhone Duo has two built-in screens, and simctl won't pick one. A
-    // Leaf pane showing it knows which faces front: the cover ("primary")
-    // folded, the inner screen ("primary-1") open. Without one, iOS is on
-    // the cover unless something else unfolded it.
     let display = ask_pane(udid, &serde_json::json!({ "info": {} }))
         .ok()
         .and_then(|info| info.get("display")?.as_str().map(str::to_owned));
     match &display {
-        // The pane named the screen that faces front; capturing another
-        // would show the agent the wrong one, so its error stands.
         Some(display) => simctl(&[
             "io",
             udid,
@@ -947,7 +853,6 @@ fn screenshot(udid: &str, path: Option<&str>) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-/// Keeps the newest `keep` files in `dir`; best effort.
 fn prune(dir: &Path, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -962,18 +867,13 @@ fn prune(dir: &Path, keep: usize) {
     }
 }
 
-// Asking the agent about the screen -----------------------------------------
-
-/// A question about the screen, from the helper.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Ask {
     question: String,
-    /// x, y, width, height in screenshot pixels.
     #[serde(default)]
     region: Option<[u32; 4]>,
 }
 
-/// A line the helper writes.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Request {
@@ -981,7 +881,6 @@ enum Request {
     Agent {},
 }
 
-/// A line written back to the helper.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Reply {
@@ -990,7 +889,6 @@ enum Reply {
     Agent { name: Option<String> },
 }
 
-/// What a screenshot for a question came to.
 enum Shot {
     Saved {
         path: PathBuf,
@@ -1001,8 +899,6 @@ enum Shot {
     },
 }
 
-/// The prompt for the agent: which device, where its screenshot is, the
-/// marked region, how to drive it, then the question.
 fn prompt(device: &Device, shot: &Shot, ask: &Ask) -> String {
     let simulator = match device.platform() {
         Platform::Ios => "iOS Simulator",
@@ -1048,7 +944,6 @@ fn prompt(device: &Device, shot: &Shot, ask: &Ask) -> String {
     out
 }
 
-/// Answers one line from the helper.
 fn answer(device: &Device, line: &str) -> Reply {
     let ask = match serde_json::from_str::<Request>(line) {
         Ok(Request::Ask(ask)) => ask,
@@ -1085,8 +980,6 @@ fn answer(device: &Device, line: &str) -> Reply {
     }
 }
 
-/// The helper on disk, with the Duo's hinge helper beside it. The phone
-/// models are downloaded apart, by `leaf sim install` (see simmodels.rs).
 fn helper() -> Result<PathBuf, String> {
     if SIM_HOST.is_empty() {
         return Err("this leaf was built without the simulator pane (Apple's Swift toolchain wasn't available). Install Xcode, then reinstall leaf.".into());
@@ -1132,9 +1025,6 @@ fn scrcpy_timeout(raw: &str) -> Result<u64, SimError> {
     Ok(seconds)
 }
 
-/// The arguments of `leaf sim open`: at most one device plus optional flags
-/// (`--overlay`, `--2d`, `--stay-awake`, `--turn-screen-off`, `--screen-off-timeout`,
-/// `--power-off-on-close`, `--scrcpy-arg`), in any order.
 fn open_args<'a>(args: &[&'a str]) -> Result<(OpenOptions, Option<&'a str>), SimError> {
     let mut opts = OpenOptions::default();
     let mut udid = None;
@@ -1181,17 +1071,12 @@ fn open_args<'a>(args: &[&'a str]) -> Result<(OpenOptions, Option<&'a str>), Sim
     Ok((opts, udid))
 }
 
-/// The simulators `leaf sim open` offers when none is named, those running
-/// first.
 fn open_choices() -> Result<Vec<Device>, String> {
     let mut devices = devices()?;
     devices.sort_by_key(|device| !device.booted());
     Ok(devices)
 }
 
-/// The device `leaf sim open` shows when none is named: the only one there
-/// is, or the one `input` numbers on the list written to `out`. A Rex
-/// palette opens this in a pane on a remote host, where it can't list them.
 fn choose_device(
     devices: &[Device],
     mut input: impl BufRead,
@@ -1233,7 +1118,6 @@ fn choose_device(
     }
 }
 
-/// `leaf sim open <udid>`: the device in this Rex pane until it closes.
 fn open(
     udid: &str,
     options: OpenOptions,
@@ -1247,7 +1131,6 @@ fn open(
     let Some(block) = crate::agent::rex_block() else {
         return Err("open the simulator from a Rex pane, or with Leaf: Open Simulator… in Rex's command palette.".into());
     };
-    // Newer Rex sets only REX_BLOCK in a pane; the helper needs the session too.
     let session = crate::agent::rex_session_api_id()
         .map_err(|error| format!("couldn't find this pane's Rex session: {error}"))?;
     let android = androidsim::is_android_prefix(udid);
@@ -1341,7 +1224,6 @@ fn open(
     } else if let Some(model) = model {
         command.env("LEAF_SIM_MODEL", model);
     }
-    // Hold the Android boot guard until the pane exits.
     let android_boot = if androidsim::parse_id(&device.udid).is_some() {
         let boot = androidsim::Boot::open(&device.udid, &socket_dir()?)?;
         command
@@ -1391,8 +1273,6 @@ fn open(
         )
     })?;
     if let Some(boot) = &android_boot {
-        // Rex may kill this process with the pane, so a guardian outside it
-        // shuts the emulator down once the helper exits.
         if let Err(error) = boot.guard(child.id()) {
             let _ = child.kill();
             let _ = child.wait();
@@ -1410,7 +1290,6 @@ fn open(
                 .map_err(std::io::Error::other)
                 .and_then(|text| writeln!(to_helper, "{text}"))
                 .and_then(|()| to_helper.flush());
-            // The helper is gone; its exit status says why below.
             if written.is_err() {
                 break;
             }
@@ -1456,7 +1335,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
             println!("{json}");
             Ok(())
         }
-        // Rows for Rex's palette.
         ["--list"] => {
             let rows = crate::palette::simulators(&devices()?);
             let json = serde_json::to_string(&rows).map_err(|e| e.to_string())?;
@@ -1506,8 +1384,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
             };
             Ok(open(&udid, options, sim_cfg)?)
         }
-        // Unpack the helper and print where, so a release can prove the
-        // pane it ships runs, outside Rex.
         ["--check"] => {
             println!("{}", helper()?.display());
             Ok(())
@@ -1515,7 +1391,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
         ["info"] => {
             let udid = pick_device(named)?;
             let mut info = drive(&udid, &serde_json::json!({ "info": {} }))?;
-            // Run headless, the helper doesn't know the device's name.
             if info.get("name").and_then(|n| n.as_str()) == Some("")
                 && let Some(device) = devices()?.into_iter().find(|d| d.udid == udid)
             {
@@ -1537,9 +1412,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
             let udid = pick_device(named)?;
             let _held = lock_snapshots(&udid)?;
             let before = last_snapshot(&udid);
-            // Right after an action the screen may not have started to
-            // change (going home takes about a second), so a still screen
-            // that matches the last snapshot isn't trusted until then.
             let mut snapshot = tree(&udid, 2.0)?.snapshot(&before, detail);
             while snapshot.screen == before.screen
                 && since_action(&udid).is_some_and(|since| since < ACTION_GRACE)
@@ -1589,7 +1461,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
                 Some(target) => {
                     let number = parse_ref(target).ok_or(SimError::Usage)?;
                     let (element, tree) = locate(&udid, number)?;
-                    // Only the part on screen: a swipe off it is refused.
                     let area = element.visible_frame(tree.width, tree.height);
                     (area, [tree.width, tree.height])
                 }
@@ -1611,7 +1482,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
             let number = parse_ref(target).ok_or(SimError::Usage)?;
             let udid = pick_device(named)?;
             tap_ref(&udid, number)?;
-            // The keyboard takes a moment to come up.
             std::thread::sleep(Duration::from_millis(300));
             drive(
                 &udid,
@@ -1629,8 +1499,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
         }
         ["fill", target, text @ ..] => {
             let number = parse_ref(target).ok_or(SimError::Usage)?;
-            // Checked before the field is cleared, so a text that can't be
-            // typed leaves what was there.
             let udid = pick_device(named)?;
             let text = text.join(" ");
             let skipped = if androidsim::parse_id(&udid).is_some() {
@@ -1668,7 +1536,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
         ["wait", text, rest @ ..] if rest.len() <= 1 => {
             let seconds = rest.first().map(|s| number(s)).transpose()?.unwrap_or(10.0);
             let udid = pick_device(named)?;
-            // A timeout too long for a Duration is a typo, not a wish.
             let timeout =
                 Duration::try_from_secs_f64(seconds.max(0.0)).map_err(|_| SimError::Usage)?;
             let deadline = std::time::Instant::now() + timeout;
@@ -1678,7 +1545,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
                     let _held = lock_snapshots(&udid)?;
                     let before = last_snapshot(&udid);
                     let snapshot = screen.snapshot(&before, Detail::Full);
-                    // Labels and values in full, not as shortened for display.
                     let found = screen.matching(&snapshot, text);
                     if !found.is_empty() {
                         save_snapshot(&udid, &snapshot)?;
@@ -1731,15 +1597,10 @@ fn command(args: &[String]) -> Result<(), SimError> {
             }
             simctl(&["launch", &udid, &bundle])?;
             acted(&udid);
-            // simctl returns once the app runs; wait until it's in front, so
-            // the next snapshot shows it. Its accessibility name is usually
-            // its display name.
             let Some(app) = installed.iter().find(|app| app.bundle == bundle) else {
                 return Ok(());
             };
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
-            // The app has started either way, so a screen that can't be read
-            // while it changes is retried, and never fails the launch.
             let mut unread = None;
             while std::time::Instant::now() < deadline {
                 match tree(&udid, 0.0) {
@@ -1760,7 +1621,6 @@ fn command(args: &[String]) -> Result<(), SimError> {
                     "leaf: {} launched, but leaf couldn't read the screen to check it's in front ({why}). Run `leaf sim snapshot` to see.",
                     app.name
                 ),
-                // simctl sometimes starts an app it just terminated in the background.
                 None => eprintln!(
                     "leaf: {} is running but didn't come to the front within 3 s. Run `leaf sim snapshot` to check; if it's not there, tap its icon on the home screen.",
                     app.name
@@ -1986,7 +1846,6 @@ mod tests {
         assert_eq!(Body::for_name("iPhone Duo"), Some(Body::Duo));
         assert_eq!(Body::for_name("iPhone 18 Pro"), None);
         assert_eq!(Body::for_name("iPhone 17 Pro Max"), Some(Body::ProMax17));
-        // Each body's model is one `leaf sim install` downloads.
         for (body, platform) in [
             (Body::Duo, Platform::Ios),
             (Body::ProMax18, Platform::Ios),

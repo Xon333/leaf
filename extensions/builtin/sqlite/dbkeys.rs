@@ -1,5 +1,3 @@
-//! Configurable keys for the database viewer and its text controls.
-
 use crate::keymap::actions;
 
 actions! {

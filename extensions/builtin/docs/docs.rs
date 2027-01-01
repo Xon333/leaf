@@ -1,6 +1,3 @@
-//! `leaf docs`: open a publisher's manual in the reader. The topic index
-//! stays with the reader as it moves between pages of the same manual.
-
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;

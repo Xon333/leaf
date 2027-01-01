@@ -1,8 +1,3 @@
-//! "What's new": after an update, the first leaf screen opened (a reader, a
-//! diff, a pull request or the home screen) shows the notes for the version
-//! now running in a dialog, once, until OK. The notes are this version's
-//! section of CHANGELOG.md.
-
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -17,22 +12,16 @@ use crate::render::DIM;
 
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Widest the dialog gets.
 const WIDTH: u16 = 64;
 const OK: &str = "  OK  ";
 
 pub struct News {
     version: &'static str,
     notes: Vec<&'static str>,
-    /// Where OK was last drawn, so a click on it closes the dialog.
     ok: Rect,
 }
 
 impl News {
-    /// This version's notes, when no leaf has shown them since the update.
-    /// They count as seen once returned, so a second leaf pane doesn't show
-    /// them too. A store that can't be read or saved shows nothing: the notes
-    /// aren't worth an error, and showing them on every start would be worse.
     pub fn unseen(store: Option<&Store>) -> Option<Self> {
         Self::due(store?, VERSION, CHANGELOG)
     }
@@ -42,7 +31,6 @@ impl News {
         if seen.as_deref() == Some(version) {
             return None;
         }
-        // A fresh install has no update to catch up on.
         let updated = seen.is_some() || store.used_before().ok()?;
         store.save_seen_version(version).ok()?;
         let notes = notes(changelog, version);
@@ -53,8 +41,6 @@ impl News {
         })
     }
 
-    /// Takes every key while the notes are up; Enter, Esc, space, `o` or `q`
-    /// closes them. True when the key was taken.
     pub fn key(news: &mut Option<Self>, key: KeyEvent) -> bool {
         if news.is_none() {
             return false;
@@ -69,8 +55,6 @@ impl News {
         true
     }
 
-    /// Takes every click while the notes are up; one on OK closes them. True
-    /// when the event was taken.
     pub fn mouse(news: &mut Option<Self>, mouse: MouseEvent) -> bool {
         let Some(open) = news else {
             return false;
@@ -82,12 +66,9 @@ impl News {
         true
     }
 
-    /// Draws the dialog centered over `f`, returning where it went so images
-    /// under it can be taken away.
     pub fn draw(&mut self, f: &mut Frame, ink: Option<Ink>) -> Rect {
         let area = f.area();
         let width = WIDTH.min(area.width.saturating_sub(4));
-        // Borders and two columns of padding on each side.
         let text = width.saturating_sub(6).max(1) as usize;
         let mut lines: Vec<Line> = self
             .notes
@@ -144,7 +125,6 @@ impl News {
     }
 }
 
-/// The `- ` lines under `## <version>` in the changelog.
 fn notes(changelog: &'static str, version: &str) -> Vec<&'static str> {
     changelog
         .lines()
@@ -156,7 +136,6 @@ fn notes(changelog: &'static str, version: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// A note as a bullet wrapped to `width` columns, `code` in bold.
 fn bullet(note: &str, width: usize) -> Vec<Line<'static>> {
     let words = note.split('`').enumerate().flat_map(|(i, part)| {
         let style = if i % 2 == 1 {

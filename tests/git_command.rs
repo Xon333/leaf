@@ -1,5 +1,3 @@
-//! The Git workspace is a separate command with its own help and diagnostics.
-
 use std::process::Command;
 
 #[test]

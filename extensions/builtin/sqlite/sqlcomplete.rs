@@ -1,13 +1,7 @@
-//! Completions for the database viewer's SQL drawer. It reads the statement
-//! around the cursor, decides whether a table, a column or any word fits there,
-//! and offers SQL keywords, the database's tables, and the columns leaf has
-//! seen for the tables the statement names.
-
 use std::collections::HashMap;
 
 use crate::database::{self, Table};
 
-/// The most suggestions kept for one word. The popup scrolls through them.
 const LIMIT: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,25 +23,19 @@ impl Kind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
-    /// What the popup shows.
     pub label: String,
-    /// What replaces the word being typed.
     pub text: String,
     pub kind: Kind,
 }
 
-/// Suggestions for the word that ends at the cursor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
-    /// The byte where the replaced word starts. It ends at the cursor.
     pub start: usize,
     pub items: Vec<Item>,
     pub selected: usize,
 }
 
 impl Completion {
-    /// Suggestions for the cursor in `text`, or `None` when nothing fits there.
-    /// `columns` maps a table's key to the columns leaf has read for it.
     pub fn suggest(
         text: &str,
         cursor: usize,
@@ -164,7 +152,6 @@ impl Completion {
     }
 }
 
-/// What the grammar expects where the cursor is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Context {
     Table,
@@ -218,7 +205,6 @@ fn clause_keyword(word: &str) -> bool {
 
 #[derive(Debug)]
 struct Token {
-    /// An identifier or keyword, with quotes removed. Empty for a comma or other punctuation.
     text: String,
     quoted: bool,
     comma: bool,
@@ -227,14 +213,11 @@ struct Token {
 }
 
 impl Token {
-    /// The token as an upper-case keyword, when it is an unquoted word.
     fn word(&self) -> Option<String> {
         (!self.quoted && !self.text.is_empty()).then(|| self.text.to_ascii_uppercase())
     }
 }
 
-/// The statement text split into tokens, and the string literals and comments
-/// where completion stays quiet.
 struct Lexed {
     tokens: Vec<Token>,
     quiet: Vec<std::ops::Range<usize>>,
@@ -257,7 +240,6 @@ impl Lexed {
             };
             match c {
                 '\'' => {
-                    // A cursor right after the closing quote is outside the literal.
                     let end = until("'", &mut chars);
                     let closed = end > i + 1 && text[..end].ends_with('\'');
                     quiet.push(i + 1..if closed { end } else { end + 1 });
@@ -316,7 +298,6 @@ impl Lexed {
         Self { tokens, quiet }
     }
 
-    /// The tokens of the statement that holds the cursor.
     fn statement(&self, cursor: usize) -> &[Token] {
         let from = self
             .tokens
@@ -331,8 +312,6 @@ impl Lexed {
     }
 }
 
-/// The table names a statement reads or writes: the word after `FROM`, `JOIN`,
-/// `UPDATE` or `INTO`, and each name in a comma list after `FROM`.
 fn mentioned(statement: &[Token]) -> Vec<String> {
     let mut names = Vec::new();
     let mut clause = None;
@@ -347,7 +326,6 @@ fn mentioned(statement: &[Token]) -> Vec<String> {
         } else if token.comma {
             expect = clause.as_deref() == Some("FROM");
         } else if expect && !token.text.is_empty() && token.text != "." {
-            // Keep `schema.table` together.
             let mut name = token.text.clone();
             while statement.get(i + 1).is_some_and(|t| t.text == ".")
                 && let Some(next) = statement.get(i + 2).filter(|t| !t.text.is_empty())
@@ -371,7 +349,6 @@ fn word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// A name as it can be typed: bare when it is a plain identifier, quoted otherwise.
 fn bare(name: &str) -> String {
     let plain = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -383,8 +360,6 @@ fn bare(name: &str) -> String {
     }
 }
 
-/// SQLite's keywords (sqlite.org/lang_keywords.html), with a few common
-/// PostgreSQL ones.
 const KEYWORDS: &[&str] = &[
     "ABORT",
     "ACTION",
@@ -569,7 +544,6 @@ mod tests {
         )])
     }
 
-    /// Suggestions with the cursor at the end of `text`, as `label` strings.
     fn labels(text: &str) -> Vec<String> {
         labels_at(text, text.len())
     }
@@ -619,7 +593,6 @@ mod tests {
             labels("select * from employees where l"),
             ["LastName", "LAST", "LEFT", "LIKE", "LIMIT"]
         );
-        // The table comes later in the statement than the cursor.
         assert_eq!(labels_at("select ti from employees", 9)[0], "Title");
     }
 

@@ -1,6 +1,3 @@
-//! One Git worktree and its two independent sets of changes. Paths stay in
-//! their original encoding from porcelain output to Git's argument list.
-
 use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -33,7 +30,6 @@ pub enum Failed {
     Format(&'static str),
     #[error("{0} changed. Nothing was applied. Review the refreshed changes and try again.")]
     Stale(&'static str),
-    /// Git wanted a password or passphrase and couldn't ask for one.
     #[error("Git needs a password or passphrase. Run the command again where Git can ask.")]
     Prompt,
 }
@@ -42,7 +38,6 @@ pub fn fail<T>(why: impl Into<String>) -> Result<T> {
     Err(Failed::Message(why.into()))
 }
 
-/// Terminal labels never become paths or command arguments.
 pub fn label(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for c in text.chars() {
@@ -196,8 +191,6 @@ impl Checkout {
 
     pub fn write(&self, args: &[&str], paths: &[&Path]) -> Result<()> {
         let mut cmd = self.command();
-        // Restrict literal mode to path-bearing calls. Git stash uses its
-        // own pathspecs internally when removing saved untracked files.
         if !paths.is_empty() {
             cmd.arg("--literal-pathspecs");
         }
@@ -213,7 +206,6 @@ impl Checkout {
         self.apply_to(patch, reverse, true)
     }
 
-    /// Applies a patch to the index (`cached`) or to the working files.
     pub fn apply_to(&self, patch: Vec<u8>, reverse: bool, cached: bool) -> Result<()> {
         let mut cmd = self.command();
         cmd.arg("apply");
@@ -362,8 +354,6 @@ impl Change {
     }
 }
 
-/// Includes staged paths outside the current file. A working edit alone
-/// must not invalidate an otherwise identical commit preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Basis {
     pub root: PathBuf,
@@ -474,8 +464,6 @@ impl Status {
             }
             let xy = fields[1];
             if xy[0] != b'.' {
-                // Index mode and object ID. Worktree mode and Y may change
-                // while the staged content stays identical.
                 for part in [&xy[..1], fields[4], fields[7], fields[count - 1]] {
                     index.update(part);
                     index.update([0]);
@@ -542,7 +530,6 @@ pub fn command_line(args: &[String]) -> std::process::ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    // Leaf as Git's editors during a rebase it started. Not for people.
     if let [role, file] = args
         && matches!(role.as_str(), "__todo" | "__message")
     {

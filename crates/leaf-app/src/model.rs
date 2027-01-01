@@ -1,5 +1,3 @@
-//! 3D model format recognition and runtime hook for the `leaf-models` backend.
-
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::OnceLock;

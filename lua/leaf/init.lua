@@ -1,33 +1,13 @@
--- leaf for Rex: read documents in a pane, ask an agent pane about a
--- selection, review diffs, and read aloud in a voice picked from the palette.
---
--- `leaf rex install` loads this from Rex's config (~/.config/rex/init.lua,
--- or %AppData%\rex\init.lua on Windows):
---
---   dofile("/path/to/plugins/leaf/init.lua").setup({ bin = { "/path/to/leaf" } })
---
--- Rex runs these actions on this machine even for a session on a remote
--- host; their pane and block calls go to the host. So a pane opened there
--- runs leaf there, installing it with cargo first when the host has none,
--- and commands reach a reader by being typed into its pane: F12, one line,
--- enter. Nothing here touches the files of the machine a document is on.
-
 local M = {}
 
 local SHELL = "com.superlogical.terminal.shell"
 local TERMINAL = "com.superlogical.terminal"
 local RECORD = "leaf/reader"
 local DIFF_RECORD = "leaf/diff"
--- Asks the agent pane about the selection, in a document or a diff. `cmd`
--- is the Mac's key; a Windows client uses `ctrl`. `setup` takes `ask_key` to
--- change it.
 local WINDOWS = os.getenv("OS") == "Windows_NT"
 local ASK_KEY = WINDOWS and "shift+ctrl+a" or "shift+cmd+a"
 local WAKE = "\27[24~"
 
--- Where this machine looks for leaf and rex. A Windows client keeps the PATH
--- it has, since these are Unix folders; `bin` names its leaf.exe. Actions in
--- a session on a remote host run leaf on that host.
 local DEFAULT_PATH = table.concat({
   (os.getenv("HOME") or "") .. "/.local/bin",
   (os.getenv("HOME") or "") .. "/.cargo/bin",
@@ -42,7 +22,6 @@ leaf=$(command -v leaf 2>/dev/null || true)
 [ -n "$leaf" ] || leaf="$HOME/.cargo/bin/leaf"
 ]]
 
--- Runs leaf on the host, installing it with cargo when it isn't there.
 local BOOTSTRAP = HOST_LEAF .. [[
 if [ ! -x "$leaf" ]; then
   install_source=${LEAF_REX_INSTALL_SOURCE:-registry}
@@ -85,11 +64,6 @@ fi
 exec "$leaf" "$@"
 ]]
 
--- Trust rules for the commands leaf reports with OSC 7577 (Program Resume),
--- so Rex starts a reader, diff, pull request, Git workspace, whiteboard or
--- docs page again after it restarts. Each rule trusts one command shape with
--- nothing after it. Others, such as a diff with options, need your own rule.
--- `setup({ resume = false })` leaves them out.
 local function trust_resume()
   if WINDOWS or type(rex.set) ~= "function" or type(rex.match) ~= "table" then return end
   local match = rex.match
@@ -105,8 +79,6 @@ local function trust_resume()
     ["leaf-git"] = { { "leaf", "git" } },
     ["leaf-pr"] = { { "leaf", "pr" }, { "leaf", "pr", match.id } },
   }
-  -- `leaf docs --here` reports one argument per word of its query. A word
-  -- with characters `match.name` refuses, such as `get()`, needs your own rule.
   rules["leaf-docs"] = {}
   for words = 1, 4 do
     local docs = { "leaf", "docs", "--here" }
@@ -116,7 +88,6 @@ local function trust_resume()
   for i, path in ipairs(file) do
     rules["leaf-file-" .. i] = { { "leaf", path } }
     rules["leaf-open-" .. i] = { { "leaf", "open", path } }
-    -- `leaf open --browser report.pdf` and the like pick a viewer for one file.
     rules["leaf-viewer-" .. i] = {
       { "leaf", "--browser", path },
       { "leaf", "--reader", path },
@@ -150,7 +121,6 @@ function M.setup(opts)
     return out
   end
 
-  -- The command for a pane: this machine's leaf, or the host's.
   local function pane_command(ctx, ...)
     if ctx.server == nil then return argv(...) end
     local out = { "sh", "-c", BOOTSTRAP, "leaf" }
@@ -165,12 +135,9 @@ function M.setup(opts)
     path = path:gsub("%%(%x%x)", function(hex)
       return string.char(tonumber(hex, 16))
     end)
-    -- A Windows path comes as /C:/Users/...
     return path:match("^/(%a:/.*)$") or path
   end
 
-  -- Where the program in front works, which is right for a reader too; or
-  -- else what the shell last reported.
   local function cwd(ctx)
     if ctx.block_id == nil then return nil end
     local info = rex.block.call(TERMINAL, "process", { block_id = ctx.block_id })
@@ -202,16 +169,11 @@ function M.setup(opts)
     if err ~= nil then error("leaf: couldn't open a pane: " .. tostring(err), 0) end
   end
 
-  -- Runs leaf in the pane the palette was called from: typed at its prompt,
-  -- or in place of the document it shows; beside it when it's busy. On a
-  -- remote host, a new pane beside, which can install leaf there first.
   local function place(ctx, label, ...)
     if ctx.server ~= nil or ctx.block_id == nil then
       open_pane(ctx, label, pane_command(ctx, ...), cwd(ctx))
       return
     end
-    -- Detached: closing a reader there reloads this config, which would
-    -- stop a command this action is still waiting on.
     local merged = { REX_SESSION = ctx.session_id or "" }
     for key, value in pairs(env) do merged[key] = value end
     local _, err = rex.exec.start(argv("rex", "place", ctx.block_id, label, "--", ...),
@@ -221,8 +183,6 @@ function M.setup(opts)
     end
   end
 
-  -- A picker floating over the window, like Rex's own; it closes when its
-  -- program exits.
   local function popover(ctx, label, command, dir)
     local options = { command = command }
     if dir ~= nil and dir ~= "" then options.cwd = dir end
@@ -234,24 +194,13 @@ function M.setup(opts)
     if err ~= nil then error("leaf: couldn't open the picker: " .. tostring(err), 0) end
   end
 
-  -- Asking in Rex's palette -------------------------------------------------
-  --
-  -- Rex 17 and later can ask a question in its own command palette
-  -- (`rex.ui.pick` or `rex.ui.input`). Pickers fall back to leaf's popover when
-  -- no app can show the question or the Rex here is older. leaf prints the
-  -- rows as JSON. On a remote host the files and agents are the host's, so
-  -- those keep the popover, which runs leaf there.
 
-  -- Reasons a prompt couldn't be shown, for which leaf's own picker stands in.
   local FALL_BACK = { unsupported = true, failed = true }
 
-  -- Whether this Rex has palette prompts at all, checked before listing
-  -- anything slow, so an older Rex goes straight to leaf's picker.
   local function can_ask()
     return type(rex.ui) == "table" and type(rex.ui.pick) == "function"
   end
 
-  -- The answer; or nil and a reason, `fallback` when leaf's picker should ask.
   local function ask(spec)
     if type(rex.ui) ~= "table" then return nil, "fallback" end
     local prompt = rex.ui.pick
@@ -266,11 +215,9 @@ function M.setup(opts)
     if reason == "busy" then
       error("leaf: Rex is already asking something else. Answer or close that, then try again.", 0)
     end
-    -- cancelled, timeout, or no app connected to answer: nothing to do.
     return nil, reason
   end
 
-  -- What leaf prints as JSON for `...`, or nil and why it couldn't.
   local function leaf_json(...)
     local result = rex.exec(argv(...), { env = env, timeout = 15 })
     if result == nil then return nil, "leaf didn't start" end
@@ -285,8 +232,6 @@ function M.setup(opts)
     return value
   end
 
-  -- Asks with the rows `leaf <command> --list` prints; `fallback` when the
-  -- palette can't ask or the list didn't come, so leaf's picker still opens.
   local function ask_from(command, spec)
     if not can_ask() then return nil, "fallback" end
     local items, err = leaf_json(command, "--list")
@@ -298,10 +243,6 @@ function M.setup(opts)
     return ask(spec)
   end
 
-  -- Browses for a document in the palette, from `dir`: folders open in place,
-  -- and a path or link can be typed. The target; or nil and a reason.
-  -- A first listing that fails (the pane's folder is gone, say) hands over to
-  -- leaf's home screen; a later one keeps the folder shown and says why.
   local function pick_document(dir)
     if not can_ask() then return nil, "fallback" end
     local listing, err = leaf_json("open", "--list", dir, "--recent")
@@ -325,7 +266,6 @@ function M.setup(opts)
         if text:match("^[Hh][Tt][Tt][Pp][Ss]?://") then return text end
         if text == "" then return nil, "cancelled" end
         local first = text:sub(1, 1)
-        -- On Unix a backslash is part of a file name, and `a:` is a folder name.
         local absolute = first == "/" or first == "~"
           or (WINDOWS and (first == "\\" or text:match("^%a:[/\\]") ~= nil))
         next_path = absolute and text or (listing.dir .. "/" .. text)
@@ -343,10 +283,7 @@ function M.setup(opts)
     end
   end
 
-  -- Readers -----------------------------------------------------------------
 
-  -- A pane shows a leaf document (or, with `diffs`, a diff) while the record
-  -- leaf left is owned by the process in front.
   local function reader_in(block_id, diffs)
     local status = rex.block.call(TERMINAL, "program_status", { block_id = block_id })
     if type(status) ~= "table" or type(status.records) ~= "table" then return nil end
@@ -357,14 +294,12 @@ function M.setup(opts)
     if record == nil then return nil end
     local info = rex.block.call(TERMINAL, "process", { block_id = block_id })
     local front = type(info) == "table" and info.foreground or nil
-    -- Rex on Windows names a process by its file.
     if type(front) ~= "table" or (front.name ~= "leaf" and front.name ~= "leaf.exe") then return nil end
     local owner = record.owner
     if type(owner) == "table" and owner.pid ~= front.pid then return nil end
     return { block_id = block_id }
   end
 
-  -- The focused pane when it is a reader, or else the first reader in the session.
   local function find_reader(ctx, diffs)
     if ctx.block_id ~= nil then
       local here = reader_in(ctx.block_id, diffs)
@@ -398,8 +333,6 @@ function M.setup(opts)
     rex.session.focus_block{ block_id = block_id }
   end
 
-  -- Rex loads the palette on the client. Older versions of leaf don't have
-  -- an extension list, so keep their built-in actions.
   local extensions = type(rex.json) == "table"
     and leaf_json("extension", "list", "--installed", "--json")
   local builtins, commands = {}, {}
@@ -441,7 +374,6 @@ function M.setup(opts)
     if key then rex.bind(key, spec.name) end
   end
 
-  -- Opening -----------------------------------------------------------------
 
   action("browser", {
     name = "leaf_browser",
@@ -451,8 +383,6 @@ function M.setup(opts)
     keywords = "leaf browser web webkit safari website url localhost",
     args = { url = "string?" },
     run = function(ctx, args)
-      -- The terminal draws the browser, so on a remote host it runs there
-      -- and shows here, if the host is a Mac.
       local url = args and args.url
       if url ~= nil and url ~= "" then
         open_pane(ctx, "browser", pane_command(ctx, "browser", url), cwd(ctx))
@@ -462,19 +392,11 @@ function M.setup(opts)
     end,
   })
 
-  -- The simulator pane runs on macOS only, and only once `leaf sim install`
-  -- has downloaded its 3D iPhones and set `[simulator] enabled = true` in
-  -- leaf's config. Until then the palette offers the install instead; after
-  -- it, leaf has Rex reload this file.
-  -- Asks leaf, which reads config.toml with its own TOML parser, so any
-  -- way of writing `[simulator] enabled = true` counts the same here.
   local function simulator_enabled()
     local result = rex.exec(argv("config", "--simulator"), { env = env, timeout = 5 })
     return result ~= nil and result.ok and (result.stdout or ""):match("^%s*true") ~= nil
   end
 
-  -- Rex closes command panes when their program exits. Leave a failed
-  -- launch visible so the person can read the error before dismissing it.
   local function hold_on_failure(command)
     local out = { "/bin/sh", "-c", [[
 "$@"
@@ -493,18 +415,12 @@ exit "$status"
     open_pane(ctx, "simulator", hold_on_failure(argv("sim", "open", udid)), cwd(ctx))
   end
 
-  -- In a session on a remote host the pane draws the simulator itself (the
-  -- terminal shows it wherever the client is), and the host picks the
-  -- device: it can't be listed from here. pane_command puts its words last,
-  -- so the udid can follow them. Not table.unpack: Rex runs Lua 5.1, which
-  -- doesn't have it.
   local function open_simulator_on_host(ctx, udid)
     local command = pane_command(ctx, "sim", "open")
     if udid ~= nil and udid ~= "" then command[#command + 1] = udid end
     open_pane(ctx, "simulator", hold_on_failure(command), cwd(ctx))
   end
 
-  -- What to create for each platform when none of its phones is installed.
   local PLATFORMS = {
     { id = "ios", title = "iOS", icon = "iphone", noun = "iPhone simulator",
       missing = "Create an iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max in Xcode" },
@@ -519,9 +435,6 @@ exit "$status"
     return "ios"
   end
 
-  -- Asks for iOS or Android, then for one of that platform's phones. A sole
-  -- phone opens without the second question. The udid, or nil when the
-  -- person cancelled.
   local function pick_simulator()
     local fail = "Rex couldn't show the simulator picker. Run `leaf sim list`, then"
       .. " `leaf sim open <udid>` in a pane."
@@ -571,8 +484,6 @@ exit "$status"
     return nil
   end
 
-  -- A client with the extension enabled can open a simulator on a remote
-  -- host whether or not this client has the simulator set up.
   local can_install = enabled("sim") and on_mac()
   local set_up = can_install and simulator_enabled()
   do
@@ -615,7 +526,6 @@ exit "$status"
           error("leaf: Install Simulator… downloads the 3D phones on this Mac. In a session on a remote host,"
             .. " run `leaf sim install` in a pane there.", 0)
         end
-        -- Kept open after leaf exits, so its last words can be read.
         local command = { "/bin/sh", "-c",
           '"$@"; status=$?; printf \'\\nPress enter to close.\'; read -r _; exit $status',
           "leaf-sim-install" }
@@ -646,11 +556,6 @@ exit "$status"
       end
     end
 
-    -- The palette passes no arguments, so it asks the questions the
-    -- extension's manifest lists under `prompts`, in order. A nonempty answer
-    -- becomes `--<name> <answer>`. Without palette prompts, or when one can't
-    -- be shown, the extension runs without them and says what it needs.
-    -- Returns nil when the person cancels.
     local function prompt_args(command)
       local args = {}
       if #command.prompts == 0 or not can_ask() then return args end
@@ -750,8 +655,6 @@ exit "$status"
     args = { target = "string?" },
     run = function(ctx, args)
       local target = args.target or ""
-      -- Nothing named: browse in Rex's palette; or leaf's home screen, in
-      -- this pane (beside it when busy), when the palette can't ask.
       if target == "" then
         if ctx.server == nil then
           local picked, reason = pick_document(cwd(ctx) or os.getenv("HOME") or "/")
@@ -952,11 +855,6 @@ exit "$status"
     end,
   })
 
-  -- While a document or a diff is open --------------------------------------------
-  --
-  -- Rex can't hide an action per pane, so these are only defined while leaf
-  -- shows something on this machine: leaf reloads Rex's config when what's
-  -- open changes, and this asks it what that is ("document diff", or "idle").
 
   local function open_kinds()
     local result = rex.exec(argv("rex", "state"), { env = env, timeout = 5 })
@@ -971,10 +869,6 @@ exit "$status"
   open.document = open.document and (opens_files or enabled("reader") or enabled("docs"))
   open.diff = open.diff and enabled("diff")
 
-  -- Rex's palette has no checkbox, so the title says whether the page is
-  -- drawn edge to edge. `leaf browser bar toggle` saves the choice, every
-  -- open WebKit pane picks it up, and leaf reloads this config so the
-  -- title follows. Off unless leaf says it's on.
   local minimal_bar = open.minimal == true
   action("browser", {
     name = "leaf_browser_bar",
@@ -990,8 +884,6 @@ exit "$status"
         open_pane(ctx, "browser bar", pane_command(ctx, "browser", "bar", "toggle"), cwd(ctx))
         return
       end
-      -- Detached: switching reloads this config, which would stop a command
-      -- this action is still waiting on.
       local _, err = rex.exec.start(argv("browser", "bar", "toggle"), { env = env, detach = true })
       if err ~= nil then
         error("leaf: couldn't switch the address bar (" .. tostring(err) .. "). It is unchanged.", 0)
@@ -1024,7 +916,6 @@ exit "$status"
 
   local function reading_actions()
 
-  -- Reading aloud -------------------------------------------------------------
 
   local function reader_action(spec)
     action("aloud", {
@@ -1069,7 +960,6 @@ exit "$status"
           title = "Read aloud in",
           placeholder = "Search by name, language or gender",
         })
-        -- The reader switches, and saves it as the default.
         if picked ~= nil then tell(reader, "voice " .. picked) return end
         if reason ~= "fallback" then return end
       end
@@ -1077,17 +967,11 @@ exit "$status"
     end,
   })
 
-  end -- reading_actions
+  end
 
   if open.document then reading_actions() end
 
-  -- The look ------------------------------------------------------------------
-  --
-  -- Rex's palette has no checkbox, so the title says whether the dither UI
-  -- is on. `leaf ui toggle` saves the choice, every open leaf picks it up,
-  -- and leaf reloads this config so the title follows.
 
-  -- Off unless leaf says it's on: the classic look is the default.
   local dither = open.dither == true
   action(nil, {
     name = "leaf_ui",
@@ -1103,8 +987,6 @@ exit "$status"
         open_pane(ctx, "leaf ui", pane_command(ctx, "ui", "toggle"), cwd(ctx))
         return
       end
-      -- Detached: switching reloads this config, which would stop a command
-      -- this action is still waiting on.
       local _, err = rex.exec.start(argv("ui", "toggle"), { env = env, detach = true })
       if err ~= nil then
         error("leaf: couldn't switch the look (" .. tostring(err) .. "). It is unchanged.", 0)

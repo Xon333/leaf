@@ -1,8 +1,3 @@
-//! A whiteboard: boxes, ellipses, diamonds, arrows, lines, ink, text,
-//! pictures and frames on an endless canvas, kept as an Excalidraw file so
-//! excalidraw.com and agents can read and write the same board. Lengths are
-//! Excalidraw pixels, with y growing down; angles are radians, clockwise.
-
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read as _, Write as _};
@@ -15,7 +10,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-/// The ink a new element gets when no color is picked: Excalidraw's own.
 pub const INK: &str = "#1e1e1e";
 
 #[derive(Debug, thiserror::Error)]
@@ -36,7 +30,6 @@ pub enum BoardFailed {
     Create { path: String, cause: std::io::Error },
 }
 
-/// The bytes a board edit is based on, not a later observation of its path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoardVersion {
     Missing,
@@ -48,10 +41,6 @@ impl BoardVersion {
         Self::Contents(Sha256::digest(text.as_bytes()).into())
     }
 
-    /// Opens the board to hash it. Windows doesn't update a file's write time
-    /// until its writer closes the handle, so the stamps below can't show a
-    /// write of the same size that lands while the bytes are read. Opening
-    /// so that no one else can write until this handle closes rules that out.
     fn open_for_hashing(path: &Path) -> io::Result<std::fs::File> {
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
@@ -68,7 +57,6 @@ impl BoardVersion {
         let mut file = match Self::open_for_hashing(path) {
             Ok(file) => file,
             Err(cause) if cause.kind() == io::ErrorKind::NotFound => return Ok(Self::Missing),
-            // ERROR_SHARING_VIOLATION: another program has it open to write.
             #[cfg(windows)]
             Err(cause) if cause.raw_os_error() == Some(32) => {
                 return Err(io::Error::other(
@@ -101,8 +89,6 @@ impl BoardVersion {
                 meta.ctime_nsec(),
             )
         };
-        // Windows has no stable device and inode numbers in std; size and
-        // the write and creation times still catch a write or a replace.
         #[cfg(windows)]
         let stamp = |meta: &std::fs::Metadata| {
             use std::os::windows::fs::MetadataExt;
@@ -140,7 +126,6 @@ impl Pt {
         Pt::new(self.x - other.x, self.y - other.y)
     }
 
-    /// Turned by `angle` around `center`.
     pub fn turn(self, center: Pt, angle: f64) -> Pt {
         if angle == 0.0 {
             return self;
@@ -159,7 +144,6 @@ impl Pt {
     }
 }
 
-/// An upright rectangle: left, top, right and bottom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
     pub x0: f64,
@@ -212,7 +196,6 @@ impl Frame {
         }
     }
 
-    /// Where `p` lands when this frame is stretched onto `to`.
     pub fn map(self, p: Pt, to: Frame) -> Pt {
         let axis = |v: f64, a0: f64, a: f64, b0: f64, b: f64| {
             if a.abs() < f64::EPSILON {
@@ -253,7 +236,6 @@ impl FillStyle {
     }
 }
 
-/// What's painted inside a closed shape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fill {
     pub color: String,
@@ -285,7 +267,6 @@ impl Dash {
     }
 }
 
-/// One end of an arrow or line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
     Start,
@@ -301,7 +282,6 @@ impl End {
     }
 }
 
-/// The mark at the end of an arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Head {
     Arrow,
@@ -323,7 +303,6 @@ impl Head {
     }
 }
 
-/// A head placed on the board: where its tip is and which way it points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tip {
     pub head: Head,
@@ -333,7 +312,6 @@ pub struct Tip {
 }
 
 impl Tip {
-    /// The head drawn as open polylines, and whether it's solid inside.
     pub fn paths(self) -> (Vec<Vec<Pt>>, bool) {
         let along = |angle: f64, length: f64| {
             Pt::new(
@@ -409,7 +387,6 @@ pub enum Shape {
         w: f64,
         h: f64,
     },
-    /// Points from the element's origin, the first at (0, 0).
     Line {
         points: Vec<Pt>,
     },
@@ -423,20 +400,16 @@ pub enum Shape {
         text: String,
         size: f64,
     },
-    /// A picture whose pixels are in the file's `files`, by id.
     Image {
         w: f64,
         h: f64,
         file: String,
     },
-    /// A named area that holds other elements.
     Frame {
         w: f64,
         h: f64,
         name: String,
     },
-    /// A kind the board doesn't draw (an embed…), kept as it was and shown
-    /// as its outline.
     Other {
         kind: String,
         w: f64,
@@ -460,7 +433,6 @@ impl Shape {
         }
     }
 
-    /// Whether arrows attach to it and text can be written inside it.
     pub fn holds(&self) -> bool {
         matches!(
             self,
@@ -469,10 +441,8 @@ impl Shape {
     }
 }
 
-/// How far apart lines of text are, as a share of its size.
 pub const LEADING: f64 = 1.25;
 
-/// The font leaf draws an Excalidraw font number in (see `boardsvg::family`).
 pub fn font_name(font: i64) -> &'static str {
     match font {
         2 | 6 => "Helvetica",
@@ -481,7 +451,6 @@ pub fn font_name(font: i64) -> &'static str {
     }
 }
 
-/// How wide one line of text is at `size`, in the font it's drawn in.
 pub fn line_width(line: &str, size: f64, font: i64) -> f64 {
     let style = crate::typeset::Style {
         family: font_name(font).into(),
@@ -491,7 +460,6 @@ pub fn line_width(line: &str, size: f64, font: i64) -> f64 {
     f64::from(crate::typeset::measure(line, &style))
 }
 
-/// Width and height of text at `size`, measured in the font it's drawn in.
 pub fn text_size(text: &str, size: f64, font: i64) -> (f64, f64) {
     let lines = text.split('\n');
     let widest = lines
@@ -529,7 +497,6 @@ pub fn distance_to_segment(p: Pt, a: Pt, b: Pt) -> f64 {
     p.distance(Pt::new(a.x + t * dx, a.y + t * dy))
 }
 
-/// Where segment `a`–`b` crosses segment `c`–`d`.
 fn crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
     let (r, s) = (b.minus(a), d.minus(c));
     let denominator = r.x * s.y - r.y * s.x;
@@ -543,7 +510,6 @@ fn crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
         .then(|| Pt::new(a.x + t * r.x, a.y + t * r.y))
 }
 
-/// Whether `p` is inside the closed polygon `points`.
 fn inside(p: Pt, points: &[Pt]) -> bool {
     let mut inside = false;
     let mut j = points.len().wrapping_sub(1);
@@ -562,19 +528,14 @@ pub struct Element {
     pub id: String,
     pub x: f64,
     pub y: f64,
-    /// Turned clockwise around its middle, in radians.
     pub angle: f64,
-    /// A CSS color, `#rrggbb` when leaf picked it.
     pub color: String,
     pub fill: Option<Fill>,
     pub dash: Dash,
     pub stroke: f64,
-    /// Innermost first, as Excalidraw keeps them.
     pub groups: Vec<String>,
-    /// For text written inside a shape, that shape's id.
     pub container: Option<String>,
     pub shape: Shape,
-    /// Every field as read, so ones leaf doesn't use survive a save.
     raw: Map<String, Value>,
 }
 
@@ -633,8 +594,6 @@ impl Element {
         }
     }
 
-    /// An element of an Excalidraw file; `None` for a deleted one, and an
-    /// error for a record that isn't an element at all.
     fn from_value(value: Value) -> Result<Option<Self>, String> {
         let Value::Object(raw) = value else {
             return Err(format!("{value} isn't an element object"));
@@ -773,13 +732,10 @@ impl Element {
         Value::Object(raw)
     }
 
-    /// Sets a field leaf has no typed place for (roughness, arrowheads…).
     pub fn set_field(&mut self, key: &str, value: Value) {
         self.raw.insert(key.to_owned(), value);
     }
 
-    /// Where a line from `from` toward this shape's middle first meets its
-    /// outline, backed off by `gap`.
     pub fn edge(&self, from: Pt, gap: f64) -> Option<Pt> {
         let to = self.center();
         let length = from.distance(to);
@@ -806,7 +762,6 @@ impl Element {
         ))
     }
 
-    /// A field as read from the file, for what leaf draws but doesn't edit.
     pub fn field(&self, key: &str) -> Option<&Value> {
         self.raw.get(key).filter(|v| !v.is_null())
     }
@@ -817,7 +772,6 @@ impl Element {
             .map_or(1.0, |o| (o / 100.0).clamp(0.0, 1.0))
     }
 
-    /// 0 is clean lines; 1 and 2 are Excalidraw's hand-drawn wobble.
     pub fn roughness(&self) -> f64 {
         self.field("roughness")
             .and_then(Value::as_f64)
@@ -832,7 +786,6 @@ impl Element {
         self.field("roundness").is_some()
     }
 
-    /// Excalidraw's font: 1 hand-drawn, 2 normal, 3 code.
     pub fn font(&self) -> i64 {
         self.field("fontFamily")
             .and_then(Value::as_i64)
@@ -845,7 +798,6 @@ impl Element {
             .unwrap_or("left")
     }
 
-    /// The head at `end` of an arrow or line.
     pub fn head(&self, end: End) -> Option<Head> {
         let key = end.key("Arrowhead");
         match (self.raw.get(&key), &self.shape, end) {
@@ -855,7 +807,6 @@ impl Element {
         }
     }
 
-    /// The element an arrow's `end` is attached to.
     pub fn binding(&self, end: End) -> Option<&str> {
         self.field(&end.key("Binding"))?.get("elementId")?.as_str()
     }
@@ -868,7 +819,6 @@ impl Element {
         self.raw.insert(end.key("Binding"), value);
     }
 
-    /// Notes that element `id` (an arrow, or text) is attached to this one.
     pub fn add_bound(&mut self, id: &str, kind: &str) {
         let mut bound = self.bound();
         if !bound.iter().any(|(b, _)| b == id) {
@@ -877,7 +827,6 @@ impl Element {
         self.set_bound(bound);
     }
 
-    /// Forgets attached elements that `keep` turns down.
     pub fn retain_bound(&mut self, keep: impl Fn(&str) -> bool) {
         let bound = self.bound();
         if bound.iter().all(|(id, _)| keep(id)) {
@@ -916,7 +865,6 @@ impl Element {
         self.raw.insert("boundElements".into(), value);
     }
 
-    /// The element as it is before turning.
     pub fn frame(&self) -> Frame {
         let (x, y) = (self.x, self.y);
         let sized = |w: f64, h: f64| Frame {
@@ -955,7 +903,6 @@ impl Element {
         self.frame().center()
     }
 
-    /// The frame's corners after turning, clockwise from the top-left.
     pub fn corners(&self) -> [Pt; 4] {
         let f = self.frame();
         let c = f.center();
@@ -968,7 +915,6 @@ impl Element {
         .map(|p| p.turn(c, self.angle))
     }
 
-    /// The upright rectangle around the element as it's drawn.
     pub fn bounds(&self) -> Frame {
         if self.angle == 0.0 {
             return self.frame();
@@ -976,8 +922,6 @@ impl Element {
         extent(&self.corners())
     }
 
-    /// The element's outline as polylines before turning, and whether
-    /// each is closed.
     fn local_paths(&self) -> Vec<(Vec<Pt>, bool)> {
         let at = |dx: f64, dy: f64| Pt::new(self.x + dx, self.y + dy);
         match &self.shape {
@@ -1023,7 +967,6 @@ impl Element {
         }
     }
 
-    /// The outline as drawn: polylines on the board, and whether each is closed.
     pub fn paths(&self) -> Vec<(Vec<Pt>, bool)> {
         let c = self.center();
         self.local_paths()
@@ -1037,7 +980,6 @@ impl Element {
             .collect()
     }
 
-    /// The heads on an arrow or line, as drawn.
     pub fn tips(&self) -> Vec<Tip> {
         let (Shape::Arrow { points } | Shape::Line { points }) = &self.shape else {
             return Vec::new();
@@ -1069,8 +1011,6 @@ impl Element {
         tips
     }
 
-    /// The straight strokes that draw the element, heads included. Text
-    /// has none; it's printed.
     pub fn strokes(&self) -> Vec<(Pt, Pt)> {
         let mut paths: Vec<Vec<Pt>> = self.paths().into_iter().map(|(p, _)| p).collect();
         for tip in self.tips() {
@@ -1082,8 +1022,6 @@ impl Element {
             .collect()
     }
 
-    /// Whether `p` touches the element, within `slack` pixels. Shapes and
-    /// text are hit anywhere inside; lines only near their strokes.
     pub fn hit(&self, p: Pt, slack: f64) -> bool {
         let local = p.turn(self.center(), -self.angle);
         match &self.shape {
@@ -1096,7 +1034,6 @@ impl Element {
                         .any(|pair| distance_to_segment(local, pair[0], pair[1]) <= slack),
                 })
             }
-            // A frame is picked by its edge or its name, so what's in it can be picked.
             Shape::Frame { .. } => {
                 let f = self.frame();
                 let on_name =
@@ -1128,7 +1065,6 @@ impl Element {
         self.y += dy;
     }
 
-    /// Stretches the element's upright frame from `from` onto `to`.
     pub fn stretch(&mut self, from: Frame, to: Frame) {
         let origin = from.map(Pt::new(self.x, self.y), to);
         let (sx, sy) = (
@@ -1163,7 +1099,6 @@ impl Element {
         }
     }
 
-    /// Writes the points an arrow or line runs through, from the first.
     pub fn set_path(&mut self, world: &[Pt]) {
         let (Shape::Arrow { points } | Shape::Line { points }) = &mut self.shape else {
             return;
@@ -1175,7 +1110,6 @@ impl Element {
         *points = world.iter().map(|p| p.minus(first)).collect();
     }
 
-    /// The points an arrow or line runs through, on the board, before turning.
     pub fn path(&self) -> Vec<Pt> {
         match &self.shape {
             Shape::Arrow { points } | Shape::Line { points } => points
@@ -1186,7 +1120,6 @@ impl Element {
         }
     }
 
-    /// One line naming the element, for the agent.
     pub fn describe(&self) -> String {
         let f = self.bounds();
         let mut out = format!(
@@ -1241,8 +1174,6 @@ pub fn new_id() -> String {
     format!("{:016x}", random())
 }
 
-/// A file name for a new board in `dir` that nothing there has yet, like
-/// `board-misty-harbor.excalidraw`, created as an empty board to claim it.
 pub fn fresh_path(dir: &Path) -> Result<PathBuf, BoardFailed> {
     const FIRST: &[&str] = &[
         "amber", "brisk", "calm", "dusky", "eager", "fern", "gentle", "hazy", "ivory", "jolly",
@@ -1263,15 +1194,12 @@ pub fn fresh_path(dir: &Path) -> Result<PathBuf, BoardFailed> {
             FIRST[n % FIRST.len()],
             SECOND[(n / FIRST.len()) % SECOND.len()]
         );
-        // After many taken names, a number keeps the name free.
         let name = if attempt < 32 {
             format!("board-{words}.excalidraw")
         } else {
             format!("board-{words}-{:04x}.excalidraw", (n >> 16) & 0xffff)
         };
         let path = dir.join(name);
-        // Creating the file claims the name, so two boards started at once
-        // can't both pick it and save over each other.
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1282,7 +1210,6 @@ pub fn fresh_path(dir: &Path) -> Result<PathBuf, BoardFailed> {
                 return match file.write_all(Board::default().to_json().as_bytes()) {
                     Ok(()) => Ok(path),
                     Err(cause) => {
-                        // A half-written board would hold the name forever.
                         drop(file);
                         let _ = std::fs::remove_file(&path);
                         Err(BoardFailed::Create {
@@ -1309,7 +1236,6 @@ fn board_folder(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-/// Which way `reorder` moves elements in the stack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
     Forward,
@@ -1320,9 +1246,7 @@ pub enum Order {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Board {
-    /// Bottom to top.
     pub elements: Vec<Element>,
-    /// The rest of the file (appState, files…), kept for the next save.
     raw: Map<String, Value>,
 }
 
@@ -1333,8 +1257,6 @@ impl Board {
         else {
             return Err("the top level isn't a JSON object".into());
         };
-        // Agents sometimes write only the elements, so a missing type is
-        // fine as long as there are elements.
         match raw.get("type") {
             Some(Value::String(kind)) if kind == "excalidraw" || kind == "excalidraw/clipboard" => {
             }
@@ -1360,7 +1282,6 @@ impl Board {
         Ok(Board { elements, raw })
     }
 
-    /// The board at `path`; empty when there's no file yet.
     pub fn load(path: &Path) -> Result<Board, BoardFailed> {
         Self::load_snapshot(path).map(|(board, _)| board)
     }
@@ -1384,8 +1305,6 @@ impl Board {
         }
     }
 
-    /// The file exists from the start, so an agent can be pointed at it
-    /// before anything is drawn.
     pub(crate) fn open(path: &Path) -> Result<(Self, BoardVersion), BoardFailed> {
         let (board, version) = Self::load_snapshot(path)?;
         if version != BoardVersion::Missing {
@@ -1413,8 +1332,6 @@ impl Board {
         serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
     }
 
-    /// Stages the board beside `path`, then replaces it only if it still
-    /// holds the expected bytes. An outside writer can still race the rename.
     pub(crate) fn save(
         &self,
         path: &Path,
@@ -1429,7 +1346,6 @@ impl Board {
             let mut builder = tempfile::Builder::new();
             builder.prefix(".leaf-board-saving-");
             let permissions = if expected == BoardVersion::Missing {
-                // Windows has no mode bits; a new file takes the folder's ACL.
                 #[cfg(unix)]
                 builder.permissions(std::fs::Permissions::from_mode(0o666));
                 None
@@ -1443,8 +1359,6 @@ impl Board {
             }
             Ok(file)
         })();
-        // Check even if staging failed, so the view can keep a conflicting
-        // edit in memory instead of reloading over it.
         if !BoardVersion::read(path).is_ok_and(|version| version == expected) {
             return Ok(None);
         }
@@ -1472,8 +1386,6 @@ impl Board {
         Ok((path, BoardVersion::of(&text)))
     }
 
-    /// Keeps a picture's bytes in the file and returns its file id, the
-    /// same for the same bytes.
     pub fn add_picture(&mut self, mime: &str, bytes: &[u8]) -> String {
         use base64::Engine;
         use sha2::{Digest, Sha256};
@@ -1506,13 +1418,10 @@ impl Board {
         id
     }
 
-    /// A picture's pixels as a data URL, by file id.
     pub fn picture(&self, file: &str) -> Option<&str> {
         self.raw.get("files")?.get(file)?.get("dataURL")?.as_str()
     }
 
-    /// The topmost element `p` touches. Text written inside a shape picks
-    /// the shape.
     pub fn hit(&self, p: Pt, slack: f64) -> Option<usize> {
         let index = self.elements.iter().rposition(|e| e.hit(p, slack))?;
         Some(
@@ -1524,7 +1433,6 @@ impl Board {
         )
     }
 
-    /// The topmost shape an arrow can attach to at `p`, leaving out `except`.
     pub fn holder(&self, p: Pt, slack: f64, except: &str) -> Option<usize> {
         self.elements
             .iter()
@@ -1539,7 +1447,6 @@ impl Board {
         self.elements.iter().find(|e| e.id == id)
     }
 
-    /// The upright rectangle around every element.
     pub fn bounds(&self) -> Option<Frame> {
         self.elements
             .iter()
@@ -1547,7 +1454,6 @@ impl Board {
             .reduce(Frame::union)
     }
 
-    /// `ids` with every element grouped with them and the text inside them.
     pub fn closure(&self, ids: &[String]) -> Vec<String> {
         let mut out: Vec<String> = ids.to_vec();
         let outer: Vec<&str> = ids
@@ -1588,7 +1494,6 @@ impl Board {
         out
     }
 
-    /// Puts `ids` in a new group, around any groups they're already in.
     pub fn group(&mut self, ids: &[String]) {
         let group = new_id();
         for element in &mut self.elements {
@@ -1598,7 +1503,6 @@ impl Board {
         }
     }
 
-    /// Takes `ids` out of their outermost group.
     pub fn ungroup(&mut self, ids: &[String]) {
         for element in &mut self.elements {
             if ids.contains(&element.id) {
@@ -1641,9 +1545,6 @@ impl Board {
         }
     }
 
-    /// Copies `ids` a little down and right of where they are, with their
-    /// groups, text and arrows between them kept among the copies. Returns
-    /// the copies' ids.
     pub fn duplicate(&mut self, ids: &[String]) -> Vec<String> {
         let renamed: std::collections::HashMap<String, String> =
             ids.iter().map(|id| (id.clone(), new_id())).collect();
@@ -1680,8 +1581,6 @@ impl Board {
         ids
     }
 
-    /// Drops links to elements that are gone, and rebuilds each shape's list
-    /// of what's attached to it from the arrows and text that point at it.
     pub fn relink(&mut self) {
         let ids: Vec<String> = self.elements.iter().map(|e| e.id.clone()).collect();
         let mut attached: Vec<(String, String, String)> = Vec::new();
@@ -1715,11 +1614,7 @@ impl Board {
         }
     }
 
-    /// Moves the ends of arrows attached to shapes that moved, changed size
-    /// or turned since `before`, so arrows stay attached. Arrows in `moved`
-    /// were moved themselves and are left where they were put.
     pub fn follow(&mut self, before: &Board, moved: &[String]) {
-        // Each changed shape's frame and turn, before and now.
         let changes: Vec<_> = self
             .elements
             .iter()
@@ -1736,8 +1631,6 @@ impl Board {
             let Some(old) = before.get(&element.id) else {
                 continue;
             };
-            // The arrow's points where they're drawn, so a turned arrow
-            // keeps its look once its turn is written into its points.
             let middle = old.center();
             let mut path: Vec<Pt> = old
                 .path()
@@ -1765,7 +1658,6 @@ impl Board {
         }
     }
 
-    /// Centers the text written inside `container` in it.
     pub fn recenter(&mut self, container: &str) {
         let Some(holder) = self.get(container) else {
             return;
@@ -1920,7 +1812,6 @@ mod tests {
         assert!(arrow.hit(Pt::new(225.0, 115.0), 3.0));
         assert!(!arrow.hit(Pt::new(240.0, 100.0), 3.0));
         assert!(board.elements[0].hit(Pt::new(60.0, 40.0), 0.0));
-        // The picture sits over the box's corner, so it wins there.
         assert_eq!(board.hit(Pt::new(20.0, 30.0), 0.0), Some(3));
         assert_eq!(board.hit(Pt::new(500.0, 500.0), 0.0), None);
         let diamond = Element::new(
@@ -1958,9 +1849,7 @@ mod tests {
 
     #[test]
     fn text_width_follows_the_letters_and_the_font() {
-        // A fixed width per character can't tell these apart.
         assert!(line_width("iiiiiiiiii", 20.0, 1) < line_width("WWWWWWWWWW", 20.0, 1));
-        // Monospace is the same width whatever the letters.
         let (i, w) = (
             line_width("iiiiiiiiii", 20.0, 3),
             line_width("WWWWWWWWWW", 20.0, 3),
@@ -2009,7 +1898,6 @@ mod tests {
         let before = board.clone();
         board.elements[1].shift(0.0, 50.0);
         board.follow(&before, &["b".into()]);
-        // Following again from the same start doesn't add up.
         board.elements[1].shift(0.0, 50.0);
         board.follow(&before, &["b".into()]);
         assert_eq!(
@@ -2043,7 +1931,6 @@ mod tests {
         assert_eq!(closure.len(), 3);
         board.ungroup(&["a".into(), "b".into()]);
         assert_eq!(board.closure(&["a".into()]), ["a"]);
-        // Clicking the label picks the box it's in.
         assert_eq!(board.hit(Pt::new(25.0, 5.0), 0.0), Some(1));
     }
 
@@ -2116,7 +2003,6 @@ mod tests {
                 "{name}"
             );
             assert!(!seen.contains(&path), "{name}");
-            // The name is claimed with an empty board that opens.
             assert!(Board::load(&path).expect("loads").elements.is_empty());
             seen.push(path);
         }
@@ -2149,7 +2035,6 @@ mod tests {
         assert!(Board::parse(r#"{"type": "geojson", "elements": []}"#).is_err());
         assert!(Board::parse(r#"{"type": "excalidraw", "elements": [42]}"#).is_err());
         assert!(Board::parse(r#"{"type": "excalidraw", "elements": [{"id": "a"}]}"#).is_err());
-        // A file an agent writes with only its elements is still a board.
         let board = Board::parse(r#"{"elements": [{"id": "a", "type": "rectangle"}]}"#)
             .expect("elements alone");
         assert_eq!(board.elements.len(), 1);
@@ -2173,7 +2058,6 @@ mod tests {
         let before = board.clone();
         board.elements[0].angle = std::f64::consts::FRAC_PI_2;
         board.follow(&before, &["a".into()]);
-        // The right edge's middle turns a quarter about the middle, to the bottom.
         let start = board.get("go").expect("arrow").path()[0];
         assert!(
             (start.x - 50.0).abs() < 1e-6 && (start.y - 100.0).abs() < 1e-6,
@@ -2206,7 +2090,6 @@ mod tests {
         std::fs::write(&path, "{}").unwrap();
         let writes = || std::fs::OpenOptions::new().write(true).open(&path);
         let hashing = BoardVersion::open_for_hashing(&path).unwrap();
-        // ERROR_SHARING_VIOLATION
         assert_eq!(writes().unwrap_err().raw_os_error(), Some(32));
         drop(hashing);
         assert!(writes().is_ok());

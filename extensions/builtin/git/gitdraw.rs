@@ -1,9 +1,3 @@
-//! Layout for the Git workspace, after lazygit: a status box, then every
-//! list stacked in its own panel on the left, the open one grown and the
-//! others previewing their first rows, the patch in a box on the right,
-//! and a footer that names the keys for what is selected. At small widths
-//! the lists and the patch share the same space.
-
 use ratatui::Frame;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -50,7 +44,6 @@ fn paint(f: &mut Frame, area: Rect, text: impl Into<String>, style: Style) {
         f.render_widget(Line::styled(text.into(), style), area);
     }
 }
-/// Cuts text to `width` cells, ending in an ellipsis when it was longer.
 fn clip(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
@@ -73,7 +66,6 @@ fn clip(text: &str, width: usize) -> String {
 fn width(spans: &[Span]) -> usize {
     spans.iter().map(|s| s.content.width()).sum()
 }
-/// Spans cut to `room` cells, the last one ending in an ellipsis.
 fn fit(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
     let mut used = 0;
     let mut fitted = Vec::new();
@@ -90,8 +82,6 @@ fn fit(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
     }
     fitted
 }
-/// `action key` pairs as lazygit writes them, `stage space │ commit c`,
-/// dropped from the end when the row runs out of room.
 fn hints(pairs: &[(String, &str)], room: usize) -> Vec<Span<'static>> {
     let mut spans = vec![Span::raw(" ")];
     let mut used = 1;
@@ -113,7 +103,6 @@ fn hints(pairs: &[(String, &str)], room: usize) -> Vec<Span<'static>> {
     }
     spans
 }
-/// A centered dialog in a rounded box. Returns the inner area, padded.
 fn panel(f: &mut Frame, title: &str, width: u16, height: u16) -> Rect {
     let a = f.area();
     let w = width.min(a.width.saturating_sub(2));
@@ -165,7 +154,6 @@ fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool, placeholder:
             .iter()
             .map(|c| if c.is_control() { ' ' } else { *c })
             .collect();
-        // The first line is the subject Git and GitHub show.
         let style = if n == 0 { bold() } else { Style::default() };
         paint(f, row(area, (n - skip) as u16), line, style);
         if n == current && active {
@@ -175,8 +163,6 @@ fn editor(f: &mut Frame, area: Rect, input: &TextBox, active: bool, placeholder:
         }
     }
 }
-/// Staged reads green and working edits red, as in lazygit, so the state
-/// of each file shows before its name.
 fn change_color(change: &crate::git::Change) -> Color {
     match change.side {
         Side::Index => ADDED,
@@ -195,7 +181,6 @@ fn section_name(item: &Item) -> &'static str {
         Item::File(c) => side(c.side),
         Item::Dir { side: s, .. } => side(*s),
         Item::Revision(_) => "edited since review",
-        // Reflog rows carry their selector, such as HEAD@{2}, as a ref.
         Item::Commit { parents, refs, .. }
             if parents.is_empty() && refs.first().is_some_and(|r| r.contains("@{")) =>
         {
@@ -225,7 +210,6 @@ fn tab_title(tab: Tab) -> &'static str {
         Tab::Reflog => "Reflog",
     }
 }
-/// The mark beside each section in the sidebar.
 fn tab_icon(tab: Tab) -> &'static str {
     match tab {
         Tab::Changes => "±",
@@ -238,11 +222,7 @@ fn tab_icon(tab: Tab) -> &'static str {
         Tab::Reflog => "↶",
     }
 }
-/// Author colors from the terminal's own palette, picked by name so each
-/// author keeps one.
 const AVATARS: [u8; 6] = [4, 5, 6, 2, 3, 1];
-/// Git's relative date, `3 hours ago`, as a list shows it: `3h`. Text
-/// it doesn't recognize stays as it is.
 fn short_age(when: &str) -> String {
     let words: Vec<&str> = when.split_whitespace().collect();
     let (Some(n), Some(unit)) = (words.first(), words.get(1)) else {
@@ -263,7 +243,6 @@ fn short_age(when: &str) -> String {
     };
     format!("{n}{unit}")
 }
-/// A path as a file manager shows it: the name, then its folder dimmed.
 fn name_first(path: &str, style: Style) -> Vec<Span<'static>> {
     match path.rfind('/') {
         Some(at) if !path.contains(" → ") => vec![
@@ -273,7 +252,6 @@ fn name_first(path: &str, style: Style) -> Vec<Span<'static>> {
         _ => vec![Span::styled(path.to_owned(), style)],
     }
 }
-/// How deep a path sits in the folder tree.
 fn depth(path: &std::path::Path) -> usize {
     path.components().count().saturating_sub(1)
 }
@@ -325,7 +303,6 @@ impl Workspace {
                 }
             }
         }
-        // An image would cover a panel drawn in cells.
         if dialog.is_some() {
             self.placements.clear();
         }
@@ -369,9 +346,6 @@ impl Workspace {
         f.render_widget(Line::from(line), row(area, area.height.saturating_sub(1)));
     }
 
-    /// Lines for modes that change what keys do: an operation in progress,
-    /// a bisect, a range, copied commits, a comparison or another branch's
-    /// history. The last names the way out.
     fn banner(&self) -> Vec<(String, Color)> {
         let k = |action| self.keys.first(action);
         let mut parts: Vec<(String, Color)> = Vec::new();
@@ -439,8 +413,6 @@ impl Workspace {
         parts
     }
 
-    /// A button: its label, then its key, in the terminal's own colors.
-    /// Returns the cells it took.
     fn button(&self, f: &mut Frame, x: u16, y: u16, label: &str, key: &str, style: Style) -> Rect {
         let text = format!("{label}  {key}");
         let rect = Rect::new(x, y, text.width() as u16, 1).intersection(f.area());
@@ -454,7 +426,6 @@ impl Workspace {
         rect
     }
 
-    /// The top row: where you are, what runs, and the sync buttons.
     fn toolbar(&mut self, f: &mut Frame, area: Rect) {
         let repo = self
             .repo
@@ -496,7 +467,6 @@ impl Workspace {
             left.push(Span::styled(format!("    {} ", SPINNER[frame]), fg(ACCENT)));
             left.push(Span::styled(format!("{name}…"), fg(DIM)));
         }
-        // Buttons from the right edge, dropped when the row is short.
         let k = |action| self.keys.first(action);
         let push = if ahead > 0 {
             format!("Push ↑{ahead}")
@@ -534,7 +504,6 @@ impl Workspace {
         }
     }
 
-    /// The sections, in the order the sidebar lists them.
     fn sections(&self) -> Vec<Tab> {
         let mut tabs = vec![Tab::Changes, Tab::History];
         if self.session.round.is_some() || self.tab == Tab::Since {
@@ -550,7 +519,6 @@ impl Workspace {
         tabs
     }
 
-    /// How many items a section holds, as far as the workspace knows.
     fn count(&self, tab: Tab) -> Option<usize> {
         let n = match tab {
             Tab::Changes => self.status.as_ref()?.changes.len(),
@@ -571,10 +539,7 @@ impl Workspace {
         (n > 0).then_some(n)
     }
 
-    /// A tinted column of sections, as a desktop app's sidebar.
     fn sidebar(&mut self, f: &mut Frame, area: Rect) {
-        // A thin rule sets the sidebar apart; the background stays the
-        // terminal's own.
         for y in area.y..area.bottom() {
             paint(f, Rect::new(area.right() - 1, y, 1, 1), "│", fg(DIM));
         }
@@ -634,7 +599,6 @@ impl Workspace {
             self.hit.tabs.push((rect, tab));
             y += 1;
         }
-        // An agent's handoff belongs to the worktree, so it can't be missed.
         if let Some(status) = &self.status
             && self.tab != Tab::Trees
         {
@@ -680,7 +644,6 @@ impl Workspace {
         }
     }
 
-    /// The sections as a row of tabs, for windows too narrow for a sidebar.
     fn segments(&mut self, f: &mut Frame, area: Rect) {
         let mut tabs: Vec<(Tab, String)> = self
             .sections()
@@ -694,7 +657,6 @@ impl Workspace {
                 (tab, text)
             })
             .collect();
-        // Drop sections from the end until the row fits; the open one stays.
         let size =
             |tabs: &[(Tab, String)]| -> usize { tabs.iter().map(|(_, t)| t.width() + 1).sum() };
         while size(&tabs) + 1 > area.width as usize {
@@ -783,8 +745,6 @@ impl Workspace {
         self.footer(f, row(area, area.height - 1));
     }
 
-    /// The open section: its title, any mode under way, the list, and for
-    /// Changes the commit card.
     fn list_column(&mut self, f: &mut Frame, area: Rect) {
         let focused = self.focus == Focus::List;
         let mut title = vec![
@@ -847,7 +807,6 @@ impl Workspace {
         self.outline(f, list);
     }
 
-    /// What the next commit would say, and the button that makes it.
     fn commit_card(&mut self, f: &mut Frame, area: Rect) {
         let Some(status) = self.status.clone() else {
             return;
@@ -914,7 +873,6 @@ impl Workspace {
         self.hit.buttons.push((rect, action));
     }
 
-    /// One item's row, after the selection mark and any graph.
     fn item_spans(&self, item: &Item, name_style: Style, selected: bool) -> Vec<Span<'static>> {
         let mut spans = Vec::new();
         let badge =
@@ -1037,8 +995,6 @@ impl Workspace {
         spans
     }
 
-    /// What sits at the right end of a row: when a commit was made and its
-    /// ID, or a stash's age.
     fn item_trailer(item: &Item) -> Vec<Span<'static>> {
         match item {
             Item::Commit { oid, by, .. } => {
@@ -1086,8 +1042,6 @@ impl Workspace {
             );
             return;
         }
-        // The rows to draw: section headings with space above them, then
-        // items. Headings only help a list with more than one kind of item.
         let sectioned = self
             .items
             .windows(2)
@@ -1120,7 +1074,6 @@ impl Workspace {
             .offset
             .min(selected_row)
             .max((selected_row + 1).saturating_sub(height));
-        // Keep the selected file's heading in view when it fits.
         if let Some(&(at, ..)) = headings.iter().rev().find(|(at, ..)| *at <= selected_row)
             && selected_row - at < height
         {
@@ -1177,7 +1130,6 @@ impl Workspace {
                     && graph_cols > 0
                 {
                     if self.kitty.is_some() {
-                        // The image is placed over these cells after the rows.
                         spans.push(Span::raw(" ".repeat(graph_cols.into())));
                     } else {
                         for (ch, color) in graph.text(index).into_iter().take(graph_cols.into()) {
@@ -1215,7 +1167,6 @@ impl Workspace {
                 trailer.push(Span::styled("  ✓", fg(ADDED)));
             }
             let tail = width(&trailer);
-            // A long subject gives way to the trailer only when the row is wide.
             let keep_tail = tail > 0 && room >= 28 + tail;
             let limit = if keep_tail { room - tail - 2 } else { room };
             let mut fitted = fit(spans, limit);
@@ -1260,8 +1211,6 @@ impl Workspace {
         }
     }
 
-    /// An author's initial in a color of their own, so a run of commits
-    /// by one person reads at a glance.
     fn avatar(author: &str) -> Span<'static> {
         let initial = author
             .chars()
@@ -1277,8 +1226,6 @@ impl Workspace {
         )
     }
 
-    /// The patch side: a tinted header that says what the patch is, then
-    /// the patch.
     fn detail(&mut self, f: &mut Frame, area: Rect) {
         let focused = self.focus == Focus::Patch;
         let title_style = if focused { strong(ACCENT) } else { bold() };
@@ -1361,8 +1308,6 @@ impl Workspace {
         }
     }
 
-    /// Key chips for what the selection can do, and the way to everything
-    /// else at the right.
     fn footer(&mut self, f: &mut Frame, area: Rect) {
         let k = |action| self.keys.first(action);
         let in_patch = self.focus == Focus::Patch;
@@ -1501,7 +1446,6 @@ impl Workspace {
         );
     }
 
-    /// Keys, each followed by what it does.
     fn chips(&self, f: &mut Frame, area: Rect, pairs: &[(String, String)], room: usize) {
         let mut x = area.x + 2;
         let end = area.x + room.min(area.width as usize) as u16;
@@ -1550,7 +1494,6 @@ impl Workspace {
             .enumerate()
         {
             let selected = index == blame.selected;
-            // A run of lines from one commit names it once.
             let repeat = index > first && blame.lines[index - 1].oid == line.oid;
             let (oid, who) = if repeat && !selected {
                 (String::new(), String::new())
@@ -1582,7 +1525,6 @@ impl Workspace {
     fn draw_commit(&mut self, f: &mut Frame, area: Rect, c: &Composer) {
         let staged = c.preview.status.staged().count();
         let left = c.preview.status.changes.len() - staged;
-        // The top row says what this screen makes, where.
         let top = row(area, 0);
         let branch = label(&c.preview.status.basis.name());
         let mut head = vec![Span::styled("  ◆ ", fg(ADDED))];
@@ -1612,7 +1554,6 @@ impl Workspace {
         } else {
             area.width
         };
-        // The message comes first: it is what this screen is for.
         paint(
             f,
             Rect::new(body.x + 2, body.y + 1, column.saturating_sub(4), 1),
@@ -1816,7 +1757,6 @@ impl Workspace {
         let room = area.height.saturating_sub(3) as usize;
         let first = (search.selected + 1).saturating_sub(room);
         let rows: Vec<Line> = if menu {
-            // Headings sit between the actions; keep the chosen one in view.
             let mut lines = Vec::new();
             let mut chosen_row = 0;
             let mut heading = "";
@@ -1920,8 +1860,6 @@ impl Workspace {
     }
 }
 
-/// Long review notes and worktree handoffs can use a few lines without
-/// pushing the selected patch out of a short terminal.
 fn patch_heading(f: &mut Frame, area: Rect, text: &str, style: Style) -> Rect {
     if text.is_empty() {
         return area;

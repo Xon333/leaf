@@ -1,10 +1,5 @@
-//! Highlighted stretches of page text.
-
 use crate::hue::Hue;
 
-/// A highlighted stretch of a page. `page` is 0-based (0 for documents
-/// without pages); `start` and `end` are character offsets into the page's
-/// text as the viewer lays it out. `text` is what was highlighted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Highlight {
     pub page: usize,
@@ -18,8 +13,6 @@ fn overlaps(a: &Highlight, b: &Highlight) -> bool {
     a.page == b.page && a.start < b.end && b.start < a.end
 }
 
-/// Joins ranges on the same page that meet across a line break, so one
-/// selection makes one highlight per page.
 pub fn merge(mut ranges: Vec<Highlight>) -> Vec<Highlight> {
     ranges.sort_by_key(|r| (r.page, r.start));
     let mut merged: Vec<Highlight> = Vec::new();
@@ -35,8 +28,6 @@ pub fn merge(mut ranges: Vec<Highlight>) -> Vec<Highlight> {
     merged
 }
 
-/// Highlights the selection, or, when it touches highlights already there,
-/// clears those instead.
 pub fn toggle(existing: &[Highlight], selection: &[Highlight]) -> Vec<Highlight> {
     let touched = |h: &Highlight| selection.iter().any(|r| overlaps(h, r));
     if existing.iter().any(touched) {
@@ -49,8 +40,6 @@ pub fn toggle(existing: &[Highlight], selection: &[Highlight]) -> Vec<Highlight>
         .collect()
 }
 
-/// Turns the highlights the selection touches `hue`, or, when it touches
-/// none, highlights the selection in `hue`.
 pub fn paint(existing: &[Highlight], selection: &[Highlight], hue: Hue) -> Vec<Highlight> {
     let touched = |h: &Highlight| selection.iter().any(|r| overlaps(h, r));
     if !existing.iter().any(touched) {

@@ -1,10 +1,3 @@
-//! Playing an audio file: a thread decodes the track (`audio.rs`) a little
-//! ahead and hands the chunks to the audio device's thread, which stretches
-//! them to the chosen speed (`tempo.rs`) without changing the pitch. Seeks
-//! bump a generation number, so chunks decoded before a seek are dropped on
-//! arrival instead of played. The sound just played is kept for the
-//! spectrum to draw.
-
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
@@ -14,13 +7,9 @@ use std::time::Duration;
 use crate::audio::{AudioFailed, CHANNELS, Chunk, Decoder, Info, Track};
 use crate::tempo::Stretch;
 
-/// Frames worked out at a time on the audio thread.
 const BLOCK: usize = 512;
-/// Chunks the decoder may get ahead of the audio thread.
 const QUEUED: usize = 48;
-/// Seconds of sound the audio thread holds ahead of what it plays.
 const AHEAD: u32 = 3;
-/// Mono samples kept for the spectrum.
 const RECENT: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
@@ -39,15 +28,11 @@ pub enum PlayerFailed {
     Terminal(std::io::Error),
 }
 
-/// What the player and the audio thread share.
 struct Shared {
     paused: AtomicBool,
-    /// `f32` bits.
     speed: AtomicU32,
     volume: AtomicU32,
-    /// The frame being heard.
     position: AtomicU64,
-    /// The generation the audio thread should play, and the frame it starts at.
     wanted: AtomicU64,
     target: AtomicU64,
     ended: AtomicBool,
@@ -64,35 +49,29 @@ impl Shared {
     }
 }
 
-/// A seek, to `seconds`, starting `generation`.
 struct Seek {
     generation: u64,
     seconds: f64,
 }
 
-/// Decoded sound on its way to the audio thread; `None` is the end of the track.
 struct Delivery {
     generation: u64,
     chunk: Option<Chunk>,
 }
 
-/// A track playing.
 pub struct Player {
     shared: Arc<Shared>,
     seeks: Sender<Seek>,
     info: Info,
     generation: u64,
-    /// Kept open while the track plays; dropping it stops the sound.
     _output: rodio::MixerDeviceSink,
 }
 
 impl Player {
-    /// Opens the file at `path` and starts playing it from the beginning.
     pub fn open_file(path: &std::path::Path) -> Result<Player, PlayerFailed> {
         Player::open(Box::new(Track::open(path)?))
     }
 
-    /// Starts playing `track` from the beginning.
     pub fn open(track: Box<dyn Decoder>) -> Result<Player, PlayerFailed> {
         let info = track.info().clone();
         let shared = Arc::new(Shared {
@@ -127,7 +106,6 @@ impl Player {
         &self.info
     }
 
-    /// Seconds into the track being heard.
     pub fn position(&self) -> f64 {
         self.shared.position.load(Ordering::Relaxed) as f64 / f64::from(self.info.rate.max(1))
     }
@@ -136,12 +114,10 @@ impl Player {
         self.shared.paused.load(Ordering::Relaxed)
     }
 
-    /// Whether the track has played to its end.
     pub fn ended(&self) -> bool {
         self.shared.ended.load(Ordering::Relaxed)
     }
 
-    /// Pauses, or plays on; at the end, plays again from the start.
     pub fn toggle(&mut self) {
         if self.ended() {
             self.seek(0.0);
@@ -152,7 +128,6 @@ impl Player {
         self.shared.paused.store(!paused, Ordering::Relaxed);
     }
 
-    /// Plays from `seconds` in, kept within the track.
     pub fn seek(&mut self, seconds: f64) {
         let end = self.info.duration.unwrap_or(f64::MAX);
         let seconds = seconds.clamp(0.0, (end - 0.05).max(0.0));
@@ -188,8 +163,6 @@ impl Player {
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
-    /// The last `len` samples heard, mixed to mono, oldest first; silence
-    /// where there are fewer.
     pub fn recent(&self, len: usize) -> Vec<f32> {
         let mut out = vec![0.0; len];
         if let Ok(recent) = self.shared.recent.lock() {
@@ -205,14 +178,11 @@ impl Player {
     }
 }
 
-/// The decoding thread: reads ahead until the queue is full, and follows
-/// seeks. Ends when the player is dropped.
 fn decode(mut track: Box<dyn Decoder>, seeks: Receiver<Seek>, deliveries: SyncSender<Delivery>) {
     let mut generation = 0;
     let mut waiting: Option<Delivery> = None;
     let mut done = false;
     loop {
-        // Only the newest seek matters.
         let mut seek = None;
         loop {
             match seeks.try_recv() {
@@ -241,7 +211,6 @@ fn decode(mut track: Box<dyn Decoder>, seeks: Receiver<Seek>, deliveries: SyncSe
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => return,
             },
-            // At the end: nothing to do until a seek.
             None => match seeks.recv_timeout(Duration::from_millis(250)) {
                 Ok(seek) => {
                     track.seek(seek.seconds);
@@ -255,14 +224,11 @@ fn decode(mut track: Box<dyn Decoder>, seeks: Receiver<Seek>, deliveries: SyncSe
     }
 }
 
-/// The sound as the audio device pulls it: stretched to the speed, at the
-/// volume, and silent while paused, seeking or waiting on the decoder.
 struct Output {
     shared: Arc<Shared>,
     arrivals: Receiver<Delivery>,
     rate: u32,
     generation: u64,
-    /// Interleaved stereo, from frame `base` of the track.
     buffer: Vec<f32>,
     base: u64,
     stretch: Option<Stretch>,
@@ -287,7 +253,6 @@ impl Output {
         }
     }
 
-    /// Takes what the decoder has sent, up to `AHEAD` seconds.
     fn receive(&mut self) {
         let wanted = self.shared.wanted.load(Ordering::SeqCst);
         if wanted != self.generation {
@@ -308,7 +273,6 @@ impl Output {
                     chunk: Some(chunk), ..
                 }) => {
                     if self.stretch.is_none() {
-                        // Accurate seeks land at or before the target; start there.
                         let target = self.shared.target.load(Ordering::SeqCst);
                         self.base = chunk.start;
                         let skip = target.saturating_sub(chunk.start) as usize;
@@ -325,7 +289,6 @@ impl Output {
         }
     }
 
-    /// Works out the next block of output.
     fn fill(&mut self) {
         self.receive();
         self.block.clear();
@@ -335,14 +298,12 @@ impl Output {
         let (speed, volume) = (self.shared.speed(), self.shared.volume());
         let mut heard = 0;
         if self.stretch.is_none() && self.input_ended {
-            // The decoder ended before sending any sound: the track is over.
             self.shared.ended.store(true, Ordering::Relaxed);
             self.shared.paused.store(true, Ordering::Relaxed);
         }
         if let Some(stretch) = self.stretch.as_mut().filter(|_| !paused) {
             let frames = self.buffer.len() / CHANNELS;
             for frame in 0..BLOCK {
-                // Short of sound while the decoder catches up: wait in silence.
                 if !self.input_ended && stretch.reads_to() > frames {
                     break;
                 }
@@ -363,7 +324,6 @@ impl Output {
             self.shared
                 .position
                 .store(self.base + stretch.position() as u64, Ordering::Relaxed);
-            // Drop what's been played, a second at a time.
             let done = stretch.needs_from();
             if done > self.rate as usize {
                 self.buffer.drain(..done * CHANNELS);
@@ -429,7 +389,6 @@ mod tests {
         })
     }
 
-    /// An output fed by a decoding thread over the test tone, as `open` wires it.
     fn wired(seconds: f32) -> (Arc<Shared>, Output, Sender<Seek>, std::path::PathBuf) {
         let path = temp_wav(&format!("player-{seconds}"), seconds);
         let track: Box<dyn Decoder> = Box::new(Track::open(&path).unwrap());
@@ -446,7 +405,6 @@ mod tests {
         )
     }
 
-    /// Pulls output until `done` says so or a few seconds of samples pass.
     fn pull_until(output: &mut Output, done: impl Fn(&Output) -> bool) -> usize {
         let mut pulled = 0;
         while !done(output) && pulled < 8_000 * 2 * 20 {

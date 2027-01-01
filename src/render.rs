@@ -1,9 +1,3 @@
-//! Lays markdown out into rows of styled text for a given column width.
-//!
-//! Every piece of readable text is also appended to the page's plain text,
-//! and each drawn segment records where its characters sit in it. Selection
-//! and highlights work in those offsets, so they survive a change of width.
-
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -18,7 +12,6 @@ use crate::scheme::Colors;
 use crate::syntax;
 use crate::{font, math};
 
-/// Rows held for a remote image whose size isn't known yet.
 const REMOTE_IMAGE_ROWS: u16 = 12;
 
 pub const DIM: Color = Color::Indexed(8);
@@ -54,7 +47,6 @@ impl MarkdownColors {
     }
 }
 
-/// A block of centered lines, as PDF pages mark title pages and captions.
 static CENTERED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?s)^<div align="center">\n(.*?)\n</div>\s*$"#).expect("pattern is valid")
 });
@@ -67,8 +59,6 @@ static LINE_BREAK: LazyLock<Regex> =
 static HTML_IMAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^<img\b").expect("pattern is valid"));
 
-/// The markdown leaf reads: CommonMark with GitHub's extensions (tables,
-/// task lists, strikethrough, footnotes, alerts), definition lists and math.
 pub const MARKDOWN: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
@@ -77,9 +67,6 @@ pub const MARKDOWN: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_DEFINITION_LIST)
     .union(Options::ENABLE_MATH);
 
-/// A run of same-styled text at column `x`. `offset` is where its first
-/// character sits in the page text; decorations (list markers, borders,
-/// large heading letters) have none and can't be selected.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Seg {
     pub x: u16,
@@ -93,7 +80,6 @@ pub struct Row {
     pub segs: Vec<Seg>,
 }
 
-/// Space held for an image: `rows` rows from row `top`, `cols` wide at column `x`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Figure {
     pub href: String,
@@ -104,12 +90,9 @@ pub struct Figure {
     pub rows: u16,
 }
 
-/// Where a link in the text points.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
-    /// A markdown link's destination, as written: a URL, a path or an `#anchor`.
     Url(String),
-    /// A wikilink's target, such as `note` in `[[note|label]]` or `![[note]]`.
     Note(String),
 }
 
@@ -121,7 +104,6 @@ pub struct Heading {
     pub row: usize,
 }
 
-/// A decorative heading omitted from selectable text.
 #[derive(Debug)]
 pub(crate) struct BigHeading {
     pub text_offset: usize,
@@ -129,31 +111,22 @@ pub(crate) struct BigHeading {
     pub rows: std::ops::Range<usize>,
 }
 
-/// A page laid out at one width.
 #[derive(Debug, Default)]
 pub struct Laid {
     pub rows: Vec<Row>,
-    /// Proportional text on a row. Its segments still carry logical offsets
-    /// so the reader's anchors and search work the same in both layouts.
     pub font_rows: std::collections::HashMap<usize, crate::readertext::Line>,
     font_cell_width: u16,
     pub figures: Vec<Figure>,
-    /// The page's readable text: each block's text followed by a newline.
     pub text: Vec<char>,
-    /// Each link's span of the page text, in order.
     pub links: Vec<(std::ops::Range<usize>, Link)>,
-    /// Hidden URL suffixes, in page text order.
     pub hidden_link_urls: Vec<std::ops::Range<usize>>,
-    /// Numbered in the order they are drawn.
     pub headings: Vec<Heading>,
     pub(crate) markdown_headings: Vec<(Range<usize>, usize)>,
     pub(crate) big_headings: Vec<BigHeading>,
-    /// The start of each rendered block in page text and in Markdown bytes.
     pub(crate) markdown_blocks: Vec<(usize, usize)>,
 }
 
 impl Laid {
-    /// The link drawn at character `offset` of the page text.
     pub fn link_at(&self, offset: usize) -> Option<&Link> {
         self.links
             .iter()
@@ -165,9 +138,6 @@ impl Laid {
         self.headings.iter().find(|heading| heading.index == index)
     }
 
-    /// The row and column character `offset` of the page text is drawn at.
-    /// An offset that isn't drawn (a block's closing newline) takes the next
-    /// character drawn, or the end of the last; a page with no text puts it at the top left.
     pub fn locate(&self, offset: usize) -> (usize, u16) {
         let mut end = (0, 0);
         for (r, row) in self.rows.iter().enumerate() {
@@ -192,17 +162,10 @@ impl Laid {
     }
 }
 
-/// Rough pixels per terminal column, so small images aren't blown up to full width.
 const PIXELS_PER_COLUMN: u32 = 8;
 
-/// A page image this many pixels wide fills the column; a narrower one (a
-/// spreadsheet of a few columns) takes its share, so every page keeps one
-/// scale and widening the column zooms them all alike.
 pub const PAGE_PIXELS: u32 = 1600;
 
-/// Terminal cell size for an image, given the column budget, the image's
-/// pixel size, a cell's pixel size (for its shape) and the tallest a figure
-/// may get.
 pub fn image_cells(
     max_cols: u16,
     size: ImageSize,
@@ -232,14 +195,10 @@ pub fn image_cells(
     (cols, rows)
 }
 
-// ---------------------------------------------------------------------------
-// Markdown into a small tree.
-
 #[derive(Debug, Clone)]
 struct Run {
     text: String,
     style: Style,
-    /// The link this text belongs to.
     link: Option<Link>,
     link_suffix: LinkSuffix,
     math: Option<String>,
@@ -270,13 +229,10 @@ struct ListItem {
 enum Node {
     Paragraph(Inlines),
     Heading(u8, Inlines, Option<Range<usize>>),
-    /// A block quote, or a GitHub alert (`> [!NOTE]`) when it has a kind.
     Quote(Option<BlockQuoteKind>, Vec<Node>),
     Code {
         lang: Option<String>,
         text: String,
-        /// The first line's number, for a block that shows line numbers
-        /// in a gutter instead of a rule (a whole file, see `text`).
         first_line: Option<usize>,
     },
     List {
@@ -292,30 +248,22 @@ enum Node {
     DisplayMath(Run),
     Centered(String),
     Footnote(String, Vec<Node>),
-    /// Terms (bold paragraphs) and their definitions.
     Definitions(Vec<Node>),
     Definition(Vec<Node>),
     Rule,
 }
 
-/// Images in a paragraph of nothing else (but whitespace) show as figures.
 const IMAGE_MARK: char = '\u{FFFC}';
 
 struct Builder {
-    /// Open containers, innermost last; each collects the blocks inside it.
     stack: Vec<Frame>,
-    /// Inline styles in force.
     styles: Vec<Style>,
     inlines: Inlines,
     images: Vec<Image>,
-    /// Open links and wikilink embeds, innermost last.
     links: Vec<Link>,
-    /// The open code block: its language, its first line's number when it
-    /// shows line numbers, and its text so far.
     code: Option<(Option<String>, Option<usize>, String)>,
     html: Option<String>,
     table: Option<TableParts>,
-    /// Whether HTML blocks are converted to markdown and read; off while reading a converted block.
     read_html: bool,
     in_heading: bool,
     event_start: usize,
@@ -323,7 +271,6 @@ struct Builder {
     root_offsets: Vec<usize>,
 }
 
-/// A table being read: its head, the rows so far, and the cells of the row in progress.
 #[derive(Default)]
 struct TableParts {
     head: Vec<Inlines>,
@@ -439,7 +386,6 @@ impl Builder {
         self.text(&IMAGE_MARK.to_string());
     }
 
-    /// Ends the inline text gathered so far as a paragraph (or figures).
     fn flush_paragraph(&mut self) {
         let start = self.inline_start.take().unwrap_or(self.event_start);
         let inlines = std::mem::take(&mut self.inlines);
@@ -471,8 +417,6 @@ impl Builder {
     }
 }
 
-/// The fence's language, when it names one. An unknown name is kept so a
-/// guess doesn't replace it. PDF and EPUB fences have no language.
 fn fence_lang(info: &str) -> Option<String> {
     let name = info
         .split(|c: char| c.is_whitespace() || c == ',')
@@ -480,8 +424,6 @@ fn fence_lang(info: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
-/// The first line number a fence asks for with `line=N`, as in
-/// ```` ```rust line=1001 ````. Such a block shows numbers in a gutter.
 fn fence_first_line(info: &str) -> Option<usize> {
     info.split_whitespace()
         .find_map(|part| part.strip_prefix("line="))
@@ -540,7 +482,6 @@ fn parse_with_offsets(
     };
     let mut image_depth = 0usize;
     let mut image_kinds = Vec::new();
-    // Keep wikilink embeds out of the image loader, which uses MARKDOWN.
     let mut events = Parser::new_ext(markdown, MARKDOWN.union(Options::ENABLE_WIKILINKS))
         .into_offset_iter()
         .peekable();
@@ -596,7 +537,6 @@ fn parse_with_offsets(
                 Tag::Item => {
                     b.flush_paragraph();
                     b.stack.push(Frame::Item(ListItem {
-                        // Converted HTML does not have list offsets in the original Markdown.
                         start: read_html.then_some(span.start),
                         blocks: Vec::new(),
                     }));
@@ -644,7 +584,6 @@ fn parse_with_offsets(
             },
             Event::End(tag) => match tag {
                 TagEnd::Paragraph => {
-                    // In a loose list, items hold paragraphs.
                     if let Some(Frame::Item(_)) = b.stack.last()
                         && let Some(Frame::List { tight, .. }) = b.stack.iter_mut().rev().nth(1)
                     {
@@ -718,7 +657,6 @@ fn parse_with_offsets(
                         Some(inner) if !HTML_TAG.is_match(inner.as_str()) => {
                             b.emit(Node::Centered(inner.as_str().to_owned()))
                         }
-                        // Other HTML (a README's centered logo, <details>) is read as the markdown it stands for.
                         _ if b.read_html => {
                             for node in htmd::convert(&html)
                                 .map(|md| parse(&md, false, link_urls).collect::<Vec<_>>())
@@ -780,7 +718,6 @@ fn parse_with_offsets(
                 }
                 TagEnd::Link => {
                     b.styles.pop();
-                    // The URL shown after the label is part of the link, so it's clickable too.
                     let last = b.inlines.last();
                     let label = last.map_or("", |run| run.text.as_str());
                     if let Some(Link::Url(url)) = b.links.last()
@@ -847,8 +784,6 @@ fn parse_with_offsets(
                 if LINE_BREAK.is_match(&html) {
                     b.text("\n");
                 } else if b.read_html && image_depth == 0 {
-                    // CommonMark emits each tag in <a><img></a> separately.
-                    // Convert them together so the image keeps its link.
                     let mut html = html.into_string();
                     let mut has_image = HTML_IMAGE.is_match(&html);
                     while matches!(events.peek(), Some((Event::InlineHtml(tag), _)) if !LINE_BREAK.is_match(tag))
@@ -876,7 +811,6 @@ fn parse_with_offsets(
                 b.styles.pop();
             }
             Event::InlineMath(tex) if image_depth == 0 => {
-                // GitHub also accepts $`...`$ for inline math.
                 let inner = tex
                     .strip_prefix('`')
                     .and_then(|tex| tex.strip_suffix('`'))
@@ -904,7 +838,6 @@ fn parse_with_offsets(
     blocks.into_iter().zip(b.root_offsets)
 }
 
-/// Image destinations present in the source, before translated Markdown is read.
 pub(crate) fn image_destinations(markdown: &str) -> std::collections::HashSet<String> {
     fn walk(node: Node, destinations: &mut std::collections::HashSet<String>) {
         match node {
@@ -936,22 +869,13 @@ pub(crate) fn image_destinations(markdown: &str) -> std::collections::HashSet<St
     destinations
 }
 
-// ---------------------------------------------------------------------------
-// Layout.
-
-/// What an image is, which decides how tall it may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageKind {
-    /// A figure among text, capped so it never fills several screens.
     Figure,
-    /// A whole page (an office document drawn as designed), as tall as its
-    /// width makes it, so widening the column zooms it.
     Page,
-    /// A picture or page with an explicit width, possibly wider than the column.
     Zoomed(u16),
 }
 
-/// An image's size in pixels, and what it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageSize {
     pub pixels: (u32, u32),
@@ -967,7 +891,6 @@ impl From<(u32, u32)> for ImageSize {
     }
 }
 
-/// Sizes of images, when known.
 pub type ImageSizes<'a> = &'a dyn Fn(&str) -> Option<ImageSize>;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -994,18 +917,13 @@ struct Ctx<'a> {
     image_sizes: ImageSizes<'a>,
     colors: MarkdownColors,
     link_urls: LinkUrls,
-    /// A terminal cell's size in pixels.
     cell: (u16, u16),
     family: Option<&'a str>,
-    /// Tallest an inline figure or equation gets, in rows.
     max_image_rows: u16,
     quote_depth: usize,
-    /// The reader font's size on the grid, measured on first use. `None`
-    /// inside means the font is proportional and the terminal draws the grid.
     grid_size: Option<Option<f32>>,
 }
 
-/// A unit that can wrap as text or as one indivisible equation.
 enum Cell<'a> {
     Text(char, Style, Option<usize>),
     Math(InlineMath<'a>),
@@ -1059,7 +977,6 @@ impl Ctx<'_> {
         self.laid.rows.push(Row::default());
     }
 
-    /// Adds readable text to the page text; returns where it starts.
     fn record(&mut self, text: &str) -> usize {
         let start = self.laid.text.len();
         self.laid.text.reserve(text.chars().count() + 1);
@@ -1068,8 +985,6 @@ impl Ctx<'_> {
         start
     }
 
-    /// Characters of inline runs, recorded in the page text.
-    /// Same as `record` on the runs' joined text, without joining it.
     fn cells<'a>(&mut self, runs: &'a [Run]) -> Vec<Cell<'a>> {
         let bytes: usize = runs.iter().map(|r| r.text.len()).sum();
         let mut cells = Vec::with_capacity(bytes);
@@ -1083,7 +998,6 @@ impl Ctx<'_> {
             {
                 style = style.fg(color);
             }
-            // Keep saved reading positions, highlights and ink at the same offsets.
             self.laid.text.extend(run.text.chars());
             let end = self.laid.text.len();
             if let Some(href) = &run.math
@@ -1110,7 +1024,6 @@ impl Ctx<'_> {
             if let Some(link) = &run.link
                 && start < end
             {
-                // A link split across styles (`[**a** b](x)`) is one span.
                 match self.laid.links.last_mut() {
                     Some((span, last)) if span.end == start && last == link => span.end = end,
                     _ => self.laid.links.push((start..end, link.clone())),
@@ -1121,8 +1034,6 @@ impl Ctx<'_> {
         cells
     }
 
-    // Equations have a fixed em size relative to terminal text. Adjust for
-    // cells' aspect ratio and round up so tall glyphs have room on their line.
     fn math_cells(&self, width: u16, size: ImageSize) -> (u16, u16) {
         let (w, h) = size.pixels;
         let natural = w.div_ceil(PIXELS_PER_COLUMN).clamp(1, u16::MAX as u32) as u16;
@@ -1134,7 +1045,6 @@ impl Ctx<'_> {
         (cols, rows)
     }
 
-    /// Lays out `runs` in rows `width` wide from column `x`.
     fn flow_runs(&mut self, runs: &[Run], x: u16, width: u16, align: Align, wrap: Wrap) {
         if let [run] = runs
             && self.family.is_none()
@@ -1171,7 +1081,6 @@ impl Ctx<'_> {
         self.flow(&cells, x, width, align, wrap, !has_math);
     }
 
-    /// Lays out cells in rows `width` wide from column `x`.
     fn flow(
         &mut self,
         cells: &[Cell<'_>],
@@ -1236,9 +1145,6 @@ impl Ctx<'_> {
         }
     }
 
-    /// How a quote restyles its text. `quote` restyles the rows' segments once
-    /// its children are laid out, which is too late for text already shaped
-    /// in the reader font.
     fn quoted(&self, mut style: Style) -> Style {
         if self.quote_depth != 0 {
             if self.colors.link.is_none_or(|color| style.fg != Some(color)) {
@@ -1249,10 +1155,6 @@ impl Ctx<'_> {
         style
     }
 
-    /// Sets rows `from..` in the reader font with each character in its own
-    /// cell, so code and tables keep their columns. A proportional font,
-    /// spread one letter to a cell, reads as letter-spaced, so those rows
-    /// stay in the terminal font.
     fn grid_rows(&mut self, from: usize) {
         let Some(family) = self.family else { return };
         let Some(size) = *self
@@ -1295,7 +1197,6 @@ impl Ctx<'_> {
         }
     }
 
-    /// Places math beside the line's text, centered within its row budget.
     fn line(&mut self, cells: &[Cell<'_>], x: u16, width: u16, height: u16) -> Vec<Seg> {
         let mut col = x;
         let mut start = 0;
@@ -1351,18 +1252,12 @@ impl Ctx<'_> {
     fn heading(&mut self, depth: u8, runs: &[Run], x: u16, width: u16, align: Align) {
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         let accent = Style::default().fg(self.colors.headings[usize::from(depth.min(3) - 1)]);
-        // Numbered as they are drawn, here and nowhere else.
         self.laid.headings.push(Heading {
             index: self.laid.headings.len(),
             level: depth,
             title: text.replace(IMAGE_MARK, "").trim().to_owned(),
             row: self.laid.rows.len(),
         });
-        // The terminal has one font size, so rank comes from size where it fits
-        // (large letters for a short title), then weight and space. Links
-        // stay in regular text so their underline and label are readable.
-        // Custom reader fonts draw headings with the same proportional layout at
-        // every width, so their source offsets never shift across this threshold.
         let was_big = self.family.is_none()
             && depth == 1
             && !runs
@@ -1393,8 +1288,6 @@ impl Ctx<'_> {
                 });
             }
         } else if was_big {
-            // Draw the title in regular letters while preserving its
-            // historical omission from selectable text.
             let cells: Vec<_> = runs
                 .iter()
                 .flat_map(|run| {
@@ -1410,7 +1303,6 @@ impl Ctx<'_> {
                 .iter()
                 .map(|r| Run {
                     style: style.patch(r.style),
-                    // Preserve the old offsets of image markers as spaces.
                     text: r.text.replace(IMAGE_MARK, " "),
                     ..r.clone()
                 })
@@ -1471,7 +1363,6 @@ impl Ctx<'_> {
         }
     }
 
-    /// A centered block: each line a heading or a line of text.
     fn centered(&mut self, content: &str, x: u16, width: u16) {
         for line in content.lines() {
             if let Some(m) = HEADING.captures(line) {
@@ -1521,8 +1412,6 @@ impl Ctx<'_> {
         }
     }
 
-    /// Whole files get line numbers, fenced blocks a rule. Wrap the recorded
-    /// text directly: a single line of minified code can be several megabytes.
     fn code(&mut self, code: &str, lang: Option<&str>, first: Option<usize>, x: u16, width: u16) {
         let numbers = first.and_then(|first| {
             let last = first.checked_add(memchr::memchr_iter(b'\n', code.as_bytes()).count())?;
@@ -1590,8 +1479,6 @@ impl Ctx<'_> {
 
     fn record_markdown_block(&mut self, index: usize, start: usize, byte: usize) {
         let blocks = &mut self.laid.markdown_blocks;
-        // An item may start directly with a nested item. The innermost
-        // position describes the text at that offset more precisely.
         if self.laid.text.len() > start
             && blocks.get(index).is_none_or(|&(first, _)| first > start)
             && blocks[..index]
@@ -1623,7 +1510,6 @@ impl Ctx<'_> {
         }
     }
 
-    /// Blocks hung beside a dim marker `marker_width` wide, as a list item or footnote.
     fn hanging(
         &mut self,
         marker: &str,
@@ -1652,8 +1538,6 @@ impl Ctx<'_> {
         self.laid.rows[first].segs.insert(0, marker);
     }
 
-    /// A quote is muted and italic beside a dim bar. An alert keeps its text
-    /// plain under its kind, beside a bar in the text color.
     fn quote(&mut self, kind: Option<BlockQuoteKind>, blocks: &[Node], x: u16, width: u16) {
         let first = self.laid.rows.len();
         if let Some(kind) = kind {
@@ -1681,7 +1565,6 @@ impl Ctx<'_> {
         if kind.is_none() {
             for row in &mut self.laid.rows[body..] {
                 for seg in &mut row.segs {
-                    // Colored link labels stay colored; everything else is muted.
                     if self
                         .colors
                         .link
@@ -1729,7 +1612,6 @@ impl Ctx<'_> {
             })
             .collect();
         let rows = std::iter::once(head.as_slice()).chain(body.iter().map(Vec::as_slice));
-        // Cell characters, recorded in the page text row by row.
         let cells: Vec<Vec<Vec<Cell<'_>>>> = rows
             .map(|row| {
                 (0..columns)
@@ -1769,8 +1651,6 @@ impl Ctx<'_> {
             }
         };
         let first_row = self.laid.rows.len();
-        // Math in a cell is an image beside the text; such tables stay in the
-        // terminal font.
         let gridded = cells
             .iter()
             .flatten()
@@ -1878,7 +1758,6 @@ impl Ctx<'_> {
             Node::Centered(content) => {
                 let lines: Vec<&str> = content.lines().collect();
                 match lines.as_slice() {
-                    // A lone heading keeps a heading's spacing.
                     [only] if HEADING.is_match(only) => {
                         let m = HEADING.captures(only).expect("matched");
                         self.heading(
@@ -1920,7 +1799,6 @@ impl Ctx<'_> {
         }
     }
 
-    /// Blocks inside a list item or quote, a blank row apart when `spaced`.
     fn children(&mut self, blocks: &[Node], x: u16, width: u16, spaced: bool) {
         for (i, node) in blocks.iter().enumerate() {
             if i > 0 && spaced {
@@ -1931,7 +1809,6 @@ impl Ctx<'_> {
     }
 }
 
-/// Whether a top-level block has a blank row above as well as below.
 fn spaced_above(node: &Node) -> bool {
     match node {
         Node::Heading(..) | Node::Figures(_) => true,
@@ -1944,7 +1821,6 @@ fn spaced_above(node: &Node) -> bool {
 }
 
 fn char_width(c: char) -> u16 {
-    // Printable ASCII, nearly every character laid out, is one column.
     if matches!(c, ' '..='~') {
         1
     } else if c == '\n' {
@@ -1979,12 +1855,6 @@ fn line_width(cells: &[Cell<'_>]) -> u16 {
         .unwrap_or(0)
 }
 
-/// Breaks cells into lines at most `width` wide: at spaces for `Word`
-/// (breaking a word only when it alone is too wide), anywhere for `Char`.
-/// Newlines always break. Spaces at a break are dropped.
-///
-/// Each line is a run of consecutive cells (a break only ever drops the
-/// spaces at its own edge), so lines borrow from `cells` rather than copy them.
 fn wrap_cells<'a, 'b>(cells: &'b [Cell<'a>], width: u16, wrap: Wrap) -> Vec<&'b [Cell<'a>]> {
     wrap_ranges(cells, width, wrap)
         .into_iter()
@@ -1997,7 +1867,6 @@ fn wrap_ranges(cells: &[impl Wrappable], width: u16, wrap: Wrap) -> Vec<Range<us
     let mut lines = Vec::new();
     let mut base = 0;
     for hard in cells.split(|c| c.is('\n')) {
-        // The line in progress is `hard[start..end]`, `used` columns wide.
         let mut start = 0;
         let mut end = 0;
         let mut used: u16 = 0;
@@ -2015,7 +1884,6 @@ fn wrap_ranges(cells: &[impl Wrappable], width: u16, wrap: Wrap) -> Vec<Range<us
                 }
             }
             Wrap::Word => {
-                // Each word with the spaces before it.
                 let mut i = 0;
                 while i < hard.len() {
                     let space_start = i;
@@ -2041,7 +1909,6 @@ fn wrap_ranges(cells: &[impl Wrappable], width: u16, wrap: Wrap) -> Vec<Range<us
                         end = word_start;
                         used += space_w;
                     } else {
-                        // Spaces opening a line are dropped.
                         start = word_start;
                         end = word_start;
                     }
@@ -2070,10 +1937,6 @@ fn wrap_ranges(cells: &[impl Wrappable], width: u16, wrap: Wrap) -> Vec<Range<us
     lines
 }
 
-/// Groups a line's cells into same-styled segments starting at column `x`.
-/// A segment runs while the style holds and the page-text offsets stay
-/// consecutive (or absent).
-/// Adds `bytes` to the last span when the style matches, or starts a new one.
 fn push_span(spans: &mut Vec<crate::readertext::Span>, bytes: Range<usize>, style: Style) {
     match spans.last_mut() {
         Some(span) if span.style == style => span.bytes.end = bytes.end,
@@ -2126,8 +1989,6 @@ fn segs(line: &[Cell<'_>], x: u16) -> Vec<Seg> {
     out
 }
 
-/// Lays a page out `width` columns wide with the active heading color.
-/// Each block has a blank row below it; headings and figures have one above too.
 pub fn layout_with_heading_color(
     markdown: &str,
     width: u16,
@@ -2145,7 +2006,6 @@ pub fn layout_with_heading_color(
     )
 }
 
-/// Lays out a page with the reader's Markdown colors and link URL visibility.
 pub fn layout_with_colors(
     markdown: &str,
     width: u16,
@@ -2166,7 +2026,6 @@ pub fn layout_with_colors(
     )
 }
 
-/// Lays out a reader page. `max_image_rows` caps how tall an inline figure or equation gets.
 #[allow(clippy::too_many_arguments)]
 pub fn layout_reader(
     markdown: &str,
@@ -2254,7 +2113,6 @@ mod tests {
         assert_eq!(badges[2].top, badges[0].top + badges[0].rows as usize);
     }
 
-    /// The page as plain rows of text, trailing spaces trimmed.
     fn draw(markdown: &str, width: u16) -> Vec<String> {
         let laid = layout(markdown, width, (8, 16), &no_images);
         laid.rows
@@ -2282,7 +2140,6 @@ mod tests {
         let three = text.find("three").unwrap();
         assert_eq!(layout(text, 9, (8, 16), &no_images).locate(three), (1, 0));
         assert_eq!(layout(text, 40, (8, 16), &no_images).locate(three), (0, 8));
-        // Past the last character: just after it.
         assert_eq!(layout(text, 40, (8, 16), &no_images).locate(999), (0, 18));
         assert_eq!(layout("", 40, (8, 16), &no_images).locate(5), (0, 0));
     }
@@ -2785,7 +2642,6 @@ mod tests {
             kind: ImageKind::Page,
         };
         let cap = crate::config::DEFAULT_MAX_IMAGE_ROWS;
-        // A portrait page is as tall as its width makes it, past a figure's cap.
         let (cols, rows) = image_cells(
             76,
             page((PAGE_PIXELS, PAGE_PIXELS * 1294 / 1000)),
@@ -2794,17 +2650,14 @@ mod tests {
         );
         assert_eq!(cols, 76);
         assert!(rows > cap, "{rows}");
-        // Widening the column zooms it.
         assert_eq!(
             image_cells(152, page((PAGE_PIXELS, PAGE_PIXELS)), (8, 16), cap).0,
             152
         );
-        // Half a page wide takes half the column.
         assert_eq!(
             image_cells(76, page((PAGE_PIXELS / 2, 100)), (8, 16), cap).0,
             38
         );
-        // A figure keeps its cap.
         let figure = ImageSize::from((PAGE_PIXELS, PAGE_PIXELS * 2));
         assert_eq!(image_cells(76, figure, (8, 16), cap).1, cap);
     }
@@ -2873,7 +2726,6 @@ mod tests {
             wrapped("  one  two three", 8, Wrap::Word),
             vec!["one  two", "three"]
         );
-        // Spaces that end a line still fit on it; ones that don't open an empty line.
         assert_eq!(wrapped("one ", 4, Wrap::Word), vec!["one "]);
         assert_eq!(wrapped("one  ", 4, Wrap::Word), vec!["one", ""]);
         assert_eq!(wrapped("a\n\nb", 9, Wrap::Word), vec!["a", "", "b"]);
@@ -2885,7 +2737,6 @@ mod tests {
             wrapped("to abcdefghij ok", 4, Wrap::Word),
             vec!["to", "abcd", "efgh", "ij", "ok"]
         );
-        // Wide characters take two columns.
         assert_eq!(wrapped("漢字 漢字", 5, Wrap::Word), vec!["漢字", "漢字"]);
         assert_eq!(wrapped("漢字漢", 5, Wrap::Word), vec!["漢字", "漢"]);
     }
@@ -2997,7 +2848,6 @@ mod tests {
     #[test]
     fn a_title_the_big_letters_cant_spell_is_drawn_as_text() {
         let rows = draw("# 示範 Demo\n\nAfter", 40);
-        // The test grid pads each wide character with a blank cell.
         assert!(
             rows.iter()
                 .any(|row| row.contains('示') && row.contains("Demo")),
@@ -3023,12 +2873,10 @@ mod tests {
 
     #[test]
     fn a_heading_is_recorded_at_the_row_it_starts_on() {
-        // A short title is drawn as big letters, which the page text leaves out.
         let laid = layout("# Hi\n\nAfter", 40, (8, 16), &no_images);
         let hi = laid.heading(0).expect("the heading is numbered");
         assert_eq!((hi.level, hi.title.as_str(), hi.row), (1, "Hi", 1));
         assert_eq!(draw("# Hi\n\nAfter", 40)[hi.row], "█ █ █");
-        // A long one is an ordinary row of text.
         let laid = layout(
             "## A long enough title to wrap\n\nAfter",
             40,
@@ -3132,7 +2980,6 @@ mod tests {
                 "row {row} uses the reader font"
             );
         }
-        // The code's rule stays out of the text but is drawn with it.
         let first = &font.font_rows[&0];
         assert_eq!(first.left, 0.0);
         assert!(first.clusters.first().is_some_and(|c| c.source.is_none()));

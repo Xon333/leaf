@@ -1,12 +1,7 @@
-//! The colors highlights and drawings come in.
-
 use ratatui::style::Color;
 
 use crate::mono::Rgb;
 
-/// A marker color, picked with the number keys. Highlights use a light
-/// shade that dark ink reads on in light and dark themes; drawings use a
-/// deeper one that shows on either background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Hue {
     #[default]
@@ -29,7 +24,6 @@ impl Hue {
     ];
 
     #[cfg(test)]
-    /// The hue a number key picks: `1` is yellow, `6` red.
     pub fn of_key(c: char) -> Option<Hue> {
         let n = c.to_digit(10)? as usize;
         Hue::ALL.get(n.checked_sub(1)?).copied()
@@ -50,7 +44,6 @@ impl Hue {
         Hue::ALL.into_iter().find(|h| h.name() == name)
     }
 
-    /// Behind highlighted text.
     pub fn marker(self) -> Color {
         let [r, g, b] = match self {
             Hue::Yellow => [250, 214, 64],
@@ -63,7 +56,6 @@ impl Hue {
         Color::Rgb(r, g, b)
     }
 
-    /// The pen's ink.
     pub fn ink(self) -> Rgb {
         match self {
             Hue::Yellow => [235, 180, 0],

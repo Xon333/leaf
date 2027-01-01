@@ -1,8 +1,3 @@
-//! The skills leaf ships for coding agents: what leaf is and how to drive it,
-//! and how to hand plans and changes to the person for review. Installed
-//! copies carry a stamp of what was written, so leaf keeps its own copies
-//! current and never touches one the person edited.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -45,11 +40,9 @@ pub const SKILLS: [Skill; 7] = [
     },
 ];
 
-/// The front matter key that stamps a file as written by leaf.
 const STAMP: &str = "  leaf-skill: ";
 
 impl Skill {
-    /// The skill as shipped, without leaf's stamp: what `leaf agent skill` prints.
     pub fn text(self) -> &'static str {
         self.text
     }
@@ -58,13 +51,11 @@ impl Skill {
         fnv1a(self.text)
     }
 
-    /// The file as installed: the skill with leaf's stamp in its front matter.
     fn rendered(self) -> String {
         stamped(self.text, self.version())
     }
 }
 
-/// `text` with a stamp of `version` added to its front matter.
 fn stamped(text: &str, version: u64) -> String {
     let stamp = format!("metadata:\n{STAMP}\"{version:016x}\"\n");
     match text
@@ -79,7 +70,6 @@ fn stamped(text: &str, version: u64) -> String {
     }
 }
 
-/// `text` without leaf's stamp, and the version the stamp names.
 fn unstamped(text: &str) -> Option<(String, u64)> {
     let start = text.find("metadata:\n")?;
     let stamp_at = start + "metadata:\n".len();
@@ -90,17 +80,13 @@ fn unstamped(text: &str) -> Option<(String, u64)> {
     Some((body, version))
 }
 
-/// What's at a skill's path now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Found {
     Missing,
-    /// Written by leaf and unchanged since; `current` when it's this version.
     Ours {
         current: bool,
     },
-    /// Written by leaf, then edited by hand: left alone.
     Edited,
-    /// Not written by leaf: left alone.
     Foreign,
 }
 
@@ -111,9 +97,6 @@ fn path_of(dir: &Path, skill: Skill) -> PathBuf {
 pub fn found(dir: &Path, skill: Skill) -> Found {
     let text = match fs::read_to_string(path_of(dir, skill)) {
         Ok(text) => text,
-        // Only a file that isn't there counts as leaf's to write. One that
-        // can't be read (bad UTF-8, permissions) is treated as not leaf's,
-        // so installing leaves it alone.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Missing,
         Err(_) => return Found::Foreign,
     };
@@ -126,7 +109,6 @@ pub fn found(dir: &Path, skill: Skill) -> Found {
     }
 }
 
-/// What installing one skill in one folder did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub path: PathBuf,
@@ -138,12 +120,10 @@ pub enum Change {
     Written,
     Updated,
     AlreadyCurrent,
-    /// Edited by hand or not leaf's: left as it was.
     Kept,
 }
 
 impl Change {
-    /// The word `leaf agent setup` lists it under.
     pub fn label(self) -> &'static str {
         match self {
             Change::Written => "add",
@@ -153,13 +133,11 @@ impl Change {
         }
     }
 
-    /// Whether installing writes the file.
     pub fn writes(self) -> bool {
         matches!(self, Change::Written | Change::Updated)
     }
 }
 
-/// One skill as installing would leave it, for showing before anything is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Planned {
     pub skill: Skill,
@@ -174,8 +152,6 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// What installing every skill into each folder would do, without writing
-/// anything: what `leaf agent setup` shows before it asks.
 pub fn plan(dirs: &[PathBuf]) -> Vec<Planned> {
     let mut planned = Vec::new();
     for dir in dirs {
@@ -196,7 +172,6 @@ pub fn plan(dirs: &[PathBuf]) -> Vec<Planned> {
     planned
 }
 
-/// Installs every skill into each folder of skills.
 pub fn install(dirs: &[PathBuf]) -> Vec<Report> {
     plan(dirs)
         .into_iter()
@@ -215,8 +190,6 @@ pub fn install(dirs: &[PathBuf]) -> Vec<Report> {
         .collect()
 }
 
-/// Brings leaf's own installed skills up to this version. Quiet: a copy that
-/// can't be updated keeps working as it was.
 pub fn refresh() {
     for dir in all_dirs().into_iter().filter(|dir| dir.is_dir()) {
         for skill in SKILLS {
@@ -233,14 +206,10 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Where agents look for skills: Claude Code's folder, and the shared one
-/// Codex, OpenCode, Pi and others read.
 pub fn default_dirs(home: &Path) -> Vec<PathBuf> {
     vec![home.join(".claude/skills"), home.join(".agents/skills")]
 }
 
-/// Every folder a leaf skill may already live in, including the separate
-/// ones Cursor and Antigravity read. Upgrades refresh these too.
 fn all_dirs() -> Vec<PathBuf> {
     let home = home();
     let mut dirs = default_dirs(&home);
@@ -328,7 +297,6 @@ mod tests {
                 .iter()
                 .all(|r| r.result == Ok(Change::AlreadyCurrent))
         );
-        // An older version of leaf's own file is brought up to date.
         let plan_path = path_of(&dir, SKILLS[1]);
         let old = stamped(
             "---\nname: leaf-plan\n---\nold\n",
@@ -337,7 +305,6 @@ mod tests {
         fs::write(&plan_path, old).unwrap_or_default();
         assert_eq!(found(&dir, SKILLS[1]), Found::Ours { current: false });
         assert_eq!(install(&dirs)[1].result, Ok(Change::Updated));
-        // A hand edit is kept.
         let edited = SKILLS[1].rendered().replace("End your turn", "Stop");
         fs::write(&plan_path, &edited).unwrap_or_default();
         assert_eq!(found(&dir, SKILLS[1]), Found::Edited);

@@ -1,6 +1,3 @@
-//! Manuals and topics for `leaf docs`. Indexes point to a publisher's page.
-//! The reader downloads that page, not a search result or a copy of the text.
-
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 

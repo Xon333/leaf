@@ -1,10 +1,3 @@
-//! Runs leaf in the Rex pane the command palette was called from, rather
-//! than in a new one. leaf opens in a layer laid exactly over that pane, so
-//! nothing is typed into its shell: quitting leaf closes the layer and the
-//! shell is as it was, with no command left on screen or in its history. A
-//! leaf document already there is closed first. A pane busy with anything
-//! else (an editor, an agent) keeps it, and leaf opens in a split beside it.
-
 use serde_json::{Value, json};
 
 use crate::agent;
@@ -12,19 +5,15 @@ use crate::agent;
 const SHELLS: [&str; 10] = [
     "fish", "zsh", "bash", "sh", "dash", "ksh", "nu", "elvish", "xonsh", "pwsh",
 ];
-/// Shells only Windows has.
 #[cfg(windows)]
 const WINDOWS_SHELLS: [&str; 2] = ["powershell", "cmd"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placed {
-    /// Over the pane, which is back as it was when leaf quits.
     InPane,
-    /// The pane was busy, so leaf opened in a split beside it.
     Beside,
 }
 
-/// What's in front in a pane, as Rex sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Front {
     Shell,
@@ -38,7 +27,6 @@ fn front_of(process: &Value) -> Front {
         .as_str()
         .unwrap_or_default()
         .trim_start_matches('-');
-    // Rex on Windows names a process by its file, such as `pwsh.exe`.
     #[cfg(windows)]
     let name = name
         .strip_suffix(".exe")
@@ -56,7 +44,6 @@ fn front_of(process: &Value) -> Front {
     }
 }
 
-/// Where `block` sits: its window, and its rect as fractions of that window.
 pub(crate) fn locate(session: &Value, block: &str) -> Option<(String, [f64; 4])> {
     fn find(node: &Value, block: &str) -> Option<[f64; 4]> {
         if !node.is_object() {
@@ -85,7 +72,6 @@ fn rex_json(args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("rex {} printed no JSON: {e}", args.join(" ")))
 }
 
-/// Runs this leaf with `args` over `block`, or beside it when it's busy.
 pub fn run_in(block: &str, args: &[String], label: &str) -> Result<Placed, String> {
     let session = agent::rex_session_id()
         .ok_or_else(|| "REX_SESSION and REX_BLOCK are unset; this needs a Rex pane".to_owned())?;
@@ -102,7 +88,6 @@ pub fn run_in(block: &str, args: &[String], label: &str) -> Result<Placed, Strin
     match (front, layout) {
         (Front::Shell | Front::Leaf, Some((window, rect))) => {
             if front_of(&process) == Front::Leaf {
-                // The document there gives way to the new one.
                 agent::rex_write(block, &format!("{}quit\r", "\x1b[24~"))?;
             }
             let mut options = json!({ "command": command });

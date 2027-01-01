@@ -1,6 +1,3 @@
-//! The table, view and result types shared by the database viewer. SQLite
-//! reads a fresh snapshot on each load so it can follow external commits.
-
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
@@ -190,7 +187,6 @@ pub fn load(path: &Path, mut view: View) -> Result<Snapshot, Failed> {
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
     db.set_limit(Limit::SQLITE_LIMIT_SQL_LENGTH, SQL_BYTES as i32)?;
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)?;
-    // Keep the table list and displayed rows on the same version of the file.
     let snapshot = db.unchecked_transaction()?;
     let start = Instant::now();
     db.progress_handler(2_000, Some(move || start.elapsed() >= TIMEOUT))?;
@@ -299,7 +295,6 @@ fn query(
         .into_iter()
         .map(str::to_owned)
         .collect();
-    // Bound the text retained even for unusually wide projections.
     let cell_bytes = cell_budget(columns);
     let mut records = statement.query(parameters).map_err(|error| {
         if matches!(error, rusqlite::Error::InvalidParameterCount(..)) {

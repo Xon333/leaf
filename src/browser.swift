@@ -1,21 +1,6 @@
-// Leaf's WebKit pane: a borderless window kept exactly over one Rex block.
-//
-// Rex draws its blocks itself and has no way to host a native view, so this
-// helper owns a window and follows the block: the session layout (fractions of
-// the window) comes from `rex api call session.view`, refreshed whenever the
-// session emits an event; the Rex window's frame comes from the window server
-// every frame; the space Rex's own chrome takes (sidebar, toolbar, gaps,
-// headers) comes from Rex's preferences. The page floats while Rex or a Leaf
-// helper is frontmost; otherwise it sits just above Rex at the normal level.
-//
-// Environment: REX_SESSION (the session ID, which leaf browser resolves when
-// Rex sets only REX_BLOCK), REX_BLOCK (set by Rex in the pane), LEAF_REX (the
-// rex program), LEAF_BROWSER_URL (optional first page).
-
 import AppKit
 import WebKit
 
-// MARK: - Rex
 
 enum Rex {
     static let program = ProcessInfo.processInfo.environment["LEAF_REX"] ?? "rex"
@@ -52,17 +37,14 @@ enum Rex {
 }
 
 extension Chrome {
-    /// Capture the sides grabbed at mouse-down, not the ones under the pointer later in the drag.
     func resizeGrip(at point: CGPoint, placement: Placement, in window: CGRect) -> ResizeGrip? {
         guard placement.floating, let layer = placement.layerBounds, let id = placement.layerID else { return nil }
         let frame = floatingFrame(layer, in: window)
         guard frame.contains(point), !frame.insetBy(dx: 8, dy: 8).contains(point) else { return nil }
         let horizontal = point.x < frame.minX + 8 ? -1 : (point.x >= frame.maxX - 8 ? 1 : 0)
         let vertical = point.y < frame.minY + 8 ? -1 : (point.y >= frame.maxY - 8 ? 1 : 0)
-        // The leaf gets its share of the layer, less its split gaps, border and header.
         let g = placement.gapOffset.size, r = placement.rect
         guard r.width > 0, r.height > 0 else { return nil }
-        // body() rounds each edge separately; allow one point in the leaf before scaling to its layer.
         let rounding: CGFloat = 1
         let minimum = CGSize(width: max(96, (Self.minimumBody.width + rounding + 2 - g.width * gap) * layer.width / r.width),
                              height: max(104, (Self.minimumBody.height + rounding + max(header, 1) + 1 - g.height * gap) * layer.height / r.height))
@@ -71,18 +53,12 @@ extension Chrome {
     }
 }
 
-/// A drag of a floating pane by its header. Rex reports the layer's new place
-/// only once the drag ends, so the browser follows the pointer until then.
 struct FloatDrag {
-    /// `Placement.rect` when the drag began; a different rect means Rex has landed it.
     let rect: CGRect
-    /// The browser's window frame and the pointer when the drag began, in AppKit screen points.
     let frame: NSRect
     let mouse: NSPoint
     var released: Date?
 
-    /// Starts a drag when `mouse` is on the header above `frame`, clear of the
-    /// outer edge where Rex resizes the float.
     static func start(at mouse: NSPoint, frame: NSRect, header: CGFloat, rect: CGRect) -> FloatDrag? {
         let edge: CGFloat = 7
         guard header > edge else { return nil }
@@ -114,18 +90,13 @@ struct ResizeGrip {
     }
 }
 
-// MARK: - Rex key bindings
 
-/// A key chord as Rex writes it, such as "shift+cmd+p".
 struct Chord: Hashable {
     let modifiers: NSEvent.ModifierFlags.RawValue
     let key: String
 
     static let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
 
-    /// Whether `event` types text: no ⌘ or ⌃, and either no ⌥ or a ⌥ that
-    /// makes a character (€ or @ on many layouts). ⌥ with a key that makes
-    /// only whitespace, such as ⌥space, stays a shortcut.
     static func types(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags
         if !flags.isDisjoint(with: [.command, .control]) { return false }
@@ -177,12 +148,8 @@ struct Binding {
     let args: Any?
 }
 
-// MARK: - Views
 
-/// A borderless symbol button that shows a soft fill under the pointer.
 final class ToolButton: NSButton {
-    /// Set by tracking areas on screen, and by `Surface` for a browser the
-    /// terminal draws, where the pointer never reaches the window server.
     var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
 
     init(symbol: String, label: String, target: AnyObject?, action: Selector) {
@@ -229,7 +196,6 @@ final class ToolButton: NSButton {
     }
 }
 
-/// The address pill: a lock or globe, then the field.
 final class AddressField: NSTextField {
     var onFocus: (() -> Void)?
 
@@ -249,15 +215,9 @@ final class Bar: NSView {
 }
 
 final class PaneWindow: NSWindow {
-    // A terminal-drawn window can't really become key (the app is never
-    // active), and AppKit would spend each press trying.
     override var canBecomeKey: Bool { !drawnByTerminal }
     override var canBecomeMain: Bool { !drawnByTerminal }
     var handleEdgeEvent: ((NSEvent) -> Bool)?
-    /// Drawn by the terminal (src/browser/surface.swift): the window is
-    /// never really key, since the app is never active, yet the person is
-    /// typing into it. Saying it's key draws the caret, the selection and
-    /// the page's focus as they'd look.
     var drawnByTerminal = false
     override var isKeyWindow: Bool { drawnByTerminal || super.isKeyWindow }
     override var isMainWindow: Bool { drawnByTerminal || super.isMainWindow }
@@ -267,31 +227,23 @@ final class PaneWindow: NSWindow {
     }
 
     func forwardPress(_ down: NSEvent, followedBy event: NSEvent) {
-        // A control may enter a tracking loop in mouseDown; queue its drag/up first.
         NSApp.postEvent(event, atStart: true)
         super.sendEvent(down)
     }
 }
 
-// MARK: - Asking the agent
 
-/// An element picked with React Grab: a short name and the context it copied.
 struct Pick {
     let label: String
     let element: String
 }
 
-/// Where a question to the agent stands. A failed send goes back to
-/// composing, with the reason shown, so Enter tries again.
 enum Asking: Equatable {
     case composing
     case sending
     case sent(agent: String)
 }
 
-/// The card at the bottom of the page: the picked elements, the question and
-/// what became of it. The question is typed here, not in the page, so a page
-/// can't send anything to the agent by itself: only Enter in this field does.
 final class Composer: NSView {
     let chips = NSStackView()
     let field = NSTextField()
@@ -341,7 +293,6 @@ final class Composer: NSView {
         }
     }
 
-    /// The height the card needs at `width`.
     var preferredHeight: CGFloat { 10 + 24 + 8 + 26 + (note.stringValue.isEmpty ? 0 : 18) + 10 }
 
     override func layout() {
@@ -354,14 +305,9 @@ final class Composer: NSView {
     }
 }
 
-// MARK: - Browser
 
-/// Where the browser is shown.
 enum Host {
-    /// A window kept over a Rex block, which `start` follows.
     case rex(session: String, block: String)
-    /// Off screen, drawn into the terminal by `Surface`, which carries what
-    /// would go to leaf's stdout.
     case terminal(LeafOutput)
 }
 
@@ -372,7 +318,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     let root = NSView()
     let bar = Bar()
     let web: WKWebView
-    /// Set by the terminal surface to present WebKit's proposed menu in the pane.
     var onContextMenu: ((NSMenu) -> Void)?
     let back: ToolButton
     let forward: ToolButton
@@ -384,21 +329,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     let findBar = Bar()
     let findField = NSSearchField()
     var findShown = false
-    /// Hide the address bar until the pointer is at the top of the page.
-    /// Saved by `leaf browser bar`, read from `LEAF_BROWSER_BAR`.
     var minimalBar = false
-    /// The bar is on screen. When minimal, this follows the pointer.
     var addressBarShown = true
-    /// When the pointer left the top, hide the bar after this moment.
     var barHideAt: Date?
-    /// Last text read from the bar setting, so an unchanged file does no work.
     var barModeStamp = ""
-    /// Where the terminal last put the pointer, in the window's points, or
-    /// nil once it left. The Mac's own pointer is never over a window the
-    /// terminal draws, so `Surface` sets this from the mouse leaf sends.
     var terminalPointer: NSPoint?
 
-    // Layout tracking
     var chrome = Chrome.current()
     var view: [String: Any]?
     var placement: Placement?
@@ -413,7 +349,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     var lastFrame = NSRect.zero
     var resizeStart: (grip: ResizeGrip, mouse: CGPoint, down: NSEvent)?
     var resizingLayer: String?
-    // At most one completed size per layer, followed by the current drag's latest preview.
     var pendingResizes: [(id: String, bounds: CGRect, isFinal: Bool)] = []
     var resizeInFlight: String?
     var settleUntil = Date.distantPast
@@ -423,16 +358,11 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     var events: Process?
     let parent = getppid()
 
-    // Focus and keys
     var wasFocusedInRex = false
     var appClient: String?
     var bindings: [Binding] = []
-    /// True while the last `rex keymap` failed: the bindings are what an
-    /// earlier load found (or none), and keys try loading again.
     var keymapFailed = false
-    /// The start of a multi-key binding, and whether it was typed in a field.
     var pendingPrefix: (keys: [Chord], inField: Bool)?
-    /// Whether a text field on the page has focus, as `Browser.focusScript` reports it.
     var pageEditing = false
     var forwardedAt = Date.distantPast
     var clickMonitor: Any?
@@ -441,27 +371,21 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     var lastExternalClick: (point: NSPoint, time: TimeInterval)?
     var focusRequestedByActivation: TimeInterval?
     var reclaimAfterRefresh: TimeInterval?
-    /// Focus asked for before the window was first placed.
     var focusWhenShown = false
     var ticks = 0
-    /// Rex's palette or another of its windows is over the pane.
     var coveredByRex = false
 
-    // Page
     var failedURL: URL?
     var errorNavigation: WKNavigation?
-    /// The start page is showing; it has no address of its own.
     var onHome = false
     var homeNavigation: WKNavigation?
     var homeLoaded = false
-    /// Local web servers found for the start page, as JSON for its script.
     var homeServers: String?
     var titleSent = ""
     var lastPaneAddress = ""
     var observers: [NSKeyValueObservation] = []
     var downloads: [WKDownload: URL] = [:]
 
-    // Pointing at the page and asking the agent
     let point: ToolButton
     let close: ToolButton
     let composer = Composer()
@@ -470,21 +394,14 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     var asking = Asking.composing
     var composerShown = false
     var pointing = false
-    /// The last mouse or key event delivered to this window.
     var lastInputAt = Date.distantPast
-    /// The agent a question would go to. leaf passes the picked one at launch;
-    /// `askWhichAgent` refreshes it, since the pick or the open panes change.
     var agentName: String = {
         let name = ProcessInfo.processInfo.environment["LEAF_AGENT"] ?? ""
         return name.isEmpty ? "your agent" : name
     }()
 
     static let barHeight: CGFloat = 40
-    /// `leaf design`: the page is leaf's design canvas, drawn edge to edge
-    /// with no address bar, find bar or pointing. It talks to leaf through
-    /// the `leafDesign` message handler and `window.__leafDesignReceive`.
     static let design = ProcessInfo.processInfo.environment["LEAF_DESIGN"] == "1"
-    /// How close to the top, in points, the pointer has to be before a hidden bar returns.
     static let revealHeight: CGFloat = 28
 
     init(host: Host) {
@@ -493,8 +410,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         configuration.websiteDataStore = .default()
         configuration.applicationNameForUserAgent = Browser.userAgentSuffix()
         configuration.preferences.isElementFullscreenEnabled = true
-        // WebKit keeps pages near 60 frames a second even on a 120Hz
-        // display. Pages here follow the display, as the terminal's frames do.
         configuration.preferences.setFeature("PreferPageRenderingUpdatesNear60FPSEnabled", enabled: false)
         web = WKWebView(frame: .zero, configuration: configuration)
         window = PaneWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
@@ -506,12 +421,9 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         close = ToolButton(symbol: "xmark", label: "Close Pane (⌘W)", target: nil, action: #selector(Browser.closePane))
         super.init()
         for button in [back, forward, reload, point, close, composer.send] { button.target = self }
-        // React Grab runs in the page's own world, where it can read React's
-        // component tree; its messages only ever add picks to the composer.
         web.configuration.userContentController.add(self, name: "leaf")
         if Browser.design {
             web.configuration.userContentController.add(self, name: "leafDesign")
-            // No white page behind the canvas: its empty space stays clear.
             web.setValue(false, forKey: "drawsBackground")
         }
         web.configuration.userContentController.addUserScript(
@@ -519,13 +431,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         build()
     }
 
-    /// Tells this helper whether the page's focus is somewhere text is typed,
-    /// so plain keys typed there stay with the page (see `handleRexKey`).
-    /// A frame with focus counts, since its fields can't be seen from here, and
-    /// so does a focused custom element whose shadow root is closed.
-    /// Focus is checked again on keys and clicks, since a field removed from
-    /// the page takes focus with it without a `focusout`, and on `pageshow`,
-    /// since a page back from the back-forward cache keeps its own state.
     static let focusScript = """
         (() => {
           const plain = ["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"];
@@ -549,14 +454,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         })();
         """
 
-    /// Sites sniff for "Safari" and serve worse pages without it.
     static func userAgentSuffix() -> String {
         let info = NSDictionary(contentsOfFile: "/Applications/Safari.app/Contents/Info.plist")
         let version = info?["CFBundleShortVersionString"] as? String ?? "18.0"
         return "Version/\(version) Safari/605.1.15"
     }
 
-    // MARK: Building
 
     func build() {
         window.isReleasedWhenClosed = false
@@ -564,8 +467,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         window.backgroundColor = .clear
         window.hasShadow = false
         window.level = .normal
-        // Transient: part of Rex's window, so Mission Control hides it rather
-        // than laying it out as a window of its own.
         window.collectionBehavior = [.transient, .fullScreenAuxiliary, .ignoresCycle]
         window.title = "Leaf Browser"
         window.animationBehavior = .none
@@ -627,8 +528,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         web.allowsMagnification = true
         if #available(macOS 13.3, *) { web.isInspectable = true }
         root.addSubview(web)
-        // The page fills the pane. The bar floats over its top when shown,
-        // so revealing it doesn't shove the page down.
         root.addSubview(bar, positioned: .above, relativeTo: web)
         root.addSubview(findBar, positioned: .above, relativeTo: web)
         window.initialFirstResponder = web
@@ -665,7 +564,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         layout()
     }
 
-    /// Light or dark like Rex, the page's `prefers-color-scheme` included.
     func followRexAppearance() {
         let wanted = Chrome.appearance()
         guard NSApp.appearance?.name != wanted?.name else { return }
@@ -675,8 +573,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func applyAppearance() {
         root.effectiveAppearance.performAsCurrentDrawingAppearance {
-            // The design canvas is see-through, so the terminal's own
-            // background shows behind the artboards, as on the whiteboard.
             root.layer?.backgroundColor = Browser.design ? NSColor.clear.cgColor : NSColor.textBackgroundColor.cgColor
             bar.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
             pill.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
@@ -688,14 +584,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         updatePoint()
     }
 
-    /// The address is being edited, or find is open: the bar stays up either way.
     var barPinned: Bool { editingAddress || findShown }
 
     func layout() {
         let width = root.bounds.width, height = root.bounds.height
         let barHeight = Browser.barHeight
         bar.frame = NSRect(x: 0, y: height - barHeight, width: width, height: barHeight)
-        // `bar` is flipped: y grows downward inside it.
         let size: CGFloat = 28, top = (barHeight - size) / 2
         back.frame = NSRect(x: 8, y: top, width: size, height: size)
         forward.frame = NSRect(x: 8 + size + 2, y: top, width: size, height: size)
@@ -709,8 +603,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         address.frame = NSRect(x: 29, y: (size - fieldHeight) / 2, width: pill.frame.width - 37, height: fieldHeight)
         layoutProgress(animated: false)
 
-        // The always-on bar keeps its row, as before. A minimal bar floats
-        // over the page, so hovering it into view doesn't shove the page down.
         let findHeight: CGFloat = findShown ? 36 : 0
         let inFlow = addressBarShown && !minimalBar
         let aboveFind = (findShown && addressBarShown) ? barHeight : (inFlow ? barHeight : 0)
@@ -723,7 +615,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         layoutComposer()
     }
 
-    /// The saved address-bar mode, or `full` when the file isn't there yet.
     func currentBarFile() -> String {
         guard let path = ProcessInfo.processInfo.environment["LEAF_BROWSER_BAR"], !path.isEmpty,
               let text = try? String(contentsOfFile: path, encoding: .utf8) else { return "full" }
@@ -731,7 +622,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         return trimmed.isEmpty ? "full" : trimmed
     }
 
-    /// Picks up `leaf browser bar` while this pane is open.
     func pollBarMode(animated: Bool) {
         if Browser.design {
             minimalBar = true
@@ -745,8 +635,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         guard minimal != minimalBar else { return }
         minimalBar = minimal
         syncAddressBar(animated: animated)
-        // The always-on bar takes a row; the minimal one doesn't. Reflow
-        // even when the bar was already visible and only the mode changed.
         layout()
     }
 
@@ -755,14 +643,11 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         setAddressBarShown(show, animated: animated)
     }
 
-    /// The pane is showing: the overlay is placed, or the terminal draws it.
     var onScreen: Bool {
         if case .terminal = host { return true }
         return shown
     }
 
-    /// Shows the bar while the pointer is in the top strip, and hides it
-    /// shortly after the pointer leaves. Does nothing when the bar is always on.
     func updateAddressBarHover() {
         guard minimalBar, onScreen else { return }
         if barPinned || pointerInTopRegion() {
@@ -777,8 +662,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    /// Whether the pointer is over this pane's top strip. The page keeps the
-    /// clicks there; only the position is read, so the strip isn't a view.
     func pointerInTopRegion() -> Bool {
         if Browser.design { return false }
         let zone = addressBarShown ? Browser.barHeight : Browser.revealHeight
@@ -817,8 +700,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
                 bar.animator().alphaValue = 1
             }
         } else {
-            // The page takes the bar's row as the bar fades, in the mode
-            // where the bar was part of the layout.
             layout()
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.12
@@ -830,7 +711,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    /// Brings the bar back for the address field or find, even while minimal.
     func revealAddressBar() {
         barHideAt = nil
         guard minimalBar else { return }
@@ -844,7 +724,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         composer.needsLayout = true
     }
 
-    // MARK: Page state
 
     func updateControls() {
         back.isEnabled = web.canGoBack
@@ -884,7 +763,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func showURL() {
         let url = onHome ? nil : (failedURL ?? web.url)
-        // The terminal block is also what clients without the Mac window see.
         let paneAddress = url?.absoluteString ?? ""
         if case .rex = host, paneAddress != lastPaneAddress {
             lastPaneAddress = paneAddress
@@ -898,7 +776,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         address.stringValue = url.map(Browser.display) ?? ""
     }
 
-    /// A URL as people read it: no scheme or "www.", no lone trailing slash.
     static func display(_ url: URL) -> String {
         guard let scheme = url.scheme, scheme == "http" || scheme == "https" else { return url.absoluteString }
         var text = url.absoluteString
@@ -914,7 +791,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
-        // The field editor is still attached during this call.
         if notification.object as? NSTextField === address { DispatchQueue.main.async { self.showURL() } }
     }
 
@@ -952,7 +828,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    // MARK: Navigation
 
     static func url(from text: String) -> URL? {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -985,9 +860,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     func load(_ url: URL) {
         failedURL = nil
         if url.isFileURL {
-            // The canvas sits in leaf's cache, and a design's pictures sit
-            // beside the design, anywhere on disk. The canvas never runs a
-            // design's scripts, so only leaf's own code reads files.
             let access = Browser.design ? URL(fileURLWithPath: "/") : url.deletingLastPathComponent()
             web.loadFileURL(url, allowingReadAccessTo: access)
         } else {
@@ -1032,7 +904,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    // MARK: Find
 
     @objc func showFind() {
         if Browser.design { return }
@@ -1070,7 +941,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    // MARK: WKNavigationDelegate
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -1078,14 +948,11 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             decisionHandler(.allow)
             return
         }
-        // mailto:, zoommtg:, App Store links and the like belong to their apps.
         if !["http", "https", "file", "about", "data", "blob", "javascript"].contains(scheme) {
             NSWorkspace.shared.open(url)
             decisionHandler(.cancel)
             return
         }
-        // The canvas is the only page a design pane shows. A link in a
-        // design would replace it.
         if Browser.design, navigationAction.targetFrame?.isMainFrame != false,
            webView.url != nil, url != webView.url {
             decisionHandler(.cancel)
@@ -1135,7 +1002,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         case .rex:
             NSWorkspace.shared.activateFileViewerSelecting([target])
         case .terminal:
-            // The person may be on another device: say where it went.
             notice("Downloaded \(target.lastPathComponent)", "It's in \(target.deletingLastPathComponent().path) on this Mac.")
         }
     }
@@ -1146,14 +1012,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        // The error page keeps showing the address that failed.
         if navigation !== errorNavigation { failedURL = nil }
         if navigation !== homeNavigation { onHome = false; homeLoaded = false }
         if findShown { closeFind() }
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        // A new document: React Grab and the focused field went with the old one.
         pointing = false
         pageEditing = false
         updatePoint()
@@ -1182,7 +1046,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func failed(_ error: Error) {
         let error = error as NSError
-        // Cancelled by a newer navigation, or a download taking over.
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
         if error.domain == "WebKitErrorDomain" && (error.code == 102 || error.code == 204) { return }
         let url = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? web.url
@@ -1210,10 +1073,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         showURL()
     }
 
-    // MARK: Start page
 
-    /// Shows the start page: leaf's mark, a hint, and the web servers
-    /// running on this Mac, filled in once they're found.
     func showHome() {
         onHome = true
         homeLoaded = false
@@ -1228,7 +1088,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    /// Hands the servers found to the start page once both are ready.
     func listServers() {
         guard onHome, homeLoaded, let json = homeServers else { return }
         web.evaluateJavaScript("window.leafServers && window.leafServers(\(json))")
@@ -1281,9 +1140,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         """
     }
 
-    /// The web servers listening on this Mac for this user: ports from
-    /// `lsof`, kept when they answer HTTP with a page. Calls back on the main
-    /// queue with a JSON array of {port, title}.
     static func findServers(_ done: @escaping (String) -> Void) {
         Rex.background {
             let task = Process()
@@ -1297,7 +1153,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 task.waitUntilExit()
                 for line in String(decoding: data, as: UTF8.self).split(separator: "\n") where line.hasPrefix("n") {
-                    // n*:3000, n127.0.0.1:5173, n[::1]:8080
                     guard let colon = line.lastIndex(of: ":"), let port = Int(line[line.index(after: colon)...]),
                           port >= 1024, !ports.contains(port) else { continue }
                     ports.append(port)
@@ -1333,7 +1188,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    /// A page's `<title>`, tidied, from the start of its HTML.
     static func pageTitle(_ html: String) -> String? {
         guard let open = html.range(of: "<title", options: .caseInsensitive),
               let start = html.range(of: ">", range: open.upperBound..<html.endIndex),
@@ -1367,9 +1221,7 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         """
     }
 
-    // MARK: WKUIDelegate
 
-    // This private WebKit delegate hook runs before AppKit starts tracking the menu.
     @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
     func contextMenu(_ webView: WKWebView, proposed menu: NSMenu, element: AnyObject, userInfo: AnyObject?,
                      completionHandler: @escaping (NSMenu?) -> Void) {
@@ -1383,7 +1235,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        // One page per pane: links meant for a new window open here.
         if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
             load(url)
         }
@@ -1443,8 +1294,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
-        // The open panel runs in a process of its own, which the terminal
-        // can't show: the terminal-drawn browser asks for paths instead.
         if case .terminal = host {
             Dialog.upload(in: root, multiple: parameters.allowsMultipleSelection,
                           directories: parameters.allowsDirectories, done: completionHandler)
@@ -1468,17 +1317,13 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         alert.beginSheetModal(for: window)
     }
 
-    // MARK: Pointing and asking
 
-    /// React Grab's bundle, unpacked by leaf beside this helper.
     static let grabBundle: String? = {
         guard let executable = Bundle.main.executableURL else { return nil }
         let script = executable.deletingLastPathComponent().appendingPathComponent("react-grab.js")
         return try? String(contentsOf: script, encoding: .utf8)
     }()
 
-    /// Loads React Grab into the page (or uses one the page already has),
-    /// hooks its copies into this helper, and starts pointing.
     static func grabSetup(_ bundle: String) -> String {
         """
         (() => {
@@ -1527,7 +1372,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         composer.field.placeholderString = "Ask \(agentName) about this…"
     }
 
-    /// Writes one request line for leaf; false when leaf is gone.
     func tellLeaf(_ request: [String: Any]) -> Bool {
         if case .terminal(let output) = host { return output.tell(request) }
         guard let data = try? JSONSerialization.data(withJSONObject: request) else { return false }
@@ -1539,7 +1383,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    /// Asks leaf which agent a question would go to now; `replied` names it.
     func askWhichAgent() {
         _ = tellLeaf(["agent": [String: Any]()])
     }
@@ -1577,15 +1420,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             } else if let text = body["copy"] as? String {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
-                // The terminal may be on another device; leaf passes it on.
                 if case .terminal = host { _ = tellLeaf(["clipboard": ["text": text]]) }
             } else if !tellLeaf(["design": body]) {
                 web.evaluateJavaScript("window.__leafDesignReceive && window.__leafDesignReceive({design:{gone:{}}})")
             }
             return
         }
-        // A `<select>` pressed in the terminal-drawn browser, in any frame.
-        // Like a pick, it follows the person's own press.
         if case .terminal = host, let body = message.body as? [String: Any],
            let choices = body["choose"] as? [[String: Any]], Date().timeIntervalSince(lastInputAt) < 2 {
             let options = choices.map {
@@ -1612,8 +1452,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             updatePoint()
             return
         }
-        // A pick follows the person's own click or key in this window; a page
-        // can post at any time but can't make those.
         guard Date().timeIntervalSince(lastInputAt) < 2, let element = body["element"] as? String,
               !element.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let label = (body["label"] as? String).map { String($0.prefix(40)) } ?? "element"
@@ -1701,7 +1539,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         window.makeFirstResponder(web)
     }
 
-    /// Hands the question to leaf, which sends it to the agent.
     @objc func sendAsk() {
         guard asking != .sending, !picks.isEmpty else { return }
         let ask: [String: Any] = [
@@ -1720,10 +1557,8 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         showComposer(note: "Sending to \(agentName)…", failed: false)
     }
 
-    /// leaf's answer to a question, one JSON line.
     func replied(_ line: Data) {
         guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
-        // leaf's JSON line is a JavaScript expression as it stands.
         if Browser.design, object["design"] != nil, let text = String(data: line, encoding: .utf8) {
             web.evaluateJavaScript("window.__leafDesignReceive && window.__leafDesignReceive(\(text))")
             return
@@ -1752,7 +1587,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
                 NSPasteboard.general.clearContents()
                 copied = NSPasteboard.general.setString(prompt, forType: .string)
             }
-            // Still composing: fix what's wrong and press Enter again.
             asking = .composing
             let said = message.contains("clipboard") || !copied
             showComposer(note: said ? message : message + " The question was copied to the clipboard.", failed: true)
@@ -1776,7 +1610,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    // MARK: Following the pane
 
     func handleEdgeEvent(_ event: NSEvent) -> Bool {
         switch event.type {
@@ -1800,7 +1633,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
                                (start.grip.vertical == 0 && abs(dy) > abs(dx))
                 if tiny && event.type != .leftMouseUp { return true }
                 if tiny || parallel {
-                    // Ordinary clicks and scrolling along the edge still belong to WebKit.
                     resizeStart = nil
                     window.forwardPress(start.down, followedBy: event)
                     return true
@@ -1817,8 +1649,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    /// Send queued resizes one at a time, oldest first. Keep mouse-up bounds until
-    /// delivery or a later mouse-up on the same layer.
     func sendPendingResize() {
         guard resizeInFlight == nil, !pendingResizes.isEmpty else { return }
         let next = pendingResizes.removeFirst()
@@ -1838,8 +1668,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     func refreshChrome() {
         let fullScreen = rex.map { WindowServer.isFullScreen($0.number) } ?? false
         chrome = Chrome.current(fullScreen: fullScreen)
-        // A fullscreen host lives in a new Space each time. follow() orders the page out
-        // when its host isn't on screen, so it only paints while Rex is visible.
         if window.collectionBehavior.contains(.canJoinAllSpaces) != fullScreen {
             if fullScreen { window.collectionBehavior.insert(.canJoinAllSpaces) }
             else { window.collectionBehavior.remove(.canJoinAllSpaces) }
@@ -1847,7 +1675,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func start() {
-        // Switching sessions in the Rex sidebar need not change this session's server-side layout.
         shownSession = Chrome.shownSession()
         let poll = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -1935,8 +1762,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    /// Every `rex` command, this helper's own included, connects as a client;
-    /// refreshing on those events would refresh forever.
     static func changesLayout(_ line: Data) -> Bool {
         guard let object = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               let payload = object["payload"] as? [String: Any],
@@ -1945,7 +1770,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         return type != "client_connected" && type != "client_disconnected"
     }
 
-    /// Fetches the session layout, one request at a time.
     func refresh() {
         if refreshing { refreshAgain = true; return }
         guard case .rex(let session, _) = host else { return }
@@ -1965,12 +1789,9 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
                 missing = 0
             } else {
                 missing += 1
-                // Closed in Rex: nothing is left to show.
                 if missing >= 2 { shutDown() }
             }
             let next = SessionView.placement(view, block: block)
-            // Rex animates panes into place. Following that animation would
-            // lag it, so step out of the way and come back once it settles.
             let followsLayer = next?.followsLayer(from: placement) == true
             if !followsLayer && (next?.rect != placement?.rect || next?.floating != placement?.floating || next?.gapOffset != placement?.gapOffset) {
                 settleUntil = Date().addingTimeInterval(0.28)
@@ -1999,19 +1820,14 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         return windows.first
     }
 
-    /// Moves the page with a header drag Rex is handling, and keeps it above
-    /// Rex's window, which the click raised.
-    /// `mouse` is in AppKit screen points; `released` is true for the mouse-up.
     func followFloatDrag(to mouse: NSPoint, released: Bool) {
         guard var drag = floatDrag, drag.released == nil, shown, let rex else { return }
-        // The release can land between drag events: place the page there first.
         let frame = drag.frame(at: mouse)
         if frame != lastFrame {
             if let primary = NSScreen.screens.first?.frame.height {
                 let body = CGRect(x: frame.minX, y: primary - frame.maxY, width: frame.width, height: frame.height)
                 updateSiblingLevel(covering: body)
             }
-            // Only the origin changes: moving without a redraw keeps up with the pointer.
             window.setFrameOrigin(frame.origin)
             lastFrame = frame
         }
@@ -2029,8 +1845,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         guard sessionIsShown else { focusWhenShown = false; hide(); return }
         ticks &+= 1
         if ticks % 8 == 0 { pollBarMode(animated: true) }
-        // Rex's window only moves while Rex (or this pane) is in front;
-        // otherwise a few checks a second are enough.
         let watching = NSApp.isActive || rexIsActive
         if !watching && ticks % 10 != 0 { return }
         guard let placement, Date() >= settleUntil else { hide(); return }
@@ -2043,12 +1857,9 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         guard let target = rex, let bounds,
               let primary = NSScreen.screens.first?.frame.height else { hide(); return }
         guard let body = chrome.body(placement, in: bounds) else { hide(); return }
-        // Rex's palette and dialogs are windows of their own over the pane;
-        // they must stay on top and keep the keyboard, so give way to them.
         if !shown || !watching || ticks % 3 == 0 {
             let covered = rexOverlay(covering: body, of: target)
             if !covered && coveredByRex && rexIsActive {
-                // Dismissing a panel may itself select a different block.
                 focusWhenShown = false
                 focusRequestedByActivation = nil
                 requestFocusAfterRefresh()
@@ -2057,8 +1868,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
         if coveredByRex { hide(); return }
         if let drag = floatDrag {
-            // Hold the dragged frame until Rex reports where the float landed,
-            // or briefly after a click that didn't move it.
             let landed = placement.rect != drag.rect
             let settled = drag.released.map { Date().timeIntervalSince($0) > 0.5 } ?? false
             if !landed && !settled {
@@ -2088,8 +1897,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     }
 
     func syncPresentation(above target: RexWindow, body: CGRect) {
-        // Mission Control and app deactivation can remove a transient window
-        // from the screen independently of Leaf's last order request.
         let onScreen = shown && CGWindowID(exactly: window.windowNumber)
             .flatMap { WindowServer.bounds(of: $0) } != nil
         if !onScreen {
@@ -2107,13 +1914,9 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         shown = true
     }
 
-    /// Whether another window of Rex's, in front of its main window, overlaps
-    /// `body` (screen points, top-left origin): the palette, a dialog, or a
-    /// second Rex window.
     func rexOverlay(covering body: CGRect, of rex: RexWindow, windows: [[String: Any]] = WindowServer.list()) -> Bool {
         for item in windows {
             guard let number = item[kCGWindowNumber as String] as? CGWindowID else { continue }
-            // The list runs front to back: past Rex's window, nothing covers it.
             if number == rex.number { return false }
             guard item[kCGWindowOwnerPID as String] as? pid_t == rex.pid,
                   let layer = item[kCGWindowLayer as String] as? Int,
@@ -2125,12 +1928,10 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         return false
     }
 
-    /// Whether only Leaf browser windows lie between this window and Rex's.
     func directlyAbove(_ rexNumber: CGWindowID) -> Bool {
         let mine = CGWindowID(window.windowNumber)
         let above = WindowServer.above(rexNumber)
         let ownName = ProcessInfo.processInfo.processName
-        // `above` runs front to back; walk back from the window right above Rex.
         for item in above.reversed() {
             guard let number = item[kCGWindowNumber as String] as? CGWindowID else { continue }
             if number == mine { return true }
@@ -2150,7 +1951,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         dragMonitor = nil
     }
 
-    /// Stops the `rex events` watcher, then exits: every way out goes here.
     func shutDown() -> Never {
         stopSidebarTracking()
         events?.terminationHandler = nil
@@ -2163,13 +1963,11 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         floatDrag = nil
         resizeStart = nil
         resizingLayer = nil
-        // An accepted mouse-up belongs to its original layer even when the browser is hidden.
         pendingResizes.removeAll { !$0.isFinal }
         window.orderOut(nil)
         shown = false
     }
 
-    // MARK: Focus
 
     var rexIsActive: Bool {
         guard let pid = rex?.pid else { return false }
@@ -2183,7 +1981,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         if focused && !wasFocusedInRex && rexIsActive && reclaimAfterRefresh == nil {
             takeFocus()
         } else if !focused && wasFocusedInRex && NSApp.isActive {
-            // Rex moved focus to another pane, by a forwarded key or its API.
             activateRex()
         }
     }
@@ -2194,14 +1991,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         updateLevel(for: app.processIdentifier, executable: executable, body: body)
     }
 
-    // Rex raises its normal window before the activation notification arrives.
     func updateLevel(for pid: pid_t, executable: URL?, body: CGRect? = nil,
                      windowsAbove: (CGWindowID) -> [[String: Any]] = WindowServer.above) {
         let sibling = executable != nil && executable == Bundle.main.executableURL
         var raise = pid == rex?.pid || pid == getpid()
         if !raise && sibling, let host = rex {
             let paneBody = body ?? placement.flatMap { chrome.body($0, in: WindowServer.bounds(of: host.number) ?? host.bounds) }
-            // Activating an exposed sibling does not raise Rex through other apps.
             if let paneBody {
                 raise = !Self.coveredByOtherApp(paneBody, above: windowsAbove(host.number), host: host.pid, sibling: pid)
             }
@@ -2229,7 +2024,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
         updateLevel(for: app.processIdentifier, executable: app.executableURL)
         guard app.processIdentifier == rex?.pid, sessionIsShown else { return }
-        // The mouse-down and Rex's new focused block can arrive after activation.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, self.sessionIsShown, self.rexIsActive else { return }
             self.requestFocusAfterRefresh()
@@ -2241,7 +2035,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         guard sessionIsShown, placement?.focused == true, !coveredByRex, rexIsActive,
               Date().timeIntervalSince(forwardedAt) > 1 else { return }
         guard shown else {
-            // During layout animation lastFrame still belongs to the previous placement.
             if Date() < settleUntil { focusRequestedByActivation = requestedAt }
             return
         }
@@ -2250,7 +2043,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
 
     func clickedOutsidePane(at time: TimeInterval) -> Bool {
         guard let click = lastExternalClick, time - click.time <= 0.75 else { return false }
-        // Both are AppKit screen points: extend upwards from the body to include its header.
         var pane = lastFrame
         pane.size.height += chrome.header
         return !pane.contains(click.point)
@@ -2270,29 +2062,23 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         NSRunningApplication(processIdentifier: pid)?.activate()
     }
 
-    /// Clicking into this window makes its block Rex's focused one.
     func windowBecameKey() {
         guard placement?.focused == false, case .rex(let session, let block) = host else { return }
         Rex.background { _ = Rex.call("session.focus_block", ["session_id": session, "block_id": block]) }
     }
 
-    // MARK: Rex shortcuts
 
-    /// Browser shortcuts that stay with the page even when Rex binds them.
     static let reserved: Set<Chord> = Set([
         "cmd+c", "cmd+v", "cmd+x", "cmd+a", "cmd+z", "shift+cmd+z", "cmd+l", "cmd+r", "shift+cmd+r", "cmd+w",
         "cmd+f", "cmd+g", "shift+cmd+g", "cmd+[", "cmd+]", "cmd+=", "cmd+-", "cmd+0", "cmd+q", "cmd+.",
         "shift+cmd+c",
     ].compactMap(Chord.init))
 
-    /// When `handleRexKey` last looked for a Rex app to perform bindings, in
-    /// seconds of system uptime (which a clock change doesn't move).
     var bindingsRetriedAt: TimeInterval?
 
     func loadBindings() {
         guard case .rex(let session, _) = host else { return }
         Rex.background {
-            // Nil when the keymap couldn't be read, unlike an empty keymap.
             var parsed: [Binding]?
             if let data = Rex.run(["keymap", "--json"]),
                let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
@@ -2301,8 +2087,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
                 for item in object["bindings"] as? [[String: Any]] ?? [] {
                     guard let action = item["action"] as? String, action != "pane.send_key",
                           let keys = item["keys"] as? [String] else { continue }
-                    // A key mode's bindings apply only while Rex is in that mode,
-                    // which this window can't see; outside it the key is the page's.
                     if let mode = item["mode"] as? String, !mode.isEmpty { continue }
                     let chords = keys.compactMap(Chord.init)
                     guard !chords.isEmpty, chords.count == keys.count,
@@ -2316,7 +2100,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
                 client = (apps.first { ($0["session_ids"] as? [String] ?? []).contains(session) } ?? apps.first)?["client_id"] as? String
             }
             DispatchQueue.main.async {
-                // A failed read keeps what an earlier one found.
                 if let parsed { self.bindings = parsed }
                 self.keymapFailed = parsed == nil
                 self.appClient = client
@@ -2324,13 +2107,8 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         }
     }
 
-    /// Handles a key that Rex binds; false lets the page and menus have it.
     func handleRexKey(_ event: NSEvent) -> Bool {
         guard let chord = Chord(event) else { return false }
-        // No Rex app was connected when the bindings loaded, so nothing could
-        // perform them, or the keymap couldn't be read: look again, at most
-        // every few seconds (each look runs rex twice). Bindings an earlier
-        // load found still work meanwhile.
         if appClient == nil || keymapFailed {
             let now = ProcessInfo.processInfo.systemUptime
             if bindingsRetriedAt.map({ now - $0 > 3 }) ?? true {
@@ -2338,16 +2116,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
                 loadBindings()
             }
         }
-        // Nothing to perform them with, or none: the key is the page's.
         guard appClient != nil, !bindings.isEmpty else {
             pendingPrefix = nil
             return false
         }
         let inField = typingInField
-        // Focus moved into a field after a multi-key binding began, such as a
-        // click on the address bar: drop the binding so the key is text.
         if inField, pendingPrefix?.inField == false { pendingPrefix = nil }
-        // A plain key typed into a field is text, even when Rex binds it.
         if pendingPrefix == nil, Chord.types(event), inField { return false }
         let typed = (pendingPrefix?.keys ?? []) + [chord]
         if let binding = bindings.first(where: { $0.keys == typed }) {
@@ -2364,8 +2138,6 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         return swallowed
     }
 
-    /// Whether the focus is somewhere text is typed: the address bar, find
-    /// bar or composer (their field editor), or a field on the page.
     var typingInField: Bool {
         let responder = window.firstResponder
         if responder is NSText { return true }
@@ -2379,14 +2151,12 @@ final class Browser: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         var input: [String: Any] = ["client_id": client, "action": binding.action, "session_id": session,
                                     "block_id": block, "origin": "key"]
         if let args = binding.args, !(args is NSNull) { input["args"] = args }
-        // Actions that open Rex UI need Rex in front to take the typing.
         let staysHere = binding.action.hasPrefix("pane.resize") || binding.action == "pane.zoom"
         if !staysHere { activateRex() }
         Rex.background { _ = Rex.call("client.perform", input) }
     }
 }
 
-// MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let browser: Browser
@@ -2409,7 +2179,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         browser.start()
         let initial = ProcessInfo.processInfo.environment["LEAF_BROWSER_URL"] ?? ""
-        // Wait for the first layout so the window appears in place, focused.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             self.browser.takeFocus()
             if initial.isEmpty {
@@ -2485,13 +2254,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 }
 
 extension WKPreferences {
-    /// Turns one of WebKit's feature flags on or off, by its key. The flags
-    /// are private API, looked up by name; a WebKit without the flag is left
-    /// as it is.
     func setFeature(_ key: String, enabled: Bool) {
         let setter = NSSelectorFromString("_setEnabled:forFeature:")
         let list = NSSelectorFromString("_features")
-        // The list came in macOS 13.3, after the setter.
         guard responds(to: setter), (WKPreferences.self as AnyObject).responds(to: list),
               let features = (WKPreferences.self as AnyObject)
                   .perform(list)?.takeUnretainedValue() as? [NSObject],

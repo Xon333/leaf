@@ -1,5 +1,3 @@
-//! Native entry points shared by the portable binary and the separately shipped providers.
-
 #[cfg(feature = "models")]
 use crate::model;
 #[cfg(target_os = "macos")]

@@ -1,26 +1,10 @@
-//! Music from the web for the audio player: a YouTube, YouTube Music,
-//! SoundCloud or Bandcamp link (anything yt-dlp plays), a Spotify song
-//! link, or words to search YouTube Music for. yt-dlp finds the audio
-//! stream and prints it, and the player starts on it at once (`stream.rs`)
-//! while the same yt-dlp downloads the track to a temporary folder. The
-//! waveform and captions read the downloaded file. While the player keeps
-//! the track (`s`, on at first), it's copied into leaf's cache, the
-//! library, and a link played before opens from there without asking
-//! yt-dlp again. The temporary folder goes when the player closes.
-//!
-//! Spotify's own audio is locked to its apps, so a Spotify link is read
-//! for its title and artist and the song is found on YouTube Music.
-
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-/// Saved tracks kept; older ones are removed as new ones are saved.
 const KEEP: usize = 60;
-/// yt-dlp picks this: AAC in MP4, which ffmpeg streams, and symphonia and
-/// macOS's speech recognition read once saved. Anything else is converted.
 const FORMAT: &str = "bestaudio[ext=m4a]/bestaudio";
 const PRINT: &str = "%(.{id,title,uploader,artist,track,duration,url,asr,ext})j";
 
@@ -42,7 +26,6 @@ pub enum OnlineFailed {
     NotFound { what: String, cause: String },
 }
 
-/// The tools playing from the web needs that aren't installed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Missing {
     YtDlp,
@@ -51,7 +34,6 @@ pub enum Missing {
 }
 
 impl Missing {
-    /// What's missing from PATH now, if anything.
     fn now() -> Option<Missing> {
         Missing::of(on_path("yt-dlp"), on_path("ffmpeg"))
     }
@@ -96,7 +78,6 @@ impl Missing {
     }
 }
 
-/// What the person asked to hear.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Link(String),
@@ -104,7 +85,6 @@ pub enum Request {
 }
 
 impl Request {
-    /// A link when the words are one web address, else words to search for.
     pub fn parse(words: &[String]) -> Option<Request> {
         let joined = words.join(" ");
         let text = joined.trim();
@@ -123,7 +103,6 @@ impl Request {
         )
     }
 
-    /// How the request reads on screen while it's being found.
     pub fn label(&self) -> String {
         match self {
             Request::Link(url) => url.clone(),
@@ -132,7 +111,6 @@ impl Request {
     }
 }
 
-/// A track's details.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Meta {
     pub id: String,
@@ -141,14 +119,12 @@ pub struct Meta {
     pub duration: Option<f64>,
 }
 
-/// A track saved in the cache, as the player's library lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kept {
     pub path: PathBuf,
     pub meta: Meta,
 }
 
-/// The details saved with `path`, when it's a track in the cache.
 pub fn kept_meta(path: &Path) -> Option<Meta> {
     let dir = cache_dir()?;
     let in_cache = path
@@ -160,7 +136,6 @@ pub fn kept_meta(path: &Path) -> Option<Meta> {
     serde_json::from_str(&std::fs::read_to_string(path.with_extension("json")).ok()?).ok()
 }
 
-/// Every saved track, the most recently saved first.
 pub fn library() -> Vec<Kept> {
     cache_dir().map(|dir| library_in(&dir)).unwrap_or_default()
 }
@@ -174,7 +149,6 @@ fn library_in(dir: &Path) -> Vec<Kept> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
         .filter_map(|json| {
-            // found.json and half-written entries don't parse as a track.
             let meta: Meta = serde_json::from_str(&std::fs::read_to_string(&json).ok()?).ok()?;
             let path = json.with_extension("m4a");
             let saved = std::fs::metadata(&path).ok()?.modified().ok()?;
@@ -188,11 +162,8 @@ fn library_in(dir: &Path) -> Vec<Kept> {
     kept.into_iter().map(|(_, kept)| kept).collect()
 }
 
-/// A track found, ready to play.
 pub enum Found {
-    /// Saved before: it plays from the file.
     Saved { path: PathBuf, meta: Meta },
-    /// Played from `url` while it's being saved.
     Streaming {
         meta: Meta,
         url: String,
@@ -201,39 +172,28 @@ pub enum Found {
     },
 }
 
-/// A track from the web being downloaded to a temporary folder, and kept
-/// in the library while `keep` is on. Dropping it stops the download,
-/// removes the temporary folder, and removes the library's copy when the
-/// track isn't kept.
 pub struct Saving {
-    /// The downloaded file, in the temporary folder, once it's complete.
     pub saved: Arc<OnceLock<PathBuf>>,
     keeping: Keeping,
-    /// yt-dlp, shared with the thread that waits for it.
     child: Arc<Mutex<Child>>,
     work: PathBuf,
 }
 
 impl Saving {
-    /// Whether the track stays in the library once the player closes.
     pub fn keeps(&self) -> bool {
         self.keeping.keep
     }
 
-    /// Keeps the track, or stops keeping it.
     pub fn toggle_keep(&mut self) {
         self.keeping.keep = !self.keeping.keep;
         self.settle();
     }
 
-    /// Copies a finished track into the library while it's kept, and takes
-    /// it out while it isn't. Call it again once `saved` is set.
     pub fn settle(&mut self) {
         let file = self.saved.get().cloned();
         self.keeping.settle(file.as_deref());
     }
 
-    /// The library's copy, when this player put one there.
     pub fn kept(&self) -> Option<PathBuf> {
         self.keeping.placed.then(|| self.keeping.target())
     }
@@ -250,14 +210,10 @@ impl Drop for Saving {
     }
 }
 
-/// Whether a downloaded track belongs in the library, and whether this
-/// player put it there.
 struct Keeping {
     library: PathBuf,
     meta: Meta,
     keep: bool,
-    /// Set when this player copied the track in, so turning `keep` off
-    /// never removes a copy someone kept before.
     placed: bool,
 }
 
@@ -266,7 +222,6 @@ impl Keeping {
         self.library.join(format!("{}.m4a", self.meta.id))
     }
 
-    /// Brings the library in line with `keep`, given the finished `file`.
     fn settle(&mut self, file: Option<&Path>) {
         let target = self.target();
         if self.keep {
@@ -276,7 +231,6 @@ impl Keeping {
             if self.placed || target.is_file() {
                 return;
             }
-            // The details go last: the library lists a track by them.
             self.placed = std::fs::copy(file, &target).is_ok()
                 && serde_json::to_string(&self.meta)
                     .is_ok_and(|json| std::fs::write(target.with_extension("json"), json).is_ok());
@@ -293,17 +247,13 @@ impl Keeping {
     }
 }
 
-/// Fails when `request` isn't saved and the tools to fetch it are missing.
-/// Quick, so the player checks it before taking over the screen.
 pub fn ready(request: &Request) -> Result<(), OnlineFailed> {
-    // A saved track plays without either tool.
     match Missing::now() {
         Some(missing) if cached(request).is_none() => Err(OnlineFailed::Missing(missing)),
         _ => Ok(()),
     }
 }
 
-/// `request` from the cache, when it was played before.
 fn cached(request: &Request) -> Option<Found> {
     match request {
         Request::Link(url) => youtube_id(url),
@@ -313,9 +263,6 @@ fn cached(request: &Request) -> Option<Found> {
     .and_then(|id| saved(&id))
 }
 
-/// Finds `request`: from the cache when it's a link played before, else
-/// with yt-dlp, which goes on to save it. Takes seconds; call it off the
-/// screen's thread.
 pub fn find(request: &Request) -> Result<Found, OnlineFailed> {
     if let Some(found) = cached(request) {
         return Ok(found);
@@ -337,12 +284,8 @@ pub fn find(request: &Request) -> Result<Found, OnlineFailed> {
     Ok(found)
 }
 
-/// The file mapping searches and links to the tracks they found.
 const FOUND: &str = "found.json";
 
-/// How a search or link is looked up: a search ignores case and spacing,
-/// and a link is kept as written, since its path and query can be
-/// case-sensitive.
 fn found_key(request: &Request) -> String {
     match request {
         Request::Link(url) => url.trim().to_owned(),
@@ -354,14 +297,12 @@ fn found_key(request: &Request) -> String {
     }
 }
 
-/// The track a search or link found before, by its ID.
 fn remembered_in(dir: &Path, request: &Request) -> Option<String> {
     let text = std::fs::read_to_string(dir.join(FOUND)).ok()?;
     let map: std::collections::HashMap<String, String> = serde_json::from_str(&text).ok()?;
     map.get(&found_key(request)).cloned()
 }
 
-/// Notes that `request` found track `id`; best effort, as it only saves time.
 fn remember_in(dir: &Path, request: &Request, id: &str) {
     let path = dir.join(FOUND);
     let mut map: std::collections::HashMap<String, String> = std::fs::read_to_string(&path)
@@ -374,8 +315,6 @@ fn remember_in(dir: &Path, request: &Request, id: &str) {
     }
 }
 
-/// The best match for `words` on YouTube Music, or on YouTube when it has
-/// no song by that name.
 fn search(words: &str, what: &str) -> Result<Found, OnlineFailed> {
     let music = format!(
         "https://music.youtube.com/search?q={}#songs",
@@ -384,8 +323,6 @@ fn search(words: &str, what: &str) -> Result<Found, OnlineFailed> {
     fetch(&music, what).or_else(|_| fetch(&format!("ytsearch1:{words}"), what))
 }
 
-/// Starts yt-dlp on `target`: it prints the track, then downloads it to a
-/// temporary folder of its own.
 fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
     let not_found = |cause: String| OnlineFailed::NotFound {
         what: what.to_owned(),
@@ -394,8 +331,6 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
     let dir = cache_dir().ok_or_else(|| not_found("HOME is unset, so there's no cache".into()))?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| not_found(format!("couldn't create {}: {e}", dir.display())))?;
-    // Each download has a folder of its own, so two players fetching the
-    // same track never remove each other's files.
     let mark = format!(
         "{}-{}",
         std::process::id(),
@@ -416,8 +351,6 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
             "-f",
             FORMAT,
         ])
-        // YouTube slows one long download to the pace of playing it; many
-        // small ranges at once come down in seconds.
         .args(["-N", "8", "--http-chunk-size", "512K"])
         .args(["--print", PRINT, "--no-simulate", "-o"])
         .arg(work.join("%(id)s.%(ext)s"))
@@ -475,9 +408,6 @@ fn fetch(target: &str, what: &str) -> Result<Found, OnlineFailed> {
     })
 }
 
-/// Waits for yt-dlp to finish downloading into `work`, then sets `saved`
-/// to the track as `{id}.m4a` there. Dropping the `Saving` kills yt-dlp and
-/// removes `work`, which ends this early.
 fn finish_saving(child: &Mutex<Child>, work: &Path, id: &str, saved: &OnceLock<PathBuf>) {
     let succeeded = loop {
         let Ok(mut child) = child.lock() else {
@@ -500,16 +430,12 @@ fn finish_saving(child: &Mutex<Child>, work: &Path, id: &str, saved: &OnceLock<P
     };
     let target = work.join(format!("{id}.m4a"));
     let placed = downloaded == target || {
-        // Opus in WebM: converted, so every reader takes it. Written under
-        // another name first, then moved into place whole.
         let converting = work.join("converting.m4a");
         Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
             .arg(&downloaded)
             .args(["-vn", "-c:a", "aac", "-b:a", "192k"])
             .arg(&converting)
-            // The player owns the terminal. A failed conversion only means
-            // the track isn't kept; it plays on from the stream.
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -522,7 +448,6 @@ fn finish_saving(child: &Mutex<Child>, work: &Path, id: &str, saved: &OnceLock<P
     }
 }
 
-/// Keeps the `KEEP` most recently saved tracks.
 fn prune(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -540,7 +465,6 @@ fn prune(dir: &Path) {
     }
 }
 
-/// A track saved before, by its YouTube ID.
 fn saved(id: &str) -> Option<Found> {
     let dir = cache_dir()?;
     let path = dir.join(format!("{id}.m4a"));
@@ -550,7 +474,6 @@ fn saved(id: &str) -> Option<Found> {
     path.is_file().then_some(Found::Saved { path, meta })
 }
 
-/// Where saved tracks live.
 fn cache_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
@@ -566,7 +489,6 @@ fn cache_dir() -> Option<PathBuf> {
     Some(base.join("leaf").join("audio"))
 }
 
-/// The track yt-dlp printed: its details, its stream and the stream's rate.
 fn parse_printed(line: &str) -> Option<(Meta, String, u32)> {
     let json: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     let text = |key: &str| {
@@ -579,7 +501,6 @@ fn parse_printed(line: &str) -> Option<(Meta, String, u32)> {
     let id = text("id")?;
     let url = text("url")?;
     let title = text("track").or_else(|| text("title"))?;
-    // A channel named "Artist - Topic" is YouTube's page for the artist.
     let artist = text("artist")
         .or_else(|| text("uploader").map(|u| u.trim_end_matches(" - Topic").to_owned()));
     let rate = json
@@ -600,7 +521,6 @@ fn parse_printed(line: &str) -> Option<(Meta, String, u32)> {
     ))
 }
 
-/// The video ID in a YouTube or YouTube Music link.
 fn youtube_id(link: &str) -> Option<String> {
     let url = url::Url::parse(link).ok()?;
     let host = url.host_str()?.trim_start_matches("www.");
@@ -630,7 +550,6 @@ fn is_spotify(link: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// "Artist Title" for a Spotify song link, read from its public page.
 fn spotify_song(link: &str) -> Result<String, OnlineFailed> {
     let kind = url::Url::parse(link)
         .ok()
@@ -667,7 +586,6 @@ fn spotify_song(link: &str) -> Result<String, OnlineFailed> {
     song_words(&page).ok_or_else(|| failed("it names no song".into()))
 }
 
-/// "Artist Title" from a Spotify song page's tags.
 fn song_words(page: &str) -> Option<String> {
     let meta = |name: &str| {
         let pattern = format!(
@@ -842,7 +760,6 @@ mod tests {
         };
         save("old", "Older", 600);
         save("new", "Newer", 10);
-        // Details whose track is gone, and the searches file, aren't tracks.
         std::fs::write(dir.join("gone.json"), r#"{"id":"gone","title":"Gone"}"#).unwrap();
         std::fs::write(dir.join(FOUND), r#"{"a":"new"}"#).unwrap();
         let titles: Vec<String> = library_in(&dir).into_iter().map(|k| k.meta.title).collect();

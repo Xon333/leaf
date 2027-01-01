@@ -1,12 +1,3 @@
-//! The format a file is read in when `--type` names one, as in
-//! `leaf --type md NOTES`. Without `--type`, `crate::load_file` picks the
-//! reader from the file's extension. A file opened with a `Format` keeps it
-//! when it reloads (`doc::Watch::read_as`).
-//!
-//! Only formats read from text can be named. PDF, EPUB, office files and
-//! pictures are told apart by their extension inside their own readers, so
-//! naming one gets a message to rename the file instead.
-
 use std::path::Path;
 
 use crate::doc::Doc;
@@ -16,7 +7,6 @@ pub enum Format {
     Markdown,
     Rst,
     Html,
-    /// Plain text shown as code, colored as `language` when there is one.
     Text {
         language: Option<String>,
     },
@@ -35,8 +25,6 @@ pub enum FormatFailed {
 }
 
 impl Format {
-    /// The format `name` stands for: an extension leaf reads, with or
-    /// without its dot, or a language name.
     pub fn parse(name: &str) -> Result<Format, FormatFailed> {
         let name = name.trim_start_matches('.').to_ascii_lowercase();
         let as_file = Path::new("file").with_extension(&name);
@@ -68,7 +56,6 @@ impl Format {
         }
     }
 
-    /// Reads the file at `path` in this format, whatever its name.
     pub fn open(&self, path: &Path) -> Result<Doc, String> {
         match self {
             Format::Markdown => crate::markdown::open(path).map_err(|e| e.to_string()),

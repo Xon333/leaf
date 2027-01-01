@@ -148,7 +148,6 @@ fn postgres_urls_with_model_extensions_still_go_to_postgres() {
 #[test]
 fn a_sqlite_signature_takes_precedence_over_a_model_extension() {
     let fixture = Fixture::new();
-    // A damaged database makes SQLite report an error before starting the TUI.
     let mut damaged = [0; 512];
     damaged[..16].copy_from_slice(b"SQLite format 3\0");
     fs::write(fixture.0.join("catalog.obj"), damaged).unwrap();
