@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="site/public/apple-touch-icon.png" alt="leaf" width="112" height="112">
+<img src="https://leaf.dipxsy.app/apple-touch-icon.png" alt="leaf" width="112" height="112">
 
 # leaf
 
@@ -21,7 +21,7 @@ irm https://leaf.dipxsy.app/install.ps1 | iex    # Windows, in PowerShell
 cargo install leaf-reader --locked --git https://github.com/DeepanshuMishraa/leaf  # from source
 ```
 
-`leaf upgrade` updates in place. See [Install](docs/install.md) for requirements, install profiles and building on Windows.
+`leaf upgrade` updates in place. See [Install](https://leaf.dipxsy.app/docs/install) for requirements, install profiles and building on Windows.
 
 ## What it does
 
@@ -46,11 +46,4 @@ Press `?` in any view to see its keys. Run `leaf --help` for every command.
 
 ## Documentation
 
-- [Install](docs/install.md) and [Extensions](docs/extensions.md)
-- [Reading](docs/reading.md), [Documentation](docs/documentation.md), [Audio](docs/audio.md) and [Databases](docs/databases.md)
-- [Git workspace](docs/git.md), [Diffs](docs/diffs.md) and [Pull requests and issues](docs/pull-requests.md)
-- [Whiteboard](docs/whiteboard.md) and [Design canvas](docs/design.md)
-- [Agents](docs/agents.md): choose an agent and review its plans and changes
-- [Rex](docs/rex.md), [Browser](docs/browser.md) and [Simulator](docs/simulator.md)
-- [Configuration](docs/configuration.md)
-- [Development](docs/development.md)
+Read the [user guides](https://leaf.dipxsy.app/docs) or the [source and development index](https://github.com/DeepanshuMishraa/leaf/blob/main/docs/README.md).

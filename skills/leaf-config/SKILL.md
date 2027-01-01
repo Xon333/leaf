@@ -1,11 +1,11 @@
 ---
 name: leaf-config
-description: Change leaf's settings and key bindings in its config.toml for the person. Use when they want a key rebound or unbound in leaf (the reader, leaf diff, leaf review, leaf plan, leaf board or leaf pr), ask what a key does or which keys are free, want the diff to open split or inline, want the outline sidebar wider, want leaf plan's block jumps to put the block at the top of the screen or keep rows below the cursor (scrolloff), or when leaf stopped with "Could not load settings".
+description: Inspect or change Leaf settings and key bindings, identify conflicting keys, or repair a “Could not load settings” error in config.toml.
 ---
 
 # leaf-config: settings and keys
 
-leaf reads one file, `config.toml`, when a view starts. It writes the file only for `leaf sim install`, which sets `[simulator] enabled = true` and leaves the rest as it was. Everything else you edit by hand. Changes apply the next time the person opens leaf. A view that's already open keeps the keys it started with.
+A view reads its key bindings when it starts. Reopen the view after changing them.
 
 ## Find out first
 
@@ -33,61 +33,11 @@ Keep existing sections. `[extensions.reader]`, `[extensions.board]`, `[extension
 
 Run `leaf config check`. It checks installed extensions without running code and warns about absent ones. Keep their tables. Don't install or enable a program to clear a warning, or copy the local installation record between machines.
 
-## The file
+## Change only the requested setting
 
-```toml
-[reader]
-max_width = 100            # reading column, default 76
-max_image_rows = 60        # tallest an inline figure or equation gets, in rows, default 28
-colorful_markdown = true   # heading and link colors from the terminal palette, default false
-hide_link_urls = true      # no URL after a link's label, default false
-pdf = "browser"            # "reader" (default) or "browser": where `leaf <file>` opens a local PDF
-html = "browser"           # the same for local .html, .htm, .xhtml and .xht files
+Use the [configuration reference](https://leaf.dipxsy.app/docs/configuration) for reader, diff, outline and plan settings. `leaf config translate` prints the translation table for the installed version. Translation sends the page text to the configured command or API; use an environment variable rather than printing a key.
 
-[translate]               # `w` translates the page; off until this table is set. Either engine sends the page's text out
-to = "zh-TW"              # the language, as a code or in words; a command takes it as {to}
-command = ["trans", "-b", ":{to}"]   # engine "cmd" (default): markdown on stdin, translation on stdout
-# engine = "openai-compatible" with model, url, key (the key, or $NAME for an env var; never print it) calls a chat completions API instead
-
-[diff]
-layout = "inline"          # "split" or "inline"; left out, a diff opens in the layout last used
-
-[outline]
-width = 40                 # outline sidebar width when it opens, 20 through 80, default 32
-
-[plan]
-jump = "top"               # where ], [ and other block jumps in leaf plan leave the block: "top" of the screen, or "nearest" (default), scrolling the least
-scrolloff = 3              # rows kept below the cursor as it moves down in leaf plan, at most half the screen, default 0
-
-[keys.reader]
-quit = ["q", "ctrl+q"]     # one key as a string, or a list
-pen = []                   # an empty list unbinds the action
-
-[keys.diff]
-next_file = ["]", "n", "tab"]
-```
-
-Every table is optional. The default translation engine, `cmd`, requires `command` and needs `to` if an argument contains `{to}`. The `openai-compatible` engine requires `to` and `model`. The API URL defaults to `https://api.openai.com/v1`. `key` holds the API key or `$NAME`, the environment variable that has it. Prefer `$NAME`, don't print a key you find in the file, and leave `key` out for servers that require none. `key_env = "NAME"` is the older spelling; don't set both. An action you leave out keeps its default keys. Unknown tables, settings or action names are errors, not ignored.
-
-## Key tables
-
-`leaf config keys` prints all of them. Here's where each one works:
-
-| Table | Where |
-|---|---|
-| `keys.reader` | reading a document; also Esc and the 1–6 colors |
-| `keys.ink` | the reader's move tool while a stroke is picked |
-| `keys.bookmarks` | the reader's bookmark list (`'`) |
-| `keys.outline` | the outline (`t`/`T`) in the reader and the diff |
-| `keys.diff` | `leaf diff`, `leaf review`, a pull request's Code tab |
-| `keys.diff_comments` | the diff's comment list (`m`) |
-| `keys.diff_overview` | the diff's overview of files (`tab`) |
-| `keys.confirm_post` | "Post this comment to GitHub?" |
-| `keys.verdict` | picking a verdict (`S`), in the diff and in `leaf plan` |
-| `keys.plan`, `keys.plan_notes`, `keys.plan_quit` | `leaf plan`, its note list, its "quit with notes unsent?" |
-| `keys.board` | `leaf board` |
-| `keys.pr_list`, `keys.pr` | `leaf pr`'s list, and a pull request or issue |
-| `keys.sheet` | a spreadsheet or CSV file in its grid |
+`leaf config keys` emits the supported tables, action names, default bindings and descriptions for this binary; it's not a readback of local overrides. Read the actual config before reporting a conflict. For example, under `[keys.reader]`, `quit = ["q", "ctrl+q"]` replaces that action's bindings and `pen = []` unbinds it. Leave unrelated actions and tables alone.
 
 Text you type keeps its own keys and can't be rebound. That covers comment and note boxes, find, go to page, the ask box, the voice picker, the outline's filter, the list filters in `leaf pr` and the file picker, board text, and the merge, close and re-run menus. Letters type there.
 

@@ -1,8 +1,5 @@
 # Builds leaf for macOS, Linux and Windows and publishes a GitHub release.
 #
-# Release: bump `version` in Cargo.toml, commit, then push a matching tag:
-#   git tag v0.12.0 && git push origin v0.12.0
-#
 # The tag must match Cargo.toml, the tests must pass, and every target must
 # build and run before anything is published, so a release is never partial.
 # Each target ships the linked leaf-<target> for older clients and Homebrew,
