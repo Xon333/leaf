@@ -5,7 +5,7 @@ description: Drive a booted iOS Simulator or Android Emulator from the command l
 
 # Drive an iOS or Android simulator
 
-`leaf sim` reads the simulator's screen through the platform's accessibility tree. It prints one line per element, and each line has a ref you act on. A snapshot is a few hundred tokens and takes about a second. A screenshot costs thousands of tokens and you'd still have to guess coordinates, so take screenshots only when you need to see pixels.
+`leaf sim` reads the simulator's screen through the platform's accessibility tree. It prints one line per element, and each line has a ref you act on. Use a screenshot when the tree misses an element or its appearance matters.
 
 On iOS it drives a booted iPhone Duo, iPhone 18 Pro Max or iPhone 17 Pro Max: one open in a Leaf pane (the person sees a ring where you touch), Simulator.app's, or one booted with `xcrun simctl boot`. Other iPhones are left out. With more than one booted, add `--device <id>` to every command (`leaf sim list` shows the ids).
 
